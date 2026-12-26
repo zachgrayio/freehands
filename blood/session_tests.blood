@@ -112,14 +112,14 @@ test "TUI and desktop share selection and a sanitized cell grid" {
     provide { std.sys.MemFs } {
         fixture(FIRST, "/repo", 2)?
         fixture(SECOND, "/other", 1)?
-        let b = Browser { rows: inventory("/home", .None)? }
+        let b = Browser { home: "/home", rows: inventory("/home", .None)? }
         b.rows[0].title = "\x1b[31msession"
         let app = tui.TestApp.new<Action>(60, 12)
-        let _ = app.draw { mut v => draw(b, mut v) }
+        let _ = app.draw { mut v => draw(mut b, mut v) }
         assert app.contains("session") && app.contains("/repo") && !app.contains("[31m")
         assert handle(mut b, .Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }) == .Redraw
         assert handle(mut b, .Key { code: terminal.KEY_DOWN, mods: 0, kind: terminal.KEY_PRESS }) == .None
-        let _ = app.draw { mut v => draw(b, mut v) }
+        let _ = app.draw { mut v => draw(mut b, mut v) }
         assert app.contains("/other")
         let d = Desktop { browser: b, runtime: move app.rt }
         let view = ui.View.new<Action>(32, 480.0, 216.0)
@@ -165,5 +165,68 @@ test "session list column widths and scalar truncation are stable" {
             assert output.ends_with("  /repo\n")
             assert timestamp(std.u64.MAX) == "unknown date"
         }
+    }
+}
+
+priv fn press(mut browser: Browser, code: u32) -> tui.Action needs { std.sys.Fs } {
+    handle(mut browser, .Key { code, mods: 0, kind: terminal.KEY_PRESS })
+}
+
+test "journal offsets survive split reads, malformed rows and an incomplete live append" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let dir = "/home/sessions/$FIRST"
+        let large = "界".repeat(60_000)
+        std.sys.write_text("$dir/transcript.json", "private")?
+        std.sys.write_text("$dir/journal.jsonl", """
+            {"role":"user","text":"$large"}
+            invalid
+            {"role":"tool","text":"Run","command":"print","output":"result"}
+            {"role":"assistant","text":"last"}
+            {"role":"assistant",
+            """)?
+        let b = Browser { home: "/home", rows: inventory("/home", .None)? }
+        assert press(mut b, terminal.KEY_ENTER) == .Redraw
+        assert b.journal.offsets.len() == 3 && b.journal.selected == 2
+        assert b.journal.section.heading == "Model" && b.journal.section.body == "last"
+        assert press(mut b, terminal.KEY_UP) == .Redraw && b.journal.section.body == "$$ print\nresult"
+        assert press(mut b, terminal.KEY_HOME) == .Redraw && b.journal.section.body == large
+        std.sys.write_text("$dir/journal.jsonl", "")?
+        assert press(mut b, terminal.KEY_END) == .Redraw && b.journal.section.heading == "Entry unavailable"
+        assert press(mut b, terminal.KEY_ENTER) == .Redraw && b.journal.section.heading == "No messages yet"
+        assert press(mut b, terminal.KEY_DOWN) == .None
+        assert press(mut b, terminal.KEY_ESCAPE) == .Redraw && !b.journal.open
+        assert press(mut b, terminal.KEY_ESCAPE) == .Quit
+    }
+}
+
+test "journal shares saved diffs, sanitizes display, pages wide text and resets on resize" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let dir = "/home/sessions/$FIRST"
+        std.sys.Fs.make_dir_all("$dir/outputs")?
+        std.sys.write_text("$dir/outputs/diff-$SECOND.patch", "[\"patch\",null]\n+first\n+second\n+third")?
+        let wide = "界".repeat(20)
+        std.sys.write_text("$dir/journal.jsonl", """
+            {"role":"revised_diff","text":"$SECOND"}
+            {"role":"assistant","text":"\\u001b[31m$wide\\nlast"}
+            """)?
+        let b = Browser { home: "/home", rows: inventory("/home", .None)? }
+        let app = tui.TestApp.new<Action>(20, 5)
+        assert press(mut b, terminal.KEY_ENTER) == .Redraw
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        assert !app.contains("[31m") && !app.contains("last") && app.contains("界")
+        assert press(mut b, terminal.KEY_PAGE_DOWN) == .Redraw
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        assert app.contains("last")
+        assert press(mut b, terminal.KEY_PAGE_UP) == .Redraw
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        assert !app.contains("last") && press(mut b, terminal.KEY_PAGE_DOWN) == .Redraw
+        app.resize(60, 8)
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        assert app.contains("last") && b.journal.pages.len() == 1
+        assert press(mut b, terminal.KEY_HOME) == .Redraw
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        assert app.contains("Changes after undo") && app.contains("+third")
     }
 }

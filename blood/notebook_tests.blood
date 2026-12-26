@@ -71,7 +71,7 @@ test "table preview rejects inconsistent widths, truncation, unrequested cache a
 
 test "nested notebook environments replace every session path without inheriting an ACP bridge" {
     let inherited: Vec<(str, str)> = [("FREEHANDS_SESSION", "outer"), ("freehand_SESSION", "other"), ("ASSISTANT_SESSION", "parent"),
-                     ("Freehands_exe", "host"), ("FREEHANDS_ACP_BRIDGE", "socket"), ("PATH", "bin"), ("=D:", "old")]
+                     ("Freehands_exe", "host"), ("FREEHANDS_ACP_BRIDGE", "socket"), ("PATH", "bin"), ("=D:", "old"), ("OPENAI_API_KEY", "not-for-workers")]
     let env = worker_environment(inherited, "temp", "preview")
     assert env == ["PATH=bin", "FREEHANDS_EXE=preview", "FREEHANDS_SESSION=temp", "FREEHAND_SESSION=temp", "ASSISTANT_SESSION=temp"]
 }

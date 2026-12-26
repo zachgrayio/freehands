@@ -1,0 +1,123 @@
+/// The display journal and SELF transcript are independent. Neither browsing
+/// nor exporting a session needs to load the model's private conversation.
+namespace freehands
+
+@derive(Copy)
+priv struct Offset { priv start: u64, priv size: u64 }
+
+priv struct Section {
+    priv heading: str = ""
+    priv body: str = ""
+    priv language: str = ""
+}
+
+priv fn display_entry(dir: str, entry: Entry) -> Section needs { std.sys.Fs } {
+    match entry.role {
+        "user" => Section { heading: "You", body: entry.text.clone() }
+        "assistant" => Section { heading: "Model", body: entry.text.clone() }
+        "tool" => Section { heading: entry.text.clone(), body: "$$ ${entry.command}\n${entry.output}", language: "console" }
+        "diff" | "inline_diff" | "peer_diff" | "revised_diff" => {
+            if patch(dir, entry.text) is .Some((summary, diff)) {
+                let heading = if entry.role == "revised_diff" { "Changes after undo" } else { summary }
+                Section { heading, body: diff, language: "diff" }
+            } else { Section { heading: "Changes", body: "Saved diff unavailable" } }
+        }
+        "rejected" => Section { heading: "Undo", body: "File changes rejected" }
+        _ => Section { heading: entry.role.clone(), body: entry.text.clone() }
+    }
+}
+
+/// Index only valid rows; retain just the selected section and the byte
+/// offsets of pages already visited. No filesystem calls in the draw pass.
+priv struct Journal {
+    priv open: bool = false
+    priv dir: str = ""
+    priv offsets: Vec<Offset> = []
+    priv selected: u64 = 0
+    priv section: Section = Section {}
+    priv pages: Vec<u64> = [0]
+    priv next: Option<u64> = .None
+    priv width: u64 = 0
+    priv height: u64 = 0
+}
+
+priv fn read_section(dir: str, offset: Offset) -> Section needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "journal.jsonl")
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    if std.sys.Fs.stat_fd(fd)?.kind != .File || std.sys.Fs.read_at(fd, offset.start, offset.size, mut bytes)? != offset.size {
+        fail std.sys.IoError { kind: .Invalid, path }
+    }
+    let row = std.json.decode_bytes<Entry>(bytes.view_of()) ?? fail std.sys.IoError { kind: .Invalid, path }
+    display_entry(dir, row)
+}
+
+priv fn Journal.select(mut j: Journal, index: u64) needs { std.sys.Fs } {
+    j.selected = index
+    j.pages = [0]
+    j.next = .None
+    j.section = read_section(j.dir, j.offsets[index]) ?? Section { heading: "Entry unavailable", body: "Enter to reload" }
+}
+
+priv fn open_journal(dir: str) -> Journal needs { std.sys.Fs } {
+    let j = Journal { open: true, dir: dir.clone() }
+    let result = try replay(dir, |_, offset| { j.offsets.push(offset); true })
+    if result is .Err(_) {
+        j.offsets.clear()
+        j.section.heading = "Journal unavailable"
+    } else if j.offsets.is_empty() { j.section.heading = "No messages yet" }
+    else { j.select(j.offsets.len() - 1) }
+    j
+}
+
+priv fn navigate(mut j: Journal, action: Action) -> tui.Action needs { std.sys.Fs } {
+    if j.offsets.is_empty() { return .None }
+    let last = j.offsets.len() - 1
+    let index = match action {
+        .First => 0u64
+        .Last => last
+        .Up => j.selected.saturating_sub(1)
+        .Down => std.num.min(last, j.selected + 1)
+        .PageUp => {
+            if j.pages.len() == 1 { return .None }
+            j.pages.truncate(j.pages.len() - 1)
+            j.next = .None
+            return .Redraw
+        }
+        .PageDown => {
+            let next = j.next ?? return .None
+            j.pages.push(next)
+            j.next = .None
+            return .Redraw
+        }
+        .Open | .Quit => return .None
+    }
+    if index == j.selected { return .None }
+    j.select(index)
+    .Redraw
+}
+
+priv fn draw_journal(mut j: Journal, name: str, mut v: tui.View<Action>) {
+    let width = std.num.max(1u64, v.width().to_u64())
+    let height = v.height().to_u64()
+    if j.width != width || j.height != height { j.pages = [0]; j.width = width; j.height = height }
+    let at = j.pages[j.pages.len() - 1]
+    let body = j.section.body
+    let number = if j.offsets.is_empty() { 0u64 } else { j.selected + 1 }
+    j.next = .None
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        v.text_untrusted("$number/${j.offsets.len()}  $name", dim: true)
+        v.text_untrusted(single(j.section.heading), bold: true)
+        for _ in 0..height.saturating_sub(3) {
+            if at > body.len() { break }
+            let line = ui.tokens.next_wrapped_line(body, width, mut at)
+            v.text_untrusted(body[line.start..line.end])
+        }
+        if at <= body.len() && height > 3 { j.next = .Some(at) }
+        if height > 2 {
+            let more = if j.next is .Some(_) { " ↓" } else { "" }
+            v.text("↑/↓ entries   PgUp/PgDn page ${j.pages.len()}$more   Enter reload   Esc back", dim: true)
+        }
+    }
+}

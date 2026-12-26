@@ -74,7 +74,7 @@ priv fn ready_response(p: Plugin, response: std.json.Value) -> Ready fails { Wir
     ready
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 priv enum Probe { Instructions, Handshake, Draft }
 
 @derive(std.Json)
@@ -108,7 +108,7 @@ priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str
     for (key, value) in vars {
         if key.is_empty() || key.contains("=") { continue }
         match std.text.ascii_upper_str(key) {
-            "FREEHANDS_EXE" | "FREEHANDS_SESSION" | "FREEHAND_SESSION" | "ASSISTANT_SESSION" | "FREEHANDS_ACP_BRIDGE" => continue
+            "OPENAI_API_KEY" | "FREEHANDS_EXE" | "FREEHANDS_SESSION" | "FREEHAND_SESSION" | "ASSISTANT_SESSION" | "FREEHANDS_ACP_BRIDGE" => continue
             _ => env.push("$key=$value")
         }
     }
@@ -180,7 +180,7 @@ priv fn provider_cli(home: str, name: str, run_cells: bool) -> u8 needs {
         for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
             if kind == .Draft && !mode.capabilities.diagnostics { continue }
             if (try probe(mode, kind, cwd)) is .Err(error) {
-                std.sys.Stdio.eprintln("$name: $error")
+                std.sys.Stdio.eprintln("$name: $kind: $error")
                 return 1
             }
         }

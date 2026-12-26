@@ -1,14 +1,20 @@
 namespace freehands
 
 @derive(Copy, Eq)
-priv enum Action { Up, Down, First, Last, Quit }
+priv enum Action { Up, Down, First, Last, Open, PageUp, PageDown, Quit }
 
 priv struct Browser {
+    priv home: str
+    priv journal: Journal = Journal {}
     priv rows: Vec<Meta>
     priv selected: u64 = 0
 }
 
-priv fn Browser.update(mut b: Browser, action: Action) -> tui.Action {
+priv fn Browser.update(mut b: Browser, action: Action) -> tui.Action needs { std.sys.Fs } {
+    if b.journal.open {
+        if action == .Quit { b.journal = Journal {}; return .Redraw }
+        if action != .Open { return navigate(mut b.journal, action) }
+    }
     if action == .Quit { return .Quit }
     if b.rows.is_empty() { return .None }
     let old = b.selected
@@ -17,12 +23,24 @@ priv fn Browser.update(mut b: Browser, action: Action) -> tui.Action {
         .Last => b.selected = b.rows.len() - 1
         .Up => b.selected = b.selected.saturating_sub(1)
         .Down => b.selected = std.num.min(b.rows.len() - 1, b.selected + 1)
+        .Open => {
+            let dir = std.path.join(std.path.join(b.home, "sessions"), b.rows[b.selected].id)
+            b.journal = open_journal(dir)
+            return .Redraw
+        }
+        .PageUp => b.selected = b.selected.saturating_sub(10)
+        .PageDown => b.selected = std.num.min(b.rows.len() - 1, b.selected + 10)
         .Quit => return .Quit
     }
     if b.selected == old { .None } else { .Redraw }
 }
 
-priv fn draw(b: Browser, mut v: tui.View<Action>) {
+priv fn draw(mut b: Browser, mut v: tui.View<Action>) {
+    if b.journal.open {
+        let label = title(b.rows[b.selected])
+        draw_journal(mut b.journal, label, mut v)
+        return
+    }
     let height = v.height().to_u64()
     let page = std.num.max(height.saturating_sub(6), 1u64)
     let top = b.selected / page * page
@@ -41,14 +59,17 @@ priv fn draw(b: Browser, mut v: tui.View<Action>) {
                 v.text_untrusted(m.id, dim: true)
             }
         }
-        if height >= 3 { v.text("↑/↓ select   Home/End   Esc quit", dim: true) }
+        if height >= 3 { v.text("↑/↓ select   Enter journal   Esc quit", dim: true) }
     }
 }
 
-priv fn handle(mut b: Browser, ev: terminal.Event) -> tui.Action {
+priv fn handle(mut b: Browser, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
     if ev is .Key { code, kind, mods } && kind != terminal.KEY_RELEASE && mods == 0 {
         if code == terminal.KEY_UP || code == 107 { return b.update(.Up) }
         if code == terminal.KEY_DOWN || code == 106 { return b.update(.Down) }
+        if code == terminal.KEY_ENTER { return b.update(.Open) }
+        if code == terminal.KEY_PAGE_UP { return b.update(.PageUp) }
+        if code == terminal.KEY_PAGE_DOWN { return b.update(.PageDown) }
         if code == terminal.KEY_HOME { return b.update(.First) }
         if code == terminal.KEY_END { return b.update(.Last) }
         if code == terminal.KEY_ESCAPE || code == 113 { return b.update(.Quit) }
@@ -56,7 +77,7 @@ priv fn handle(mut b: Browser, ev: terminal.Event) -> tui.Action {
     .None
 }
 
-priv fn console(move b: Browser) -> u8 needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+priv fn console(move b: Browser) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let config = tui.RunConfig { title: "Freehands" }
     let rt = tui.Runtime.new<Action>(80, 24, .Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
@@ -64,7 +85,7 @@ priv fn console(move b: Browser) -> u8 needs { std.sys.Env, std.os.Libc, std.os.
     let inbox = std.sync.Channel.new<Action>(16)
     defer std.sync.Channel.release(inbox)
     let status = tui.run(mut rt, mut b, config, wake, inbox,
-        { mut state, mut v => draw(state, mut v) },
+        { mut state, mut v => draw(mut state, mut v) },
         { mut state, move action => state.update(action) },
         { mut state, ev, _ => handle(mut state, ev) })
     if status == 0 { 0 } else { 1 }
@@ -76,13 +97,16 @@ priv struct Desktop {
 }
 
 priv fn Desktop.refresh(mut d: Desktop) {
-    let _ = d.runtime.render(0, |mut v| { draw(d.browser, mut v) })
+    let _ = d.runtime.render(0, |mut v| { draw(mut d.browser, mut v) })
 }
 
 priv fn desktop_draw(d: Desktop, mut v: ui.View<Action>) {
     v.stack("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.key(.Up, ui.Mods {}, .Up)
         v.key(.Down, ui.Mods {}, .Down)
+        v.key(.Enter, ui.Mods {}, .Open)
+        v.key(.PageUp, ui.Mods {}, .PageUp)
+        v.key(.PageDown, ui.Mods {}, .PageDown)
         v.key(.Home, ui.Mods {}, .First)
         v.key(.End, ui.Mods {}, .Last)
         v.key(.Escape, ui.Mods {}, .Quit)
@@ -90,17 +114,19 @@ priv fn desktop_draw(d: Desktop, mut v: ui.View<Action>) {
     }
 }
 
-priv fn desktop_event(mut d: Desktop, move action: Action, mut commands: ui.Cmds<Action>) {
-    match d.browser.update(action) {
+priv fn desktop_event(mut d: Desktop, move action: Action, mut commands: ui.Cmds<Action>) needs { std.sys.Fs } {
+    let update = d.browser.update(action)
+    match update {
         .Quit => commands.quit()
         .Redraw => d.refresh()
         .None => ()
     }
 }
 
-priv fn desktop(move b: Browser) -> u8 needs { ui.WindowHost } {
+priv fn desktop(move b: Browser) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
     let d = Desktop { browser: move b, runtime: tui.Runtime.new<Action>(100, 32, .Dark, caps, tui.RunConfig {}) }
     d.refresh()
-    ui.app.run("Freehands", 800.0, 576.0, move d, desktop_draw, desktop_event)
+    ui.app.run("Freehands", 800.0, 576.0, move d, desktop_draw,
+        { mut state, move action, mut cmds => desktop_event(mut state, action, mut cmds) })
 }

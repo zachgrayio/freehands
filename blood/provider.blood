@@ -103,9 +103,12 @@ priv fn registration(path: str, id: str, manual: bool, bundled: bool) -> Registr
     } else {
         let command = std.path.join(dir, p.command)
         if std.os.target() is .Windows && (try std.path.extension(command)).ok() is .None { command.push(".exe") }
-        let file = std.sys.Fs.stat(std.sys.Fs.resolve(command) ?? fail ProviderError.NotFound) ?? fail ProviderError.NotFound
+        let resolved = std.sys.Fs.resolve(command) ?? fail ProviderError.NotFound
+        let file = std.sys.Fs.stat(resolved) ?? fail ProviderError.NotFound
         if file.kind != .File { fail ProviderError.NotFound }
-        p.command = command
+        // Bundled manifests use ../worker. CreateProcess must not receive
+        // parent segments in an extended-length path. Preserve user symlinks.
+        p.command = if bundled && std.os.target() is .Windows { resolved } else { command }
         for i in 0..p.args.len() { p.args[i] = p.args[i].replace("{plugin}", dir) }
     }
     Registration { mode: p, directory: dir, pending, bundled }

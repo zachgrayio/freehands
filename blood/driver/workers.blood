@@ -43,10 +43,18 @@ priv fn verify(mode: str, text: str) -> bool {
     true
 }
 
-priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
     let exe = std.path.join(dir, "freehands-blood.exe")
     let cmd = std.sys.command(exe)
     cmd.cwd = dir.clone()
+    // Bazel does not guarantee a user profile or writable system temp. Git
+    // Bash needs a home on Windows; shells must not source a developer's rc.
+    let env: Vec<str> = []
+    for key in ["HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
+    for key in ["PATH", "PATHEXT", "SystemRoot", "ComSpec", "FREEHANDS_BASH"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(move env)
     cmd.args = ["--home", std.path.join(dir, "empty"), "code_mode", "list"]
     let expected = ""
     for i in 2..args.len() { expected.push("${args[i]}\n") }

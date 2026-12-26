@@ -29,7 +29,7 @@ priv struct Export {
     priv html: bool
 }
 
-priv fn Export.section(mut e: Export, title: str, body: str, language: str = "") {
+priv fn Export.section(mut e: Export, title: str, body: str, language: str) {
     let label = single(title)
     let lines = body.split("\n")
     for i in 0..lines.len() { lines[i] = terminal.sanitize(lines[i].replace("\t", "    ")) }
@@ -80,20 +80,9 @@ priv fn export_session(home: str, m: Meta, html: bool) -> str needs { std.sys.Fs
     } else { "# $name\n\n$info\n\n" }
     if html { out.push("\n") }
     let e = Export { html, out }
-    replay(dir, |entry| {
-        match entry.role {
-            "user" => e.section("You", entry.text)
-            "assistant" => e.section("Model", entry.text)
-            "tool" => e.section(entry.text, "$$ ${entry.command}\n${entry.output}", "console")
-            "diff" | "inline_diff" | "peer_diff" | "revised_diff" => {
-                if patch(dir, entry.text) is .Some((summary, diff)) {
-                    let label = if entry.role == "revised_diff" { "Changes after undo" } else { summary }
-                    e.section(label, diff, "diff")
-                } else { e.section("Changes", "Saved diff unavailable") }
-            }
-            "rejected" => e.section("Undo", "File changes rejected")
-            _ => e.section(entry.role, entry.text)
-        }
+    replay(dir, |entry, _| {
+        let section = display_entry(dir, entry)
+        e.section(section.heading, section.body, section.language)
         true
     })?
     if html { e.out.push("</html>\n") }

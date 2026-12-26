@@ -17,6 +17,10 @@ bazel run //blood:freehands -- --gui --all  # desktop browser
 
 Use `--home DIR` for a separate profile. The desktop preview requires native graphical
 support; the automated rendering tests encode a headless scene, not a live window.
+Enter opens the selected journal at its newest entry. Use ↑/↓ or Home/End to
+change entries, Page Up/Down to read longer entries, Enter to reload, and Esc
+to return. Only the current section and a byte index of valid rows are kept;
+referenced patches are loaded on selection.
 
 ## Build and architecture
 

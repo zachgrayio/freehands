@@ -105,7 +105,7 @@ pub fn main() -> u8 {
         defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
         try { invoke(dir, args)?; 0u8 } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind: $path"); 1 }
-            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("${args[0]} failed: ${output.status}"); 1 }
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("${args[0]} failed: ${output.status} ${output.stderr}"); 1 }
         }
     }
 }
