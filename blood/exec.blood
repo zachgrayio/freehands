@@ -80,6 +80,7 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
     let path = output_path(r.dir, turn, i)
     let tool_id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
+    let patch = InlineDiff {}
     match planned {
         .Invalid { text } => return text.clone()
         .Help { index } => {
@@ -93,6 +94,9 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
             if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
+            let before: Option<Boundary> = if jobs.checkpoint is .Some(turn) && read is .None {
+                (try command_boundary(turn.repo, cell.editing)).ok()
+            } else { .None }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
                 let outcome = try { invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)? } catch {
@@ -122,11 +126,24 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
             {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(row.command)},"exit_code":${row.exit},"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(seconds)}}
             """
             event_row(r.dir, "tool_call", data.trim())?
-            if jobs.editor is .Some(u) { editor_emit(u, completed_call(tool_id, row.output, row.exit))? }
+            if jobs.editor is .Some(u) {
+                let report = Report {}
+                if jobs.checkpoint.take() is .Some(turn) {
+                    if before is .Some(b) && (try verify_command(mut turn, b, cell.editing)).ok() is .Some(diff) {
+                        row.edits = diff.edits
+                        patch = diff.patch
+                    }
+                    report = command_report(row.output, .Some(turn.repo.clone()), row.edits)
+                    jobs.checkpoint = .Some(turn)
+                }
+                else { report = command_report(row.output, .None, .None) }
+                editor_emit(u, completed_call(tool_id, report, row.exit))?
+            }
         }
     }
     row.ts = now_ms() / 1000
     append_row(r, row)?
+    if !patch.text.is_empty() { save_inline(r, patch)? }
     calls += 1
     row.output
 }

@@ -27,6 +27,7 @@ priv linear struct Jobs {
     priv watch: Option<std.sys.SignalWatcher>
     priv stop: Option<std.sync.Channel<()>>
     priv editor: Option<Updates> = .None
+    priv checkpoint: Option<SnapshotTurn> = .None
     priv next: u64 = 1
     priv pending: Vec<Job>
 }

@@ -25,11 +25,11 @@ priv fn tool_content(text: str) -> str {
     "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}]"
 }
 
-priv fn completed_call(id: str, text: str, exit: i32, history: Option<str> = .None) -> str {
+priv fn completed_call(id: str, report: Report, exit: i32, history: Option<str> = .None) -> str {
     let kind = if history is .Some(title) { "\"tool_call\",\"title\":${std.json.encode(title)}" } else { "\"tool_call_update\"" }
     let status = if exit == 0 { "completed" } else { "failed" }
     """
-    {"sessionUpdate":$kind,"toolCallId":${std.json.encode(id)},"kind":"execute","status":"$status","content":${tool_content(text)},"locations":[],"rawOutput":{"exitCode":$exit}}
+    {"sessionUpdate":$kind,"toolCallId":${std.json.encode(id)},"kind":"${report.kind}","status":"$status","content":[${std.text.join(report.content, ",")}],"locations":[${std.text.join(report.locations, ",")}],"rawOutput":{"exitCode":$exit}}
     """
 }
 
@@ -46,9 +46,10 @@ priv fn editor_usage(u: Updates, totals: UsageTotals) fails { ModelError } {
     editor_emit(u, "{\"sessionUpdate\":\"usage_update\",\"used\":${totals.context},\"size\":${u.budget.size}$cost}")?
 }
 
-priv fn replay_editor(record: Recording, out: std.sync.Sink<str>) needs { std.sys.Fs, std.sys.Random } fails { RpcError } {
+priv fn replay_editor(record: Recording, out: std.sync.Sink<str>) needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc } fails { RpcError } {
     let failed = false
     let sid = record.meta.id
+    let repo = snapshots(record, std.sys.Env.vars())
     replay(record.dir, |row, _| {
         let update = match row.role {
             "user" => {
@@ -67,7 +68,7 @@ priv fn replay_editor(record: Recording, out: std.sync.Sink<str>) needs { std.sy
             "assistant" => text_chunk("agent_message_chunk", row.text)
             "tool" => {
                 let id = std.Uuid.v4() ?? { failed = true; return false }
-                completed_call(id.text(), row.output, row.exit, .Some(row.text.clone()))
+                completed_call(id.text(), command_report(row.output, repo, row.edits), row.exit, .Some(row.text.clone()))
             }
             _ => return true
         }

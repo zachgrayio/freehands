@@ -1,0 +1,200 @@
+/// src/session/undo/{mod,git}.rs. Git owns the private index and applies
+/// its native ignore, attribute and nested-repository semantics. No Git
+/// command here writes to the project index, refs or object database.
+namespace freehands
+
+priv struct Snapshots {
+    priv root: str
+    priv sessions: str
+    priv dir: str
+    priv env: Vec<str>
+    priv mode: freehands.peer.Case
+}
+
+priv fn setting_on(value: str) -> bool {
+    match value.trim().lower() { "1" | "yes" | "true" | "on" => true, _ => false }
+}
+
+priv fn windows_mount(root: str) -> bool needs { std.sys.Fs } {
+    if !std.os.linux() || !root.starts_with("/mnt/") || root.len() < 6 || (root.len() > 6 && root.byte(6) != '/') { return false }
+    let c = root.byte(5)
+    if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return false }
+    (std.sys.Fs.read_regular_bounded_nofollow("/proc/version", 4096) ?? return false).into_str_lossy().lower().contains("microsoft")
+}
+
+priv fn snapshot_case(root: str) -> freehands.peer.Case needs { std.sys.Fs } {
+    let alt = root.clone()
+    let i = root.len()
+    while i > 0 {
+        i -= 1
+        let c = root.byte(i)
+        if c == '/' || c == '\\' { break }
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { continue }
+        let letter = root[i..i+1].clone()
+        let other = if c >= 'a' { std.text.ascii_upper_str(letter) } else { letter.lower() }
+        alt = "${root[0..i]}$other${root[i+1..root.len()]}"
+        break
+    }
+    if alt != root && (try std.sys.Fs.lstat(alt)).ok() is .Some(a) && a.file_id() is .Some(id) &&
+        (try std.sys.Fs.lstat(root)).ok() is .Some(b) && b.file_id() == .Some(id) { return .Fold }
+    .Sensitive
+}
+
+priv fn snapshots(r: Recording, vars: Vec<(str, str)>) -> Option<Snapshots> needs { std.sys.Fs, std.os.Libc } {
+    let root = std.os.physical_path(r.meta.cwd) ?? return .None
+    let session = std.os.physical_path(r.dir) ?? return .None
+    let flavor = std.path.host_flavor()
+    let sessions = std.path.parent_in(flavor, session) ?? return .None
+    let home = std.path.parent_in(flavor, sessions) ?? return .None
+    let name = std.path.file_name_in(flavor, root) ?? return .None
+    if home == root || home.starts_with("$root/") || home.starts_with("$root\\") { return .None }
+    let env: Vec<str> = []
+    let force = false
+    for (key, value) in vars {
+        let k = std.text.ascii_upper_str(key)
+        if k.is_empty() || k.contains("=") || k.starts_with("GIT_") || k == "OPENAI_API_KEY" { continue }
+        if k == "FREEHANDS_NO_SNAPSHOTS" && setting_on(value) { return .None }
+        if k == "FREEHANDS_FORCE_SNAPSHOTS" { force = setting_on(value) }
+        if k == (if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) &&
+            (try std.os.physical_path(value)).ok() is .Some(personal) && personal == root { return .None }
+        env.push("$key=$value")
+    }
+    if !force && windows_mount(root) { return .None }
+    let own = std.path.join(session, "snapshots.git")
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    let dir = if (std.sys.Fs.exists(std.path.join(own, "HEAD")) ?? return .None) { own }
+        else { std.path.join(home, "snapshots/$name-${hash[0..16]}") }
+    .Some(Snapshots { root: root.clone(), sessions, dir, env, mode: snapshot_case(root) })
+}
+
+priv fn snapshot_lock(s: Snapshots) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(s.dir)?
+    if std.sys.Fs.lstat(s.dir)?.kind != .Dir { fail std.sys.io(.Invalid, s.dir) }
+    let path = std.path.join(s.dir, "freehand.lock")
+    let until = std.sys.Clock.now().saturating_add(30_000_000_000)
+    loop {
+        match acquire_result(path) {
+            .Ok(fd) => return fd
+            .Err(e) => {
+                if e.kind != .WouldBlock || std.sys.Clock.now() >= until { fail e }
+                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+            }
+        }
+    }
+}
+
+priv fn acquire_result(path: str) -> Result<std.os.Fd, std.sys.IoError> needs { std.sys.Fs } {
+    try acquire(path, .ExclusiveNonBlocking)
+}
+
+priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = s.root.clone()
+    cmd.timeout_ns = 30_000_000_000
+    cmd.env = .Some(s.env.clone())
+    for opt in ["core.fsmonitor=false", "core.quotePath=false", "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=",
+        "filter.lfs.required=false", "core.hooksPath=/dev/null", "user.name=freehands", "user.email=freehands@localhost",
+        "commit.gpgsign=false", "maintenance.auto=false"] {
+        cmd.args.push("-c")
+        cmd.args.push(opt.clone())
+    }
+    if private {
+        if s.mode == .Fold { cmd.args.push("-c"); cmd.args.push("core.ignorecase=true") }
+        cmd.args.push("--git-dir")
+        cmd.args.push(s.dir.clone())
+        cmd.args.push("--work-tree")
+        cmd.args.push(s.root.clone())
+    }
+    for arg in args { cmd.args.push(arg.clone()) }
+    let out = std.sys.run_bytes(cmd, 64 << 20)?
+    if out.timed_out { fail std.sys.io(.TimedOut, "git") }
+    if out.truncated || out.status != (.Code { code: 0 }) { fail std.sys.io(.Invalid, "git ${args[0]}") }
+    out.stdout.into_str() ?? fail std.sys.io(.Invalid, "Git output")
+}
+
+priv fn snapshot_init(s: Snapshots) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(std.path.join(s.dir, "HEAD"))? {
+        // Never write through a legacy shared object store before migration.
+        if std.sys.Fs.exists(std.path.join(s.dir, "objects/info/alternates"))? { fail std.sys.io(.Invalid, s.dir) }
+        return
+    }
+    let args: Vec<str> = ["init", "-q"]
+    if (try git.discover(s.root)).ok() is .Some(repo) && (try repo.object_format()).ok() is .Some(.Sha256) {
+        args.push("--object-format=sha256")
+    }
+    let _ = snapshot_git(s, args)?
+    std.sys.Fs.make_dir_all(std.path.join(s.dir, "info"))?
+    s.exclude("\n$EXCLUDES")?
+    std.sys.Fs.write_atomic(std.path.join(s.dir, "workdir"), "${s.root}\n")?
+}
+
+priv fn Snapshots.exclude(s: Snapshots, patterns: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(s.dir, "info/exclude"), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    append_locked(fd, patterns)?
+}
+
+priv fn refresh_ignores(s: Snapshots) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(std.path.join(s.dir, "index"))? { return }
+    let path = std.path.join(s.dir, "info/exclude")
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 4 << 20)?
+    let text = data.into_str() ?? fail std.sys.io(.Invalid, path)
+    let marker = "\n$EXCLUDES"
+    if (try text.find(marker)).ok() is .Some(i) && i + marker.len() < text.len() {
+        std.sys.Fs.write_atomic(path, text[0..i+marker.len()])?
+    }
+    let ignored = snapshot_git(s, ["ls-files", "-ci", "--exclude-standard", "-z"])?
+    if ignored.is_empty() { return }
+    let tracked = std.Set.new<str>()
+    if (try git.discover(s.root)).ok() is .Some(_) {
+        for name in snapshot_git(s, ["ls-files", "--cached", "-z"], false)?.split("\0") { let _ = tracked.insert(name.clone()) }
+    }
+    let batch: Vec<str> = ["update-index", "--force-remove", "--"]
+    let size = 0u64
+    for name in ignored.split("\0") {
+        if name.is_empty() || tracked.contains_str(name) { continue }
+        batch.push(name.clone())
+        size += name.len() + 3
+        if size > 8192 { let _ = snapshot_git(s, batch)?; batch.truncate(3); size = 0 }
+    }
+    if size != 0 { let _ = snapshot_git(s, batch)? }
+}
+
+priv fn literal_ignore(name: str) -> str {
+    let literal = "/"
+    let start = 0u64
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 128 && "*?[]\\!# ".contains(name[i..i+1]) {
+            literal.push(name[start..i])
+            literal.push("\\")
+            start = i
+        }
+    }
+    literal.push(name[start..name.len()])
+    literal.push("\n")
+    literal
+}
+
+priv fn snapshot_commit(s: Snapshots, label: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let others = snapshot_git(s, ["ls-files", "--others", "--exclude-standard", "-z"])?
+    let args: Vec<str> = ["add", "-A", "--", "."]
+    let big = ""
+    for name in others.split("\0") {
+        if name.is_empty() { continue }
+        let path = std.path.join(s.root, name)
+        if name.ends_with("/") {
+            let repo = git.discover(path) ?? { args.push(":(exclude,literal)${name[0..name.len()-1]}"); continue }
+            if (git.refs.resolve_head(repo) ?? .None) is .None { args.push(":(exclude,literal)${name[0..name.len()-1]}") }
+        } else if (std.sys.Fs.lstat(path) ?? continue).len > 1 << 20 {
+            if name.contains("\n") || name.contains("\r") { args.push(":(exclude,literal)$name") }
+            else { big.push(literal_ignore(name)) }
+        }
+    }
+    if !big.is_empty() { s.exclude(big)? }
+    let _ = snapshot_git(s, args)?
+    let _ = snapshot_git(s, ["commit", "-q", "--allow-empty", "--no-verify", "-m", label.clone()])?
+    let id = snapshot_git(s, ["rev-parse", "HEAD"])?.trim()
+    let _ = git.Oid.parse(id) ?? fail std.sys.io(.Invalid, "Git HEAD")
+    id
+}

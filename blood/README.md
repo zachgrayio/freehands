@@ -1,12 +1,12 @@
 # Freehands in Blood — development preview
 
-The native host is **not** the release binary. It does not resume existing sessions;
+The native host is **not** the release binary. Only ACP can reopen clean sessions;
 `//:freehands` and the distribution targets remain the reference implementation.
 Run these from the repository root:
 
 ```sh
 bazel test //blood:test //blood:workers_test
-bazel test //tests:blood_state //tests:blood_mcp //tests:blood_protocol
+bazel test //tests:blood_acp //tests:blood_state //tests:blood_mcp //tests:blood_protocol
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
 bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes
@@ -235,7 +235,7 @@ or model output order. Both hosts run the same OCaml barrier fixture.
 `OPENAI_BASE_URL=http://127.0.0.1:PORT/v1`. As in `exec`, only use a trusted
 server and disposable workspaces: **model tools run unsandboxed**. This is
 not yet a replacement for the production host. The preview does not support
-MCP bindings, peering, verified edits, or editor notices. It rejects setup
+MCP bindings, live peering, or editor notices. It rejects setup
 with nonempty `mcpServers` rather than silently ignoring them.
 
 The shared `tests/acp` harness covers parallel sessions and cancellation,
@@ -246,3 +246,13 @@ working directory. The writer only reopens clean SELF transcript mirrors;
 manual edits, interrupted checkpoints and API-mode history are not adopted.
 Use a separate `FREEHANDS_HOME` for testing. In contrast to `sessions rm`,
 ACP deletion moves the closed session to `trash/` without purging it.
+
+ACP edits use the reference private Git store and `snapshots.json` format.
+The host records before/after trees, verifies declared paths against object
+and mode transitions, and checks overlapping live and departed checkpoints.
+A missing boundary or open peer cannot grant exclusive restore rights.
+`session/load` reads original blobs, never the current file. Explicit ignored
+writes are metadata only. The shared ACP tests include applying a saved
+command action with the Rust restore engine. The native host does **not**
+yet implement restore, mixed project Git transitions or peer reservations.
+Use a separate profile and workspace, not concurrent agents on a real project.

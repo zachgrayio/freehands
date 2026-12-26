@@ -57,6 +57,9 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     let TurnTask { lane, jobs, id, output, done, defaults, prompt } = move task
     defer std.sync.Sink.release(move done)
     defer std.sync.Sink.release(move output)
+    if snapshots(lane.record, jobs.env) is .Some(repo) {
+        jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
+    }
     let reply = try {
         let answer = editor_turn(mut lane, mut jobs, defaults, prompt)?
         stop_reason(if answer.refused { "refusal" } else { "end_turn" })
@@ -69,7 +72,9 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
         _ => .Err(RpcError { reason: "Turn failed. Check Freehands credentials, model and session logs." })
     }
     let stopped = stopping(jobs)
+    let checkpoint = jobs.checkpoint.take()
     close_jobs(move jobs)
+    if checkpoint is .Some(turn) { let _ = (try finish_checkpoint(move turn)).ok() }
     if lane.socket is .None { lane.times = SocketTimes {} }
     if stopped || reply is .Err(_) {
         let pending = !paired(lane.prefix.items)

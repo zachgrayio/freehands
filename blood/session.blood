@@ -33,6 +33,7 @@ priv struct Entry {
     priv output: str = ""
     priv images: Vec<str> = []
     priv exit: i32 = 0
+    priv edits: Option<CommandEdits> = .None
 }
 
 /// An unfinished row can be observed during a live append. Ignore malformed rows,

@@ -1,0 +1,36 @@
+/// src/acp/updates.rs::Report. Both completion and session/load render
+/// the same saved references. Never use a working file as fallback.
+namespace freehands
+
+priv struct Report {
+    priv kind: str = "execute"
+    priv content: Vec<str> = []
+    priv locations: Vec<str> = []
+}
+
+priv fn Report.line(mut report: Report, text: str) {
+    report.content.push("{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}")
+}
+
+priv fn command_report(output: str, repo: Option<Snapshots>, changes: Option<CommandEdits>) -> Report needs { std.sys.Fs } {
+    let report = Report {}
+    if !output.is_empty() { report.line(output) }
+    let edits = changes ?? return report
+    let files: Option<Vec<FileEdit>> = if repo is .Some(s) { (try read_edits(s.root, s.dir, edits)).ok() } else { .None }
+    let rows = files ?? { report.line("Saved file changes unavailable"); return report }
+    let deleting = !rows.is_empty() && edits.omitted == 0
+    for file in rows { if !file.deleted { deleting = false; break } }
+    report.kind = if deleting { "delete" } else { "edit" }
+    for file in rows {
+        let path = std.json.encode(file.path)
+        report.locations.push("{\"path\":$path}")
+        if file.deleted && !deleting { report.line("Deleted ${file.path}") }
+        if file.ignored { report.line("Ignored file (not snapshotted): ${file.path}") }
+        else if file.text is .Some((old, new)) {
+            let previous = if old is .Some(text) { ",\"oldText\":${std.json.encode(text)}" } else { "" }
+            report.content.push("{\"type\":\"diff\",\"path\":$path,\"newText\":${std.json.encode(new)}$previous}")
+        } else { report.line("Diff unavailable (binary, oversized or unsupported): ${file.path}") }
+    }
+    if edits.omitted > 0 { report.line("${edits.omitted} more paths omitted") }
+    report
+}

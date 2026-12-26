@@ -1,0 +1,189 @@
+/// Per-command boundaries, separate from end-of-turn restore eligibility.
+/// The snapshot lock is never held across a model request or a worker call.
+namespace freehands
+
+@derive(Eq, Copy)
+priv enum Stamp { Missing, File { bytes: u64, modified: i64 } }
+
+priv struct Boundary {
+    priv before: str
+    priv targets: Map<str, Stamp> = Map.new()
+    priv project: Option<git.Oid>
+}
+
+/// src/session/undo/ignored.rs. Observe only explicit, non-aliased leaves.
+/// Never collect a preimage or descend into a declared ignored directory.
+priv fn stamp(root: str, name: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let _ = freehands.peer.paths(root, .Sensitive, [name.clone()], .Declaration) ?? return .None
+    let m = try { std.sys.Fs.lstat(std.path.join(root, name))? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(.Missing)
+        _ => return .None
+    }
+    if m.kind != .File { return .None }
+    .Some(.File { bytes: m.len, modified: m.modified.ns })
+}
+
+priv fn project_head(root: str) -> Option<git.Oid> needs { std.sys.Fs } {
+    let repo = git.discover(root) ?? return .None
+    git.refs.resolve_head(repo) ?? .None
+}
+
+priv fn command_boundary(s: Snapshots, declared: Vec<str>) -> Boundary needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = snapshot_lock(s)?
+    defer release(move lock)
+    let boundary = Boundary { before: snapshot_commit(s, "before command")?, project: project_head(s.root) }
+    for i in 0..std.num.min(EDIT_PATHS, declared.len()) {
+        let name = declared[i].trim().replace("\\", "/")
+        while name.starts_with("./") { name = name[2..name.len()].clone() }
+        if !valid_edit_path(name) || boundary.targets.contains_str(name) { continue }
+        let old = stamp(s.root, name) ?? continue
+        if (try snapshot_git(s, ["check-ignore", "-q", "--", name.clone()])).ok() is .Some(_) {
+            boundary.targets.put(name, old)
+        }
+    }
+    boundary
+}
+
+@derive(std.Json)
+priv struct Restore {
+    priv local_only: bool = false
+    priv turn: str
+    priv before: str
+    priv after: str
+    priv status: str
+    priv path: str
+}
+
+priv struct InlineDiff {
+    priv text: str = ""
+    priv actions: Map<str, Restore> = Map.new()
+}
+
+priv struct PatchPart {
+    priv path: str
+    priv status: str
+    priv text: str
+}
+
+priv fn render_command(mut diff: InlineDiff, mut edits: CommandEdits, parts: Vec<PatchPart>, interval: Interval, start: str, dir: str, peers: Competition) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let id = git.Oid.parse(edits.before)?
+    let db = git.object.Store.open_dir(std.path.join(dir, "objects"), id.format())?
+    // The inline comparison has only one interval, unlike turn attribution.
+    let command = new_evidence()
+    command.intervals.push(interval.clone())
+    for part in parts {
+        let name = part.path
+        let owner = attribute(mut command, mut db, edits.before, edits.after, name, peers)
+        if owner is .Peer { id: peer } { diff.text.push("Peer $peer edited $name\n"); continue }
+        if !claimed_path(command, name) { continue }
+        match owner {
+            .Local => {
+                add_edit(mut edits, name, .None)
+                if !peers.uncertain && valid_edit_path(name) {
+                    diff.actions.put("${part.status} $name", Restore { turn: start.clone(), before: edits.before.clone(),
+                        after: edits.after.clone(), status: part.status.clone(), path: name.clone() })
+                }
+            }
+            .Shared => diff.text.push("Shared: $name\n")
+            .External => diff.text.push("External: $name\n")
+            _ => diff.text.push("Unknown: $name\n")
+        }
+        diff.text.push(part.text)
+    }
+}
+priv struct CommandDiff {
+    priv edits: Option<CommandEdits> = .None
+    priv patch: InlineDiff = InlineDiff {}
+}
+
+priv fn add_edit(mut edits: CommandEdits, name: str, deleted: Option<bool>) {
+    if !valid_edit_path(name) || edits.paths.len() + edits.ignored.len() >= EDIT_PATHS { edits.omitted += 1; return }
+    if deleted is .Some(gone) { let _ = edits.ignored.put(name.clone(), gone) } else { edits.paths.push(name.clone()) }
+}
+
+/// Parse the single --raw --numstat -z -p traversal used by Snapshots::diff.
+/// File names are NUL-delimited, never derived from patch or hunk headers.
+priv fn command_patch(raw: str) -> Vec<PatchPart> fails { std.sys.IoError } {
+    if raw.is_empty() { return [] }
+    let error = std.sys.io(.Invalid, "Git diff metadata")
+    let cut = raw.find("\0\0") ?? fail error
+    let rows = raw[0..cut].clone().split("\0")
+    let bodies = raw[cut+2..raw.len()].clone().split("\ndiff --git ")
+    let count = rows.len() / 3
+    if count == 0 || count * 3 != rows.len() || bodies.len() != count { fail error }
+    let parts: Vec<PatchPart> = []
+    for i in 0..count {
+        let record = rows[2*i]
+        if !record.starts_with(":") { fail error }
+        let status = record[record.len()-1..record.len()]
+        let name = rows[2*i+1]
+        let stats = rows[2*count+i]
+        let a = stats.find("\t") ?? fail error
+        let rest = stats[a+1..stats.len()]
+        let b = rest.find("\t") ?? fail error
+        if rest[b+1..rest.len()] != name { fail error }
+        let plus = std.num.parse_u64(stats[0..a]) ?? 0
+        let minus = std.num.parse_u64(rest[0..b]) ?? 0
+        let body = bodies[i]
+        let from = if (try body.find("\n@@ ")).ok() is .Some(hunk) { hunk } else { body.find("\n") ?? fail error }
+        let end = body.len()
+        while end > from + 1 && body.byte(end-1) == 10 { end -= 1 }
+        parts.push(PatchPart { path: name.clone(), status: status.clone(), text: "$status ${single(name)} +$plus -$minus\n${body[from+1..end]}\n" })
+    }
+    parts
+}
+
+priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let s = turn.repo
+    let lock = snapshot_lock(s)?
+    defer release(move lock)
+    let after = snapshot_commit(s, "after command")?
+    // Until Git movement can be factored out, don't attribute a checkout
+    // or mixed branch transition to this tool call.
+    if project_head(s.root) != b.project { return CommandDiff {} }
+    let raw = snapshot_git(s, ["--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--unified=3", b.before.clone(), after.clone(), "--"])?
+    let parts = command_patch(raw)?
+    let patch = InlineDiff {}
+    let edits = CommandEdits { before: b.before.clone(), after }
+    let interval = Interval { before: b.before.clone(), after: edits.after.clone() }
+    let claims = (try freehands.peer.paths(s.root, s.mode, declared, .Observation)).ok()
+    for part in parts {
+        let path = part.path
+        let observed = (try freehands.peer.paths(s.root, s.mode, [path.clone()], .Observation)).ok()
+        let owned = claims is .Some(c) && observed is .Some(p) && freehands.peer.overlaps(c, p)
+        interval.paths.put(path.clone(), owned)
+    }
+    let recorded = !interval.paths.is_empty()
+    if recorded {
+        turn.row.evidence.intervals.push(interval.clone())
+        let peers = scan_peers(s, turn.row.owner, .Some(turn.row.time))?
+        render_command(mut patch, mut edits, parts, interval, turn.row.commit, s.dir, peers) ?? fail std.sys.io(.Invalid, s.dir)
+    }
+    let targets = b.targets.entries()
+    targets.sort_by(|a, b| a.0.cmp(b.0))
+    for (name, old) in targets {
+        if interval.paths.contains_str(name) { continue }
+        let new = stamp(s.root, name) ?? continue
+        if old == new { continue }
+        add_edit(mut edits, name, .Some(new is .Missing))
+        if !turn.row.ignored.contains(name) { turn.row.ignored.push(name.clone()) }
+        patch.text.push("Ignored: $name\n")
+    }
+    if recorded || !patch.text.is_empty() {
+        turn.row.ignored.sort_by(|a, b| a.cmp(b))
+        save_checkpoint(mut turn)?
+    }
+    if edits.paths.is_empty() && edits.ignored.is_empty() && edits.omitted == 0 { return CommandDiff { patch } }
+    CommandDiff { edits: .Some(edits), patch }
+}
+
+priv fn save_inline(r: Recording, patch: InlineDiff) needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "diff id")
+    let file = std.path.join(r.dir, "outputs/diff-$id.patch")
+    let fd = std.sys.Fs.open(file, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "[\"Workspace\",${std.json.encode(patch.actions)}]\n")?
+    std.sys.Fs.write_all(fd, patch.text)?
+    append_row(r, DisplayRow { role: "inline_diff", text: id.text(), ts: now_ms() / 1000 })?
+}

@@ -1,0 +1,119 @@
+/// Ports of the attribution cases in src/session/undo/tests/attribution.rs.
+/// Use real objects in the same private store, not synthetic version numbers.
+namespace freehands
+
+priv fn boundary_id(mut capture: Capture) -> str needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let _ = record_tree(mut capture, "boundary", 1)?
+    (capture.head ?? fail git.Error.InvalidOid).to_hex()
+}
+
+priv fn observed_interval(start: str, end: str, name: str, own: bool) -> Interval {
+    let interval = Interval { before: start.clone(), after: end.clone() }
+    interval.paths.put(name.clone(), own)
+    interval
+}
+
+test "identical blobs and deletes keep distinct owners" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha1)?
+        for name in ["mine", "theirs"] { std.sys.write_text("/batch/work/$name", "identical")? }
+        let start = boundary_id(mut c)?
+        std.sys.Fs.remove("/batch/work/theirs")?
+        let other = boundary_id(mut c)?
+        std.sys.Fs.remove("/batch/work/mine")?
+        let end = boundary_id(mut c)?
+        let peer = new_evidence()
+        peer.intervals.push(observed_interval(start, other, "theirs", true))
+        let peers = Competition { peers: [PeerCheckpoint { commit: start.clone(), owner: SECOND.clone(), time: 1.0,
+            label: "peer delete", evidence: .Some(peer), end: .Some(other), end_time: .Some(2.0) }] }
+        let row = Checkpoint { commit: start.clone(), label: "edit", time: 1.0, owner: FIRST.clone() }
+        let interval = observed_interval(start, end, "mine", true)
+        interval.paths.put("theirs", false)
+        row.evidence.intervals.push(interval)
+        attribute_turn(mut row, "/batch", end, peers)?
+        let mine = row.evidence.ownership.get_cloned_str("mine") ?? fail git.Error.InvalidOid
+        let theirs = row.evidence.ownership.get_cloned_str("theirs") ?? fail git.Error.InvalidOid
+        assert mine.as_str() == .Some("Local")
+        assert theirs.encode() == r#"{"Peer":"a0000000"}"#
+    }
+}
+
+test "interrupted publication preserves verified display but grants no ownership" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha256)?
+        let start = boundary_id(mut c)?
+        std.sys.write_text("/batch/work/same", "identical")?
+        let end = boundary_id(mut c)?
+        let interval = observed_interval(start, end, "same", true)
+        let row = Checkpoint { commit: start.clone(), label: "edit", time: 1.0, owner: FIRST.clone() }
+        row.evidence.intervals.push(interval.clone())
+        let open = Checkpoint { commit: start.clone(), label: "interrupted", time: 1.0, owner: SECOND.clone() }
+        let path = "/batch/snapshots.json"
+        std.sys.write_text(path, std.json.encode<Vec<Checkpoint>>([open]))?
+        let peers = Competition {}
+        let seen = std.Set.new<str>()
+        peer_history(mut peers, mut seen, SECOND, path, "/batch/verified-until.json", false, 1.0)
+        assert peers.uncertain && peers.peers.len() == 1
+        attribute_turn(mut row, "/batch", end, peers)?
+        let owner = row.evidence.ownership.get_cloned_str("same") ?? fail git.Error.InvalidOid
+        assert owner.as_str() == .Some("Unknown") && row.evidence.display_only == ["same"]
+        let diff = InlineDiff {}
+        let edits = CommandEdits { before: start.clone(), after: end.clone() }
+        let parts: Vec<PatchPart> = [PatchPart { path: "same", status: "A", text: "+identical" }]
+        render_command(mut diff, mut edits, parts, interval, start, "/batch", peers)?
+        assert diff.text == "+identical" && edits.paths == ["same"] && diff.actions.is_empty()
+    }
+}
+
+test "missing command boundary does not imply local ownership" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha1)?
+        let start = boundary_id(mut c)?
+        std.sys.write_text("/batch/work/file", "new")?
+        let end = boundary_id(mut c)?
+        let e = new_evidence()
+        e.intervals.push(observed_interval("0".repeat(40), end, "file", true))
+        assert attribute(mut e, mut c.store, start, end, "file", Competition {}) == .Unknown
+    }
+}
+
+test "unobserved writes cause gaps and waits never become local additions" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha1)?
+        let start = boundary_id(mut c)?
+        std.sys.write_text("/batch/work/file", "editor")?
+        let middle = boundary_id(mut c)?
+        std.sys.write_text("/batch/work/file", "mine")?
+        let end = boundary_id(mut c)?
+        let e = new_evidence()
+        assert classify_path(e, mut c.store, start, end, "file") == .External
+        e.intervals.push(observed_interval(middle, end, "file", true))
+        assert classify_path(e, mut c.store, start, end, "file") == .Shared
+        let wait = observed_interval(start, middle, "file", false)
+        let edits = CommandEdits { before: start.clone(), after: middle.clone() }
+        let diff = InlineDiff {}
+        let parts: Vec<PatchPart> = [PatchPart { path: "file", status: "A", text: "+editor" }]
+        render_command(mut diff, mut edits, parts, wait, start, "/batch", Competition {})?
+        assert diff.text.is_empty() && diff.actions.is_empty() && edits.paths.is_empty()
+    }
+}
+
+test "verified crash does not poison new checkpoints or erase older uncertainty" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = fresh(.Sha1)?
+        let path = "/batch/snapshots.json"
+        let marker = "/batch/verified-until.json"
+        let row = Checkpoint { commit: "0".repeat(40), label: "crashed", time: 1.0, owner: SECOND.clone() }
+        std.sys.write_text(marker, "2.0")?
+        for data in [std.json.encode<Vec<Checkpoint>>([row]), "["] {
+            std.sys.write_text(path, data)?
+            let cases: Vec<(f64, bool, bool)> = [(1.0, true, true), (3.0, true, false), (3.0, false, data == "[")]
+            for (since, covered, uncertain) in cases {
+                let peers = Competition {}
+                let seen = std.Set.new<str>()
+                peer_history(mut peers, mut seen, SECOND, path, marker, covered, since)
+                assert peers.uncertain == uncertain && peers.peers.is_empty()
+            }
+        }
+    }
+}
