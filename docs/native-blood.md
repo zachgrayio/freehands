@@ -27,48 +27,66 @@ handling. For those cases run `freehands rg` explicitly or install ripgrep.
 
 ## Warm protocol benchmarks
 
-Median milliseconds per call, Linux x86-64, Intel i9-12900H, Bazel `-c opt`.
-A and B are separate runs of the worker-only implementation, each with five
-warmups then 51 randomized pairs per case (1,428 measured calls per run).
-Compare within runs: absolute timings varied substantially. The timer covers
-the framed request through the completed reply, including worker evaluation,
-file reads and output-file writes, not client-side checks or model time.
+Median milliseconds per call at commit `29ffa7c`, Linux x86-64, Intel i9-12900H,
+Bazel `-c opt`. A and B are separate runs of the worker-only implementation,
+each with five warmups then 51 randomized pairs per case (1,428 measured calls
+per run; 2,856 total). The timer covers the framed request through the
+completed reply, including worker evaluation, file reads and output-file writes,
+not client-side checks or model time.
 
 | Operation | Rust A | Blood A | Rust B | Blood B |
 |---|---:|---:|---:|---:|
-| 64 KiB replace once | 3.171 | 2.865 | 8.079 | 8.343 |
-| 64 KiB count LF | 2.636 | 2.654 | 6.706 | 6.725 |
-| 64 KiB count pair | 2.726 | 2.669 | 6.938 | 6.879 |
-| 64 KiB count four bytes | 2.610 | 2.514 | 7.552 | 7.782 |
-| 64 KiB count absent | 2.737 | 2.556 | 4.555 | 4.688 |
-| 1 MiB replace once | 5.273 | 4.404 | 10.584 | 9.145 |
-| 1 MiB count LF | 3.281 | 3.439 | 8.369 | 8.812 |
-| 1 MiB count pair | 5.157 | 4.507 | 9.706 | 9.333 |
-| 1 MiB count four bytes | 5.279 | 5.304 | 10.282 | 10.160 |
-| 1 MiB count absent | 4.322 | 4.757 | 8.325 | 10.050 |
-| Search literal | 16.260 | 15.905 | 22.912 | 26.912 |
-| Search regex | 16.416 | 17.454 | 21.783 | 25.035 |
-| Search absent | 16.037 | 15.586 | 18.975 | 20.345 |
-| List files | 13.368 | 13.314 | 29.276 | 31.800 |
+| 64 KiB replace once | 1.334 | 1.243 | 1.424 | 1.333 |
+| 64 KiB count LF | 1.128 | 1.145 | 1.147 | 1.139 |
+| 64 KiB count pair | 1.182 | 1.178 | 1.144 | 1.132 |
+| 64 KiB count four bytes | 1.130 | 1.143 | 1.137 | 1.154 |
+| 64 KiB count absent | 1.195 | 1.209 | 1.115 | 1.139 |
+| 1 MiB replace once | 2.603 | 2.165 | 2.577 | 2.155 |
+| 1 MiB count LF | 1.588 | 1.716 | 1.599 | 1.623 |
+| 1 MiB count pair | 1.946 | 1.741 | 1.939 | 1.740 |
+| 1 MiB count four bytes | 1.916 | 1.911 | 1.932 | 1.905 |
+| 1 MiB count absent | 1.579 | 1.698 | 1.577 | 1.734 |
+| Search literal | 8.087 | 5.586 | 7.988 | 5.425 |
+| Search regex | 8.528 | 6.365 | 8.614 | 6.289 |
+| Search absent | 8.229 | 5.435 | 8.240 | 5.504 |
+| List files | 6.585 | 5.167 | 6.500 | 5.146 |
 
 The text is repeated `let item = 123;` lines with LF and a trailing `XYZ` marker
 (three extra bytes). The edit replaces the marker with `updated`; the benchmark
 verifies the full edit before timing `.len`. Count needles are LF, ` =`, `let `
 and `UnknownSymbol`. Replacement uses the actual `32169d7` worker as control.
 That worker had no count helper: the count control is a benchmark-only FFI call
-to Rust `worker::count_matches` borrowing both inputs, not the old packing path.
-It was built against the typed callbacks at Blood `8138698d`, before the
-[short-literal SIMD extension](https://github.com/zachgrayio/blood/commit/1c48a2391ac896fdd2c8948d643c291eb34fd5f2).
-The extension only counts simultaneous starts when overlap is impossible.
-The 1 MiB replacement took 14–16% less time in both runs, but counting was mixed.
+to Rust `worker::count_matches` borrowing both inputs, not the old packing path,
+built with [blood-count-ffi.patch](../tools/worker_bench/blood-count-ffi.patch)
+against the same `29ffa7c` source.
+1 MiB replacement was 16–17% faster and 1 MiB pair counting was ~10% faster in
+both runs, while single-byte and absent counts remained mixed.
 
 Search compares the original worker launching the Rust headless CLI (ripgrep
-16.0.0) with the new worker launching itself (bgrep 0.1.9). Both used an empty
-PATH and no index on the same 263 files in `src/`. Timings include starting the
-search process. Sorted matches and listings agreed; misses returned status 1
-with no output. **No consistent search speedup:** regex was slower both times.
-Measurements from the earlier prototype linking bgrep into the main CLI do
-not apply to this arrangement.
+16.0.0) with the `29ffa7c` worker launching itself (bgrep 0.1.9). Both used an
+empty `PATH` and no index on the same 267 files in `src/`. Timings include
+starting the search process. Sorted matches and listings agreed; misses returned
+status 1 with no output. In both runs, `bgrep` was 21–34% faster across all four
+search workloads (including regex).
+
+### Seven-worker protocol latency (Linux x86-64)
+
+Same-host comparison across all seven bundled workers at commit `29ffa7c`
+(Bazel `-c opt`, three shuffled 128-cell runs per worker: 3 `initialize`,
+288 arithmetic `eval`, and 96 64 KiB `read` samples each; medians in ms):
+
+| Worker | Initialize (ms) | Arithmetic `eval` (ms) | Read 64 KiB (ms) |
+|---|---:|---:|---:|
+| Starlark | 3.667 | 0.057 | **0.083** |
+| JavaScript | 7.310 | **0.052** | 0.093 |
+| SQL | 17.925 | 0.278 | 0.469 |
+| OCaml | 136.103 | 0.464 | 0.653 |
+| Blood | 13.008 | 0.767 | 0.958 |
+| C++ | 285.815 | 1.395 | 12.291 |
+| Bash | **0.741** | 9.952 | 11.094 |
+
+For Windows x64 Criterion latency, throughput and inspector-pool results, see
+[Protocol benchmarks](code-mode-protocol.md#protocol-benchmarks).
 
 ## Reproduce on Linux
 

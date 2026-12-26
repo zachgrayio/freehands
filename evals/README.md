@@ -2,10 +2,10 @@
 
 | Comparison | Protocol and results | Trial data |
 |---|---|---|
-| SQL and Auto vs Python Freehand and Codex | [DABstep](../docs/benchmarks.md#dabstep) | [36 trials](results/dabstep.csv) |
-| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [112 trials](results/harbor-code-modes.csv) |
-| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [21 groups](results/peerbench-code-modes.csv) |
-| Peering on vs off | [CooperBench pairs](../docs/benchmarks.md#peering-on-vs-off) | [30 groups](results/peering.csv) |
+| SQL, Bash, Blood and Auto vs Python Freehand and Codex | [DABstep](../docs/benchmarks.md#dabstep) | [54 trials](results/dabstep.csv) |
+| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [128 trials](results/harbor-code-modes.csv) |
+| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [24 groups](results/peerbench-code-modes.csv) |
+| Peering on vs off | [CooperBench pairs](../docs/benchmarks.md#peering-on-vs-off) | [55 groups](results/peering.csv) |
 
 For SQL data analysis, use [DABstep](#dabstep-with-sql). For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
