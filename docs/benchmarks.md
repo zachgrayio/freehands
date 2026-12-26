@@ -93,7 +93,7 @@ Totals across the 10 tasks passed by every configuration:
 
 ## DABstep
 
-Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) ([54 trials](../evals/results/dabstep.csv), run via [Harbor](../evals/README.md#dabstep-with-sql)). Bash, Blood and Codex ran at commit `29ffa7c`; Freehand (Python), SQL and Auto come from the earlier run. Prompts for SQL and Auto were tuned during this pilot, so it is not a held-out score on the full 450-question split. Auto chose SQL on 43 of 49 tool calls.
+Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) ([63 trials](../evals/results/dabstep.csv), run via [Harbor](../evals/README.md#dabstep-with-sql)). Freehands Python used the worker at `10da908` with the [offline Harbor bundle](../evals/README.md#setup). Bash, Blood and Codex ran at `29ffa7c`; Freehand (Python), SQL and Auto come from the earlier run. Prompts for SQL and Auto were tuned during this pilot, so it is not a held-out score on the full 450-question split. Auto chose SQL on 43 of 49 tool calls.
 
 | Agent | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -101,10 +101,11 @@ Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggin
 | Freehand (Python) 0.1.6 | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | 6,690 | 236 | $0.95 |
 | Freehands SQL | 8/9 (88.9%) | 250.0 s | **46** | 236,683 | **5,428** | 361 | $0.97 |
 | Freehands Bash | 8/9 (88.9%) | 254.1 s | 55 | 250,405 | 7,186 | 269 | $0.95 |
-| Freehands Blood | 8/9 (88.9%) | 266.4 s | 57 | 302,802 | 7,621 | 399 | **$0.91** |
-| Freehands Auto | 8/9 (88.9%) | **224.1 s** | 58 | 370,188 | 5,660 | 312 | $0.98 |
+| Freehands Blood | 8/9 (88.9%) | 266.4 s | 57 | 302,802 | 7,621 | 399 | $0.91 |
+| Freehands Python | 8/9 (88.9%) | **210.9 s** | 51 | 280,907 | 5,974 | 185 | **$0.90** |
+| Freehands Auto | 8/9 (88.9%) | 224.1 s | 58 | 370,188 | 5,660 | 312 | $0.98 |
 
-All six missed question 1472 on the same edge case (empty lists vs nulls in the supplied manual).
+All seven missed question 1472 on the same edge case (empty lists vs nulls in the supplied manual). Freehands Python used the preloaded Polars alias on all nine questions without an explicit import. All 42 cells executed successfully. Python used more calls and input tokens than SQL but finished 39.1 s sooner; question 1819 accounted for 30.0 s of that difference.
 
 ## Peering on vs off
 
