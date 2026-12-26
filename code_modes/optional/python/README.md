@@ -35,6 +35,8 @@ result = run("git", ["diff", "--stat"])
 print(result.stdout)
 ```
 
+`read`, `read_lines` and `write` raise Python `OSError` subclasses such as `FileNotFoundError` for filesystem errors. `read_many` prints per-file errors and continues.
+
 See [prompt.txt](prompt.txt) for `read`, `read_lines`, `write`, `replace_once`, `count_matches` and `parallel_capture`, and [jobs.txt](jobs.txt) for `spawn`, `poll`, `wait` and `cancel`.
 
 ## Runtime and development

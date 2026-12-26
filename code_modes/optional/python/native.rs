@@ -170,20 +170,41 @@ mod _freehands {
     #[pymodule_export]
     use super::Channel;
     use super::{Python, Result, ensure, io, worker};
-    use pyo3::pyfunction;
+    use pyo3::{PyErr, PyResult, exceptions::PyOSError, pyfunction};
+
+    // Keep validation errors intact. For OS failures let CPython select the
+    // OSError subclass, including its Win32-to-errno mapping on Windows.
+    fn file_error(path: &str, error: anyhow::Error) -> PyErr {
+        let Some(source) = error.downcast_ref::<io::Error>() else {
+            return error.into();
+        };
+        let Some(code) = source.raw_os_error() else {
+            return PyOSError::new_err(format!("{path}: {source}"));
+        };
+        #[cfg(windows)]
+        let args = (0, source.to_string(), path.to_owned(), code);
+        #[cfg(not(windows))]
+        let args = (code, source.to_string(), path.to_owned());
+        PyOSError::new_err(args)
+    }
 
     #[pyfunction]
-    fn read(py: Python<'_>, path: &str) -> Result<String> {
+    fn read(py: Python<'_>, path: &str) -> PyResult<String> {
         py.detach(|| worker::read_text(path))
+            .map_err(|error| file_error(path, error))
     }
     #[pyfunction]
-    fn write(py: Python<'_>, path: &str, text: &str) -> Result<()> {
-        ensure!(text.len() <= worker::TEXT_LIMIT, "write exceeds 16 MiB");
-        Ok(py.detach(|| std::fs::write(path, text))?)
+    fn write(py: Python<'_>, path: &str, text: &str) -> PyResult<()> {
+        py.detach(|| -> Result<()> {
+            ensure!(text.len() <= worker::TEXT_LIMIT, "write exceeds 16 MiB");
+            Ok(std::fs::write(path, text)?)
+        })
+        .map_err(|error| file_error(path, error))
     }
     #[pyfunction(signature = (path, start=1, count=30))]
-    fn read_lines(py: Python<'_>, path: &str, start: i32, count: i32) -> Result<String> {
+    fn read_lines(py: Python<'_>, path: &str, start: i32, count: i32) -> PyResult<String> {
         py.detach(|| worker::read_lines(path, start, count))
+            .map_err(|error| file_error(path, error))
     }
     #[pyfunction]
     fn read_many(py: Python<'_>, paths: Vec<String>) -> Result<()> {

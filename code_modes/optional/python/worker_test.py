@@ -279,6 +279,22 @@ task = await start()"""
         self.assertIn(["Modules", "alias", "module"], reply["bindings"])
         self.cell("assert 'arange' in dir(np) and 'DataFrame' in dir(pl)")
 
+    def test_file_errors(self):
+        self.initialize()
+        self.cell(
+            """import errno
+p = Path('missing') / 'α.txt'
+for op in (read, read_lines, lambda p: write(p, 'text')):
+    try:
+        op(p)
+    except FileNotFoundError as error:
+        assert error.errno == errno.ENOENT and error.filename == str(p), error
+    else:
+        raise AssertionError('missing path did not raise')"""
+        )
+        self.cell("read_lines('missing', start=0)", status=1)
+        self.assertIn("start >= 1", self.text)
+
     def test_native_prelude(self):
         self.initialize()
         result = self.cell(
