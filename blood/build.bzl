@@ -7,7 +7,8 @@ def _build(ctx):
     args.add(ctx.attr.mode)
     args.add_all(inputs[:3])
     args.add(out)
-    args.add_all(ctx.files.crt)
+    # Directory artifacts are search roots, not individual command arguments.
+    args.add_all(ctx.files.crt, expand_directories = False)
     args.add_all(ctx.files.srcs)
     ctx.actions.run(
         executable = ctx.file.driver,
