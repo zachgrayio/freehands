@@ -12,9 +12,25 @@ All runs used GPT-6.3-Astra at high reasoning effort with one trial per configur
 
 [128 trials](../evals/results/harbor-code-modes.csv) run with [Harbor](../evals/README.md) 0.28 across eight SWE-bench Verified tasks and eight SWE-Gen Rust tasks (4 CPUs per container, SELF mode without peering). Blood, Bash and Codex ran at commit `29ffa7c`; C++ and Auto (prior 6-provider set) ran on an earlier build, and Starlark, OCaml and JavaScript ran on the initial build.
 
-### Outcomes (all 16 tasks)
+### Shared completions (14 tasks)
 
-Timeouts and provider refusals count against pass rate, not grading failures.
+Covers the 14 tasks completed by every configuration, excluding Tauri #13661 (600 s timeouts) and Tree-sitter #5276 (single-run provider refusals). OCaml's extra pass here reflects a [Requests grading issue](#grading-notes).
+
+| Code mode | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Bash | 10/14 (71.4%) | 2514.9 s | 249 | 6,659,277 | 85,381 | 32,479 | $9.70 |
+| Starlark | 10/14 (71.4%) | 2321.9 s | 286 | 7,935,570 | 76,834 | 21,751 | $9.67 |
+| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6,138,903 | **71,773** | **19,342** | $8.93 |
+| JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7,291,698 | 76,842 | 25,054 | $9.72 |
+| C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6,528,627 | 77,012 | 23,109 | $8.78 |
+| Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6,592,072 | 76,717 | 23,976 | $8.81 |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6,106,964** | 75,828 | 26,017 | **$8.66** |
+| Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15,338,945 | 91,129 | 23,499 | $14.33 |
+
+<details>
+<summary>Outcomes across all 16 tasks (including timeouts and provider refusals)</summary>
+
+Timeouts (Tauri #13661) and provider refusals (Tree-sitter #5276) count against pass rate, not grading failures. Because each configuration ran once, differences here reflect single-run timeout/refusal variance rather than grading outcomes.
 
 | Code mode | Pass rate | Failed grading | Timeouts | Refusals |
 |---|---:|---:|---:|---:|
@@ -27,20 +43,7 @@ Timeouts and provider refusals count against pass rate, not grading failures.
 | Auto | 11/16 (68.75%) | 4 | 1 | 0 |
 | Codex | 12/16 (75.00%) | 4 | 0 | 0 |
 
-### Resource use (14 shared completions)
-
-Excludes Tauri and Tree-sitter, where incomplete attempts lack full usage data. OCaml's extra pass here reflects a [Requests grading issue](#grading-notes).
-
-| Code mode | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Bash | 10/14 (71.4%) | 2514.9 s | 249 | 6,659,277 | 85,381 | 32,479 | $9.70 |
-| Starlark | 10/14 (71.4%) | 2321.9 s | 286 | 7,935,570 | 76,834 | 21,751 | $9.67 |
-| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6,138,903 | **71,773** | **19,342** | $8.93 |
-| JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7,291,698 | 76,842 | 25,054 | $9.72 |
-| C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6,528,627 | 77,012 | 23,109 | $8.78 |
-| Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6,592,072 | 76,717 | 23,976 | $8.81 |
-| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6,106,964** | 75,828 | 26,017 | **$8.66** |
-| Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15,338,945 | 91,129 | 23,499 | $14.33 |
+</details>
 
 <details>
 <summary>Per-task timings and 10-task all-pass totals</summary>
