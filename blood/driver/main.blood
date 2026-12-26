@@ -61,7 +61,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     }
     if std.os.target() is .MacOs { env.push("BLOOD_DIRECT_LD=off") }
     for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
-    for key in ["PATH", "SYSTEMROOT", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
+    for key in ["PATH", "PATHEXT", "SystemRoot", "ComSpec", "WINDIR", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
         if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
     }
     let cwd = std.path.join(dir, "src")

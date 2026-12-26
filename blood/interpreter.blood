@@ -1,0 +1,163 @@
+/// Persistent and inspect workers. Keep the observed supervisor and actual
+/// interpreter identity separate. Only the supervisor ever signals its child.
+namespace freehands
+
+priv linear struct Interpreter {
+    priv child: std.sys.IoChild
+    priv leader: u32
+    priv pinned: Option<std.sys.JobMember>
+}
+
+/// Linux does not inherit PR_SET_CHILD_SUBREAPER across fork. Set it in
+/// the child after setsid and before replacing this image with the worker.
+/// That way code-mode Drain can collect helpers even after a second setsid.
+priv fn replace_interpreter(args: Vec<str>) -> u8 needs { JobSys, std.sys.ProcSys, std.sys.Env, std.sys.Fs } {
+    if !std.os.linux() || args.len() < 2 { return 1 }
+    let path = std.sys.which(args[1], .BinaryOnly) ?? return 1
+    let _ = JobSys.subreaper(36, 1, 0, 0, 0) ?? return 1
+    let argv: Vec<str> = []
+    for i in 1..args.len() { argv.push(args[i].clone()) }
+    std.sys.exec_replace(path, argv, std.sys.Env.snapshot()) ?? return 1
+    1
+}
+
+priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs { DarwinProcesses,
+    JobSys, std.sys.ProcSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError, std.os.Errno } {
+    if args.len() < 2 { fail std.os.Errno { code: std.os.EINVAL } }
+    prepare_job()?
+    let cmd = std.sys.command(args[1])
+    if std.os.linux() {
+        cmd.program = std.os.self_path() ?? fail std.os.Errno { code: std.os.ENOENT }
+        cmd.args = ["--internal-interpreter", args[1].clone()]
+    }
+    for i in 2..args.len() { cmd.args.push(args[i].clone()) }
+    let io = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: if probe { .Inherit } else { .Null },
+        own_group: true, detached: true, reset_sigpipe: true,
+    }
+    let worker = std.sys.spawn_io(cmd, io)?
+    let pid = worker.pid().to_i32()
+    started = true
+    let outcome = try {
+        if !probe {
+            let frame = std.bytes.Bytes.new()
+            frame.push_u32_be(pid.to_u32())
+            control_write(2, frame)?
+        }
+        // Only the interpreter reads requests. Poll for HUP without consuming
+        // bytes or spinning while a request is waiting for the interpreter.
+        while std.sys.peek_child_exit(pid)? is .None {
+            let fds = std.os.poll_batch(0, 0)
+            if std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 25)? > 0 { break }
+        }
+        true
+    } catch { std.os.Errno { .. } => false, std.sys.IoError { .. } => false }
+    let _ = drain_group(move worker, pid)?
+    if !outcome { fail std.os.Errno { code: std.os.EIO } }
+}
+
+priv fn internal_worker(args: Vec<str>, probe: bool) -> u8 needs { DarwinProcesses,
+    JobSys, std.sys.ProcSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
+} {
+    let started = false
+    let code = try { serve_interpreter(args, probe, mut started)?; return 0 } catch {
+        std.os.Errno { code } => code
+        std.sys.IoError { kind, .. } => launch_errno(kind)
+    }
+    if !probe && !started { startup_error(2, code) }
+    1
+}
+
+priv fn stop_interpreter(move interpreter: Interpreter) needs { std.sys.Process } {
+    let Interpreter { child, pinned, .. } = move interpreter
+    if move pinned is .Some(pin) { std.sys.JobMember.close(move pin) }
+    if std.os.target() is .Windows {
+        let _ = std.sys.IoChild.abort_with_usage(move child)
+    } else {
+        // Drop the lease; never kill the process responsible for reaping.
+        child.close_stdin()
+        let _ = std.sys.IoChild.close_exit(move child) ?? return
+    }
+}
+
+priv fn open_interpreter(p: Plugin, cwd: str, session: str) -> Interpreter needs {
+    std.sys.Process, std.sys.Env, std.os.Libc,
+} fails { WireError } {
+    if std.os.target() is .Windows {
+        let child = worker(p, cwd, session, 0)?
+        let leader = child.pid()
+        return Interpreter { child: move child, leader, pinned: .None }
+    }
+    let wrapped = p.clone()
+    wrapped.command = std.os.self_path() ?? fail WireError.Invalid
+    wrapped.args = ["--internal-worker", p.command.clone()]
+    for arg in p.args { wrapped.args.push(arg.clone()) }
+    let child = worker(wrapped, cwd, session, 0, true)?
+    let handshake = std.bytes.Bytes.new()
+    while handshake.len() < 4 {
+        if (child.read_stderr_within(mut handshake, 5_000_000_000) ?? 0) == 0 { break }
+    }
+    let leader = if handshake.len() == 4 { std.bytes.load_u32_be(handshake.view_of(), 0) } else { 0u32 }
+    let interpreter = Interpreter { child: move child, leader, pinned: .None }
+    if leader <= 1 || leader > 2147483647 {
+        stop_interpreter(move interpreter)
+        fail WireError.Invalid
+    }
+    move interpreter
+}
+
+/// The Linux worker is a subreaper. Check all its threads, not just the
+/// leader: a helper may have left the session, or belong to a worker thread.
+priv fn has_helpers(pid: u32) -> bool needs { DarwinProcesses, std.sys.Fs } fails { WireError } {
+    if std.os.target() is .MacOs {
+        return darwin_busy(pid.to_i32()) ?? fail WireError.Invalid
+    }
+    if !std.os.linux() { return false }
+    let root = "/proc/$pid/task"
+    let tasks = std.sys.Fs.list(root) ?? fail WireError.Invalid
+    for thread in tasks {
+        let path = std.path.join(root, "${thread.name}/children")
+        let children = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ESRCH => continue
+            _ => fail WireError.Invalid
+        }
+        if !children.is_empty() { return true }
+    }
+    false
+}
+
+priv fn start_interpreter(p: Plugin, mut worker: Interpreter, end: u64, stop: || -> bool) needs {
+    std.sys.Process, std.sys.Clock,
+} fails { WireError } {
+    let ready = initialize(p, mut worker.child, false, end, stop)?
+    if std.os.target() is .Windows && ready.pid is .Some(id) && id != worker.leader {
+        let pin = worker.child.pin_member(id) ?? fail WireError.Invalid
+        let old = std.mem.replace(mut worker.pinned, .Some(move pin))
+        if move old is .Some(prior) { std.sys.JobMember.close(move prior) }
+    }
+}
+
+/// shell/notebook.rs::alone. Only the interpreter job is inspected. The
+/// managed build jobs have their own lifetimes and are not members here.
+priv fn drain_helpers(mut child: std.sys.IoChild, leader: u32, pinned: Option<std.sys.JobMember>) needs {
+    DarwinProcesses, std.sys.Process, std.sys.Clock, std.sys.Fs,
+} fails { WireError } {
+    if std.os.target() is .Windows {
+        for (ms, terminate) in [(0i64, false), (10, false), (30, false), (60, true), (10, true), (40, true), (100, true), (200, false)] {
+            if ms != 0 { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+            if child.job_alone(pinned, terminate) { return }
+        }
+        fail WireError.Invalid
+    }
+    if !has_helpers(leader)? { return }
+    let deadline = std.sys.Clock.now().saturating_add(1_000_000_000)
+    let ack = exchange(mut child, "{\"type\":\"drain\"}", deadline, { => false })?
+    if field(ack, "type") != "drained" { fail WireError.Invalid }
+    for ms in [10i64, 30, 60, 150] {
+        std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 })
+        if !has_helpers(leader)? { return }
+    }
+    fail WireError.Invalid
+}

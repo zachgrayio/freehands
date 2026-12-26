@@ -92,7 +92,7 @@ priv fn publish_pid(fd: i32, pid: i32, seconds: u64) -> bool needs { std.sys.Clo
     true
 }
 
-priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs {
+priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { DarwinProcesses,
     JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.os.Errno, std.sys.IoError } {
     if args.len() < 3 { fail std.os.Errno { code: std.os.EINVAL } }
@@ -110,10 +110,7 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs {
     let pid = child.pid().to_i32()
     let outcome: Option<bool> = try publish_pid(fd, pid, seconds)
     // Even a broken control stream must drain the group before we exit.
-    let signalled = try job_signal(-pid, 9)
-    let result = std.sys.IoChild.close_exit(move child)?
-    reap_adopted()?
-    let _ = signalled?
+    let result = drain_group(move child, pid)?
     let timeout = outcome ?? fail std.os.Errno { code: std.os.EIO }
     let usage = ChildUsage { words: [0i64; 18] }
     let _ = JobSys.usage(-1, mut usage)? // RUSAGE_CHILDREN, LP64 Linux and Darwin
@@ -128,22 +125,46 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs {
     control_write(fd, frame)?
 }
 
-priv fn internal_job(args: Vec<str>) -> u8 needs { JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+priv fn internal_job(args: Vec<str>) -> u8 needs { DarwinProcesses, JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
     // F_DUPFD_CLOEXEC. Owned until this single-purpose process exits.
     let fd = std.os.Libc.fcntl(1, if std.os.linux() { 1030 } else { 67 }, 3) ?? return 1
     let started = false
-    let code =
-        try { supervisor(args, fd, mut started)?; return 0 } catch {
-            std.os.Errno { code } => code
-            std.sys.IoError { kind, .. } => match kind {
-                .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .Other { code } => code, _ => std.os.EINVAL,
-            }
-        }
-    if !started {
-        let frame = std.bytes.Bytes.new()
-        frame.push_u32_be(0)
-        frame.push_u32_be(code.to_u32())
-        control_write(fd, frame) ?? ()
+    let code = try { supervisor(args, fd, mut started)?; return 0 } catch {
+        std.os.Errno { code } => code
+        std.sys.IoError { kind, .. } => launch_errno(kind)
     }
+    if !started { startup_error(fd, code) }
     1
+}
+
+priv fn launch_errno(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .Other { code } => code, _ => std.os.EINVAL,
+    }
+}
+
+priv fn startup_error(fd: i32, code: i32) needs { std.os.Libc } {
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_be(0)
+    frame.push_u32_be(code.to_u32())
+    control_write(fd, frame) ?? ()
+}
+
+/// Always consume the handle, even if sending a signal or the census failed.
+priv fn drain_group(move child: std.sys.IoChild, pid: i32) -> std.sys.Exit needs { DarwinProcesses,
+    std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process,
+} fails { std.sys.IoError, std.os.Errno } {
+    let sent = try {
+        if std.os.target() is .MacOs {
+            drain_darwin(pid)?
+        } else { job_signal(-pid, 9)? }
+        0i32
+    } catch {
+        std.os.Errno { code } => code
+        std.sys.IoError { .. } => std.os.EIO
+    }
+    let status = std.sys.IoChild.close_exit(move child)?
+    reap_adopted()?
+    if sent != 0 { fail std.os.Errno { code: sent } }
+    status
 }

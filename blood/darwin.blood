@@ -1,0 +1,66 @@
+/// src/bin/freehands/notebook/darwin.rs. A Darwin group containing only a
+/// zombie can reject killpg with EPERM. Measure the group while the unreaped
+/// leader pins its identity instead of treating a signal result as a census.
+namespace freehands
+
+@repr(C)
+priv struct ProcessRecords { priv words: [u64; 512] }
+
+@repr(C)
+priv struct Selectors { priv ids: [i32; 4] }
+
+@repr(C)
+priv struct Pids { priv ids: [i32; 2] }
+
+priv shareable extern service DarwinProcesses {
+    @target(os: "macos")
+    fn records(mut mib: Selectors, count: u32, mut out: ProcessRecords, mut length: u64, none: u64, zero: u64) -> i32 fails { std.os.Errno } = "sysctl"
+    @target(os: "macos")
+    fn group(pid: i32, mut out: Pids, bytes: i32) -> i32 fails { std.os.Errno } = "proc_listpgrppids"
+    @target(os: "macos")
+    fn children(pid: i32, mut out: Pids, bytes: i32) -> i32 fails { std.os.Errno } = "proc_listchildpids"
+}
+
+priv fn darwin_busy(pid: i32) -> bool needs { DarwinProcesses } fails { std.os.Errno } {
+    let out = Pids { ids: [0; 2] }
+    if DarwinProcesses.group(pid, mut out, 8)? != 1 || out.ids[0] != pid { return true }
+    DarwinProcesses.children(pid, mut out, 8)? != 0
+}
+
+priv fn process_bytes(selector: i32, id: i32) -> u64 needs { DarwinProcesses } fails { std.os.Errno } {
+    let query = Selectors { ids: [1, 14, selector, id] } // CTL_KERN, KERN_PROC
+    let records = ProcessRecords { words: [0; 512] }
+    loop {
+        let n = 4096u64
+        try { let _ = DarwinProcesses.records(mut query, 4, mut records, mut n, 0, 0)? } catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            // A group too large to fit is necessarily not a single leader.
+            std.os.Errno { code } if selector == 2 && code == std.os.ENOMEM => return 4097
+            _ => ?
+        }
+        if n == 0 { fail std.os.Errno { code: std.os.ESRCH } }
+        return n
+    }
+}
+
+priv fn drain_darwin(pid: i32) needs { DarwinProcesses, std.sys.ProcSys, std.sys.Clock } fails { std.os.Errno, std.sys.IoError } {
+    if std.sys.peek_child_exit(pid)? is .None {
+        try { job_signal(pid, 9)? } catch {
+            std.os.Errno { code } => if std.sys.peek_child_exit(pid)? is .None { fail std.os.Errno { code } }
+        }
+        let _ = try std.sys.ProcSys.send_signal(pid, 19) // SIGCONT, in case it was stopped
+        let _ = std.sys.wait_no_reap(std.sys.P_PID, pid, false)?
+    }
+    let one = process_bytes(1, std.os.current_pid().to_i32())?
+    let start = std.sys.Clock.now()
+    while process_bytes(2, pid)? != one {
+        try { job_signal(-pid, 9)? } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EPERM || std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 {
+                    fail std.os.Errno { code }
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+}

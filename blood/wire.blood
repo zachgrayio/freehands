@@ -142,12 +142,12 @@ priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = 
     }
 }
 
-priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64, stop: || -> bool) needs { std.sys.Clock } fails { WireError } {
+priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64, stop: || -> bool) -> Ready needs { std.sys.Clock } fails { WireError } {
     let init = if draft {
         "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
     } else { "{\"type\":\"initialize\",\"protocol\":1}" }
     let response = exchange(mut child, init, deadline, stop)?
-    let _ = ready_response(p, response)?
+    ready_response(p, response)?
 }
 
 priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
@@ -177,14 +177,14 @@ priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) needs
         let _ = prompt_response(p, response)?
         return
     }
-    initialize(p, mut child, purpose == .Draft, 0, { => false })?
+    let _ = initialize(p, mut child, purpose == .Draft, 0, { => false })?
     if purpose == .Draft {
         let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}", 0, { => false })?
         let _ = diagnostics("", report)?
     }
 }
 
-priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 needs {
+priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 needs { DarwinProcesses,
     std.sys.Threads, std.sys.Random, std.sys.Clock,
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {

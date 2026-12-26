@@ -91,7 +91,7 @@ priv struct Outcome {
 
 /// Inspect never borrows the live child. Discard an unresponsive live
 /// interpreter before accepting another cell, not the other providers.
-priv fn invoke_cell(mut jobs: Jobs, mut slots: Vec<Option<std.sys.IoChild>>, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs {
+priv fn invoke_cell(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs { DarwinProcesses,
     std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError } {
     let slot = slots.swap_remove(index) ?? fail ModelError.Worker
@@ -121,6 +121,6 @@ priv fn invoke_cell(mut jobs: Jobs, mut slots: Vec<Option<std.sys.IoChild>>, ind
     }
 }
 
-priv fn close_slots(move slots: Vec<Option<std.sys.IoChild>>) needs { std.sys.Process } {
+priv fn close_slots(move slots: Vec<Option<Interpreter>>) needs { std.sys.Process } {
     for slot in move slots { discard_worker(move slot) }
 }
