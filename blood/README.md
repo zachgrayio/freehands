@@ -222,3 +222,9 @@ Job Object. Completed jobs append `notebook_job` events to `events.jsonl`.
 Foreground workers use separate leases and helper checks. Linux uses a
 subreaper, Darwin uses the supervisor control socket and kqueue, and Windows
 uses pinned Job Object members. Live resource sampling is not yet ported.
+
+Independent `inspect` calls in `exec` run as bounded waves, with the same
+`--parallel-reads`, `FREEHANDS_PARALLEL_READS` and `parallel_reads` setting as
+the Rust host. Each inspection owns a fresh interpreter. A live cell or an
+invalid invocation ends the wave; completion order never changes the journal
+or model output order. Both hosts run the same OCaml barrier fixture.

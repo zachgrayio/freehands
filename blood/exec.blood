@@ -11,7 +11,16 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
         let flag = args[i]
         i += 1
         match flag {
-            "--self-continuation=true" => e.continuation = true
+            _ if flag == "--parallel-reads" || flag.starts_with("--parallel-reads=") => {
+                if e.parallel_reads is .Some(_) { fail Usage {} }
+                let next: Option<u64> = if i < args.len() { try std.num.parse_u64(args[i]) } else { .None }
+                let n = if flag != "--parallel-reads" { std.num.parse_u64(flag[17..flag.len()]) ?? fail Usage {} }
+                    else if next is .Some(limit) { i += 1; limit }
+                    else { 4u64 }
+                if n == 0 { fail Usage {} }
+                e.parallel_reads = .Some(n)
+            }
+            "--self-continuation" | "--self-continuation=true" => e.continuation = true
             "--self-continuation=false" => e.continuation = false
             "--json" => e.json = true
             "--auth" | "--memory" | "--tool" | "--auto-providers" | "--home" | "--model" | "--effort" | "--max-turns" => {
@@ -59,14 +68,18 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
     """
 }
 
-priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses,
+priv fn output_path(dir: str, turn: u64, i: u64) -> str {
+    let number = "0".repeat(3u64.saturating_sub("$turn".len()))
+    std.path.join(dir, "outputs/t${number}${turn}_c$i.txt")
+}
+
+priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { DarwinProcesses,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    let number = "0".repeat(3u64.saturating_sub("$turn".len()))
-    let path = std.path.join(r.dir, "outputs/t${number}${turn}_c$i.txt")
+    let path = output_path(r.dir, turn, i)
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
-    match arguments(modes, call) {
-        .Invalid { text } => return text
+    match planned {
+        .Invalid { text } => return text.clone()
         .Help { index } => {
             let p = modes.modes[index]
             let instructions = provider_instructions(p, r.dir) ?? fail ModelError.Worker
@@ -77,9 +90,13 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
         }
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
-            let start = std.sys.Clock.now()
-            let outcome = invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)?
-            let elapsed = std.text.fmt_f64_fixed_ties_even(std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9, 1)
+            let timed = read ?? {
+                let start = std.sys.Clock.now()
+                let outcome = invoke_cell(mut jobs, mut slots, index, p, cell, seconds, r, path)?
+                TimedOutcome { result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
+            }
+            let outcome = timed.result
+            let elapsed = std.text.fmt_f64_fixed_ties_even(timed.elapsed.to_f64() / 1e9, 1)
             if outcome.reset {
                 notes.push("[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged.")
             }
@@ -109,7 +126,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
     let prompt = solo_prompt(modes, r.dir) ?? fail ModelError.Worker
     let tools: Vec<std.json.Value> = []
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
-    let jobs = job_pool(.Some(move watch))
+    let jobs = job_pool(.Some(move watch), std.sys.Env.vars())
     defer close_jobs(move jobs)
     let slots = Vec.new_linear<Option<Interpreter>>()
     defer close_slots(move slots)
@@ -135,10 +152,23 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
             start = prefix.items.len()
         }
         let notes: Vec<str> = []
-        for i in 0..accepted.calls.len() {
-            let call = accepted.calls[i]
-            let output = dispatch(mut jobs, mut slots, r, modes, call, usage.calls, i, mut notes, mut calls)?
-            prefix.items.push(tool_output(call.id, output))
+        let pending_calls: Vec<Dispatch> = []
+        let results: Vec<Option<TimedOutcome>> = []
+        for call in accepted.calls { pending_calls.push(arguments(modes, call)); results.push(.None) }
+        let limit = o.parallel_reads ?? 4
+        let first = 0u64
+        while first < pending_calls.len() {
+            if interrupted(jobs.watch) { fail ModelError.Interrupted }
+            let end = if limit > 1 { wave_end(pending_calls, first) } else { first }
+            if end > first + 1 {
+                inspect_wave(pending_calls, first, end, limit, modes, r, usage.calls, jobs, mut results)?
+            }
+            for i in first..std.num.max(first + 1, end) {
+                let call = accepted.calls[i]
+                let output = dispatch(mut jobs, mut slots, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
+                prefix.items.push(tool_output(call.id, output))
+            }
+            first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }
         prefix.items.push(message("developer", compact_meter(usage, r.meta.started)))
@@ -171,7 +201,17 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { DarwinProcesses,
     let cwd = std.sys.Fs.resolve(".")?
     let context = solo_context(modes, home, cwd)
     let id = std.Uuid.v4() ?? fail provider_error("session UUID")
-    if o.model.is_empty() { o.model = field(cfg, "model") }
+    if o.parallel_reads is .None {
+        if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
+            o.parallel_reads = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid parallel reads"))
+        } else if cfg.get_view("parallel_reads") is .Some(n) && !n.is_null() {
+            o.parallel_reads = .Some(n.as_u64() ?? fail provider_error("Invalid parallel reads"))
+        }
+        if o.parallel_reads is .Some(0) { fail provider_error("Invalid parallel reads") }
+    }
+    if o.effort.is_empty() { o.effort = std.sys.Env.var_non_empty("OPENAI_REASONING_EFFORT") ?? field(cfg, "reasoning_effort") }
+    if o.effort.is_empty() { o.effort = "medium" }
+    if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
     let policy = model_policy(o.model, cfg)?
     let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?

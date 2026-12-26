@@ -61,7 +61,8 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     if first < args.len() {
         match args[first] {
             "exec" | "acp" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
-            "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
+            "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
+            _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()
         }
     }

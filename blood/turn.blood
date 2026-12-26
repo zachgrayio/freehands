@@ -205,7 +205,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
         std.sys.Fs.make_dir_all(cwd)?
         std.sys.Fs.make_dir_all(session)?
     }
-    let jobs = job_pool(.None)
+    let jobs = job_pool(.None, std.sys.Env.vars())
     defer close_jobs(move jobs)
     let live: Option<Interpreter> = .None
     defer discard_worker(move live)

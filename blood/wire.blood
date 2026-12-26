@@ -129,11 +129,15 @@ priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str
 }
 
 priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = false, control: bool = false) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    launch_worker(p, dir, session, std.sys.Env.vars(), seconds, capture, control)?
+}
+
+priv fn launch_worker(p: Plugin, dir: str, session: str, env: Vec<(str, str)>, seconds: u64, capture: bool, control: bool) -> std.sys.IoChild needs { std.sys.Process, std.os.Libc } fails { WireError } {
     let cmd = std.sys.command(p.command)
     cmd.args = p.args.clone()
     cmd.cwd = dir.clone()
     let exe = std.os.self_path() ?? fail WireError.Invalid
-    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, exe))
+    cmd.env = .Some(worker_environment(env, session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let options = std.sys.SpawnOptions.piped()
     if !capture { options.stderr = .Null }

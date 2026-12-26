@@ -68,3 +68,24 @@ test "tool output preview counts Unicode scalars, not bytes" {
     assert preview_output("${head}z$tail", "out") == "$head\n[1 chars truncated; full output: out]\n$tail"
     assert preview_output("${head}${tail}$tail", "out") == "$head\n[middle truncated; full output: out]\n$tail"
 }
+
+test "parallel read CLI defaults and overrides match CodeOptions" {
+    assert parse(["exec", "task"])?.exec.continuation
+    assert !parse(["exec", "--self-continuation=false", "task"])?.exec.continuation
+    assert parse(["--parallel-reads", "exec", "task"])?.exec.parallel_reads == .Some(4)
+    assert parse(["exec", "--parallel-reads=2", "task"])?.exec.parallel_reads == .Some(2)
+    assert parse(["exec", "--parallel-reads", "1", "task"])?.exec.parallel_reads == .Some(1)
+    assert (try parse(["exec", "--parallel-reads=0", "task"])) is .Err
+    assert (try parse(["exec", "--parallel-reads", "0", "task"])) is .Err
+}
+
+test "inspections group across help and providers, never across stateful or invalid calls" {
+    let read = Cell { action: .Inspect, code: "read" }
+    let calls: Vec<Dispatch> = [
+        .Help { index: 0 }, .Run { index: 0, cell: read.clone(), seconds: 1 }, .Help { index: 1 },
+        .Run { index: 1, cell: read.clone(), seconds: 2 }, .Invalid { text: "bad" },
+        .Run { index: 0, cell: read, seconds: 1 }, .Run { index: 0, cell: Cell { action: .Stack }, seconds: 1 },
+    ]
+    assert wave_end(calls, 0) == 0 && wave_end(calls, 1) == 4
+    assert wave_end(calls, 4) == 4 && wave_end(calls, 5) == 6 && wave_end(calls, 6) == 6
+}

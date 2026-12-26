@@ -47,6 +47,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",
         "notebook::javascript_checkpoints_restore_bindings_without_replaying_effects",
         "notebook::starlark_checkpoints_inspect_and_managed_jobs",
+        "notebook::exec_inspections_overlap_without_resetting_the_live_notebook",
         "notebook::exec_jobs_span_cells_and_keep_output_separate",
         "notebook::auto_provider_overrides_are_ordered_and_process_local",
         "notebook::auto_cli_preserves_sql_across_other_calls_and_isolated_reset",

@@ -329,11 +329,11 @@ crate.annotation(
 )
 
 # Blood host preview. The release seed builds the pinned fork, not the application.
-blood_revision = "508dedb5470675a1af20fb90745eecc79a35a4e0"
+blood_revision = "4c6e1a40813897ec55af60735cfaaf0fd1431f96"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "df57c1c48d05b11bff273c71254184239456b82200366ac7891dbde54ddd84f1",
+    sha256 = "f3542a2de45bd02214ac12889d861c86ac84af1c658e69bf16e5f3dbdbf600cd",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(

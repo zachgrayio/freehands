@@ -7,12 +7,13 @@ priv struct ExecOptions {
     priv memory: str = "self"
     priv tool: str = ""
     priv providers: Option<str> = .None
-    priv continuation: bool = false
+    priv continuation: bool = true
+    priv parallel_reads: Option<u64> = .None
     priv model: str = ""
     priv prompt: str = ""
     priv max_turns: u64 = 1000
     priv json: bool = false
-    priv effort: str = "medium"
+    priv effort: str = ""
 }
 
 priv struct Route {

@@ -853,6 +853,21 @@ fn held_command() -> Result<String> {
 }
 
 #[tokio::test]
+async fn exec_inspections_overlap_without_resetting_the_live_notebook() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) = start_exec(
+        "ocaml",
+        tempfile::tempdir()?,
+        false,
+        &["--parallel-reads=2"],
+    )
+    .await?;
+    check_batch(&mut ws).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
 async fn exec_jobs_span_cells_and_keep_output_separate() -> Result<()> {
     let (dir, _home, mut child, mut ws) = job_session("ocaml").await?;
     let hold = hold_job(dir.path())?;

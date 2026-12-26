@@ -119,7 +119,7 @@ priv fn tool_title(text: str) -> str {
     title[0..end].clone()
 }
 
-priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Random, std.sys.Threads, std.sys.Process, std.sys.Env, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
@@ -127,11 +127,11 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     } else if request.description.trim_view().is_empty() {
         request.description = tool_title(cell.code)
     }
-    let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => interrupted(jobs.watch) })?
+    let reply = exchange(mut worker.child, std.json.encode(request), deadline, { => stopping(jobs) })?
     while field(reply, "type") == "job" && p.capabilities.managed_jobs {
         let payload = reply.get_view("request") ?? fail WireError.Invalid
         let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline)?
-        reply = exchange(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => interrupted(jobs.watch) })?
+        reply = exchange(mut worker.child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => stopping(jobs) })?
     }
     let done = completed(p.capabilities, reply)?
     if p.capabilities.persistent { drain_helpers(mut worker.child, worker.leader, worker.pinned)? }
@@ -141,11 +141,11 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
-priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc } fails { WireError } {
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
-    let child = open_interpreter(p, cwd, session)?
+    let child = open_interpreter(p, cwd, session, jobs.env)?
     defer stop_interpreter(move child)
-    start_interpreter(p, mut child, end, { => interrupted(jobs.watch) })?
+    start_interpreter(p, mut child, end, { => stopping(jobs) })?
     submit(mut jobs, mut child, p, cwd, session, cell, output, end)?
 }
 
@@ -164,16 +164,16 @@ priv struct CellReport {
 }
 
 priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs { DarwinProcesses,
-    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if cell.action == .Inspect || !p.capabilities.persistent && !p.turn_scoped {
         return isolated(mut jobs, p, cwd, session, cell, path, deadline)?
     }
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
     let ready = live is .Some(_)
-    let child = live.take() ?? open_interpreter(p, cwd, session)?
+    let child = live.take() ?? open_interpreter(p, cwd, session, jobs.env)?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
-    if !ready { start_interpreter(p, mut child, end, { => interrupted(jobs.watch) })? }
+    if !ready { start_interpreter(p, mut child, end, { => stopping(jobs) })? }
     submit(mut jobs, mut child, p, cwd, session, cell, path, end)?
 }
 
@@ -198,7 +198,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         let _ = record_tree(mut c, "before", std.sys.Clock.wall().ns / 1_000_000_000)?
         capture = .Some(c)
     }
-    let jobs = job_pool(.None)
+    let jobs = job_pool(.None, std.sys.Env.vars())
     defer close_jobs(move jobs)
     let live: Option<Interpreter> = .None
     defer discard_worker(move live)

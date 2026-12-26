@@ -23,13 +23,15 @@ priv linear struct Job {
 }
 
 priv linear struct Jobs {
+    priv env: Vec<(str, str)>
     priv watch: Option<std.sys.SignalWatcher>
+    priv stop: Option<std.sync.Channel<()>>
     priv next: u64 = 1
     priv pending: Vec<Job>
 }
 
-priv fn job_pool(move watch: Option<std.sys.SignalWatcher>) -> Jobs {
-    Jobs { watch: move watch, pending: Vec.new_linear<Job>() }
+priv fn job_pool(move watch: Option<std.sys.SignalWatcher>, move env: Vec<(str, str)>, move stop: Option<std.sync.Channel<()>> = .None) -> Jobs {
+    Jobs { env: move env, watch: move watch, stop: move stop, pending: Vec.new_linear<Job>() }
 }
 
 // One turn owns one signal watcher. Observe it on the host thread, never in
@@ -41,6 +43,10 @@ priv fn interrupted(watch: Option<std.sys.SignalWatcher>) -> bool needs { std.sy
         provide { std.sys.Signals.Live } { return (std.sys.Signals.try_recv(w) ?? return true) is .Some(_) }
     }
     false
+}
+
+priv fn stopping(jobs: Jobs) -> bool needs { std.sys.Process } {
+    (jobs.stop is .Some(stop) && stop.is_closed()) || interrupted(jobs.watch)
 }
 
 priv struct JobResult {
@@ -169,7 +175,8 @@ priv fn end_job(move job: Job) {
 }
 
 priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
-    let Jobs { pending, watch, .. } = move jobs
+    let Jobs { pending, watch, stop, .. } = move jobs
+    if move stop is .Some(channel) { std.sync.Channel.release(move channel) }
     for item in pending.view_linear() { item.stop.close() }
     for item in move pending { end_job(move item) }
     match move watch {
@@ -192,7 +199,7 @@ priv fn reset_jobs(mut jobs: Jobs, owner: str) {
 priv fn job_error(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
 
 priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: std.json.Value, deadline: u64) -> str needs {
-    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     let seconds = count(request, "timeout_s") ?? 0
     if seconds == 0 || seconds > 86400 { return job_error("Invalid job timeout") }
@@ -205,7 +212,7 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     cmd.args = std.json.decode<Vec<str>>(std.json.encode(args)) ?? fail WireError.Invalid
     cmd.cwd = cwd.clone()
     let exe = std.os.self_path() ?? fail WireError.Invalid
-    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, exe))
+    cmd.env = .Some(worker_environment(jobs.env, session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let uuid = std.Uuid.v4() ?? fail WireError.Invalid
     let path = std.path.join(session, "outputs/job-${uuid.text()}.txt")
@@ -239,7 +246,7 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
 }
 
 priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64) -> str needs {
-    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.sys.Env, std.os.Libc,
+    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
     let op = field(request, "op")
