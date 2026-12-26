@@ -215,4 +215,8 @@ exported trees and empty-PATH worker calls, including a PCRE pipeline.
 
 `exec` handles worker-protocol spawn, poll, await and cancel, with an eight-job
 limit per live provider. Disposable `ask` and `notebook` still disallow jobs.
-Do not rely on parent-death or detached descendant cleanup in this preview.
+On Unix each job has a `--internal-job` supervisor with the same stdin lease,
+startup and completion frames, timeout grace and child accounting as the
+reference. Linux also adopts detached descendants. Windows uses the runtime's
+Job Object. Completed jobs append `notebook_job` events to `events.jsonl`.
+This does not yet cover foreground worker cleanup or live resource sampling.

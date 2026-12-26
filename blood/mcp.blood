@@ -42,7 +42,7 @@ priv fn replace_key(obj: std.json.Value, key: str, value: Option<std.json.Value>
     if obj is .Object { keys, values } {
         for i in 0..keys.len() { if keys[i] != key { updated.push(keys[i], values[i]) } }
     }
-    if value is .Some(item) { updated.push(key.clone(), item) }
+    if value is .Some(item) { updated.push(key, item) }
     updated.finish()
 }
 

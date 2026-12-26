@@ -3,7 +3,7 @@ Package {
     entry: "freehands.main"
     caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
     test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["prctl", "dup2", "getrusage"] }
     deps: [
         Dep { name: "bgrep", caps: [.Env, .Fs, .Stdio, .Process, .Scheduler, .Clock], allow_ffi: true }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

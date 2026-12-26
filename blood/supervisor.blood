@@ -1,0 +1,149 @@
+/// Unix --internal-job. As in src/bin/freehands/notebook/supervisor.rs,
+/// only this fresh process can change the signal mask, adopt or reap children.
+/// stdin is a lease. stdout is exclusively for the binary supervisor protocol.
+namespace freehands
+
+@repr(C)
+priv struct ChildUsage { priv words: [i64; 18] }
+
+priv extern service JobSys {
+    @target(os: "linux")
+    fn subreaper(op: i32, ...flag: u64, a: u64, b: u64, c: u64) -> i32 fails { std.os.Errno } = "prctl"
+    @target(os: "linux", os: "macos")
+    fn dup2(old: i32, dest: i32) -> i32 fails { std.os.Errno } = "dup2"
+    @target(os: "linux", os: "macos")
+    fn usage(who: i32, mut out: ChildUsage) -> i32 fails { std.os.Errno } = "getrusage"
+}
+
+priv const CHILDREN: str = "/proc/thread-self/children"
+
+priv fn prepare_job() needs { JobSys, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+    // Never auto-reap: the leader pins its group until the last signal.
+    let _ = std.sys.ProcSys.signal(std.os.SIGCHLD, 0)
+    let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, 1)
+    for sig in [1i32, 2i32, 15i32] { let _ = std.sys.ProcSys.signal(sig, 0) }
+    let empty = std.sys.SigSet { words: [0; 16] }
+    let prior = std.sys.SigSet { words: [0; 16] }
+    if std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut empty, mut prior) != 0 { fail std.os.Errno { code: std.os.EINVAL } }
+    if std.os.linux() {
+        let _ = JobSys.subreaper(36, 1, 0, 0, 0)? // PR_SET_CHILD_SUBREAPER
+        let _ = std.sys.Fs.read_text(CHILDREN) ?? fail std.os.Errno { code: std.os.EINVAL }
+    }
+}
+
+priv fn job_signal(target: i32, sig: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
+    try { let _ = std.sys.ProcSys.send_signal(target, sig)? } catch {
+        std.os.Errno { code } => if code != std.os.ESRCH { fail std.os.Errno { code } }
+    }
+}
+
+priv fn reap_adopted() needs { std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    while std.os.linux() {
+        let reaped = try { std.sys.ProcSys.wait(-1, mut status, std.sys.WNOHANG)? } catch {
+            std.os.Errno { code } => {
+                if code == std.os.ECHILD { return }
+                if code == std.os.EINTR { continue }
+                fail std.os.Errno { code }
+            }
+        }
+        if reaped > 0 { continue }
+        // A child which called setsid is outside the leader's group. Each
+        // reap may expose a new generation. Only ECHILD proves completion.
+        let children = std.sys.Fs.read_text(CHILDREN) ?? fail std.os.Errno { code: std.os.EINVAL }
+        for word in children.split_whitespace() {
+            let id = std.num.parse_u64(word) ?? fail std.os.Errno { code: std.os.EINVAL }
+            if id > 1 && id <= 2147483647 { job_signal(id.to_i32(), 9)? }
+        }
+    }
+}
+
+priv fn lease_closed(ms: i32) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let fds = std.os.poll_batch(0, std.os.POLLIN)
+    try { std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), ms)? > 0 } catch {
+        std.os.Errno { code } => if code == std.os.EINTR { false } else { fail std.os.Errno { code } }
+    }
+}
+
+priv fn timed_out(pid: i32, budget: u64) -> bool needs { std.sys.Clock, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let end = std.sys.Clock.now().saturating_add(budget)
+    while std.sys.peek_child_exit(pid)? is .None {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return true }
+        if lease_closed(std.num.min(25u64, std.num.max(1u64, left / 1_000_000)).to_i32())? { return false }
+    }
+    false
+}
+
+priv fn control_write(fd: i32, data: std.bytes.Bytes) needs { std.os.Libc } fails { std.os.Errno } {
+    // Each frame fits in PIPE_BUF; no competing writers.
+    let n = std.os.Libc.write(fd, data.view_of())?
+    if n != data.len().to_i64() { fail std.os.Errno { code: std.os.EPIPE } }
+}
+
+priv fn publish_pid(fd: i32, pid: i32, seconds: u64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let first = std.bytes.Bytes.new()
+    first.push_u32_be(pid.to_u32())
+    control_write(fd, first)?
+    if !timed_out(pid, seconds * 1_000_000_000)? { return false }
+    job_signal(-pid, 15)?
+    let grace = std.num.parse_u64(std.sys.Env.var("FREEHANDS_JOB_GRACE_MS") ?? "") ?? 250
+    let _ = timed_out(pid, std.num.min(grace, 3000u64) * 1_000_000)?
+    true
+}
+
+priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs {
+    JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { std.os.Errno, std.sys.IoError } {
+    if args.len() < 3 { fail std.os.Errno { code: std.os.EINVAL } }
+    let seconds = std.num.parse_u64(args[1]) ?? 0
+    if seconds == 0 || seconds > 86400 { fail std.os.Errno { code: std.os.EINVAL } }
+    prepare_job()?
+    if lease_closed(0)? { return }
+    let cmd = std.sys.command(args[2])
+    for i in 3..args.len() { cmd.args.push(args[i].clone()) }
+    // The control descriptor is CLOEXEC. Only the output file is inherited.
+    let _ = JobSys.dup2(2, 1)?
+    let io = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, detached: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, io)?
+    started = true
+    let pid = child.pid().to_i32()
+    let outcome: Option<bool> = try publish_pid(fd, pid, seconds)
+    // Even a broken control stream must drain the group before we exit.
+    let signalled = try job_signal(-pid, 9)
+    let result = std.sys.IoChild.close_exit(move child)?
+    reap_adopted()?
+    let _ = signalled?
+    let timeout = outcome ?? fail std.os.Errno { code: std.os.EIO }
+    let usage = ChildUsage { words: [0i64; 18] }
+    let _ = JobSys.usage(-1, mut usage)? // RUSAGE_CHILDREN, LP64 Linux and Darwin
+    let w = usage.words
+    let cpu = (w[0] + w[2]).to_f64() + (w[1].to_u32().to_f64() + w[3].to_u32().to_f64()) / 1e6
+    let peak = w[4].to_u64() * (if std.os.linux() { 1024u64 } else { 1u64 })
+    let frame = std.bytes.Bytes.new()
+    frame.push_u32_be(match result { .Code { code } => code.to_u32(), _ => 0xffffffffu32 })
+    frame.push_byte(if timeout { 1 } else { 0 })
+    frame.push_u64_be(cpu.to_bits())
+    frame.push_u64_be(peak)
+    control_write(fd, frame)?
+}
+
+priv fn internal_job(args: Vec<str>) -> u8 needs { JobSys, std.sys.ProcSys, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    // F_DUPFD_CLOEXEC. Owned until this single-purpose process exits.
+    let fd = std.os.Libc.fcntl(1, if std.os.linux() { 1030 } else { 67 }, 3) ?? return 1
+    let started = false
+    let code =
+        try { supervisor(args, fd, mut started)?; return 0 } catch {
+            std.os.Errno { code } => code
+            std.sys.IoError { kind, .. } => match kind {
+                .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .Other { code } => code, _ => std.os.EINVAL,
+            }
+        }
+    if !started {
+        let frame = std.bytes.Bytes.new()
+        frame.push_u32_be(0)
+        frame.push_u32_be(code.to_u32())
+        control_write(fd, frame) ?? ()
+    }
+    1
+}

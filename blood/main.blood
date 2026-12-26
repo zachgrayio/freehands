@@ -251,6 +251,9 @@ pub fn main() -> u8 {
         // Like the Rust multicall entry, pass byte arguments through before
         // parsing global flags, probing the profile or initializing workers.
         let args = std.os.args_bytes()
+        if !(std.os.target() is .Windows) && args.len() > 0 && std.bytes.eq(args[0].view_of(), b"--internal-job") {
+            provide { JobSys, std.sys.ProcSys } { return internal_job(std.os.args()) }
+        }
         if args.len() > 0 && std.bytes.eq(args[0].view_of(), b"rg") {
             // Identify the actual engine and the reference CLI contract it
             // targets (the ripgrep pin in Cargo.lock), not a false rg build ID.

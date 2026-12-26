@@ -4,6 +4,9 @@
 namespace freehands
 
 priv linear struct LaunchJob {
+    priv id: u64
+    priv session: str
+    priv exe: str
     priv command: std.sys.Command
     priv path: str
     priv status: std.sync.Sink<i32>
@@ -29,37 +32,121 @@ priv fn job_pool(enabled: bool) -> Jobs {
     Jobs { enabled, pending: Vec.new_linear<Job>() }
 }
 
-priv fn supervise(command: std.sys.Command, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> i32 needs { std.sys.Process } {
-    let io = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: path.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command, io) ?? return -1
-    // Even on normal leader exit, terminate descendants before publishing
-    // completion. On Windows this also closes the kill-on-close Job Object.
-    defer std.sys.IoChild.abort(move child)
-    if status.send(0) is .Err(_) { return -1 }
-    // The command's own timeout_ns runs independently of cell and model
-    // progress. wait_within also gives cancellation a bounded wake latency.
-    while !stop.is_closed() {
-        let exit = try { child.wait_within(25_000_000)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => return 124
-            _ => return -1
-        }
-        if exit is .Some(result) {
-            return match result {
-                .Code { code } => code.to_i32()
-                .Signal { number } => 128 + number.to_i32()
-                .Unknown => -1
-            }
-        }
-    }
-    130
+priv struct JobResult {
+    priv code: i32 = -1
+    priv reason: str = "error"
+    priv cpu: Option<f64> = .None
+    priv peak: Option<u64> = .None
 }
 
-priv fn run_job(move launch: LaunchJob) needs { std.sys.Process } {
-    let LaunchJob { command, path, status, stop } = move launch
+/// session/store.rs::EventLog.background and shell/monitor/history.rs.
+/// Never include argv: arguments may contain credentials. Lock around the
+/// entire append so simultaneous exits cannot splice two JSON records.
+priv fn record_job(session: str, id: u64, program: str, path: str, start: u64, result: JobResult) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
+    let label = "Notebook job $id · $program"
+    let key = if std.os.target() is .Windows { "peak_job_commit_bytes" } else { "max_child_rss_bytes" }
+    let totals = if result.cpu is .Some(cpu) && result.peak is .Some(peak) {
+        ",\"cpu_seconds\":${std.json.encode(cpu)},\"$key\":$peak"
+    } else { "" }
+    let data = "{\"output_file\":${std.json.encode(path)},\"command\":${std.json.encode(label)},\"duration_s\":${std.json.encode(elapsed)},\"cpu\":null,\"ram\":null,\"members\":[],\"job_id\":$id,\"exit_code\":${result.code},\"reason\":${std.json.encode(result.reason)}$totals}"
+    let row = "{\"ts\":${now_ms() / 1000},\"kind\":\"notebook_job\",\"data\":$data}\n"
+    let file = std.sys.Fs.open(std.path.join(session, "events.jsonl"), .Append)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .Exclusive)?
+    std.sys.Fs.write_all(file, row)?
+}
+
+priv fn finish_job(data: [u8], cancelled: bool) -> JobResult {
+    if data.len() != 25 { return JobResult {} }
+    let code = std.bytes.load_i32_be(data, 4)
+    let timed_out = data[8] != 0
+    JobResult {
+        code: if cancelled || timed_out { 124 } else { code },
+        reason: if cancelled { "cancelled" } else if timed_out { "timeout" } else { "exit" },
+        cpu: .Some(f64.from_bits(std.bytes.load_u64_be(data, 9))),
+        peak: .Some(std.bytes.load_u64_be(data, 17)),
+    }
+}
+
+priv fn wait_job(mut child: std.sys.IoChild, mut data: std.bytes.Bytes, stop: std.sync.Channel<()>) -> JobResult needs { std.sys.Process } {
+    let cancelled = false
+    while data.len() < 25 {
+        if !cancelled && stop.is_closed() {
+            cancelled = true
+            child.close_stdin()
+        }
+        let n = try { child.read_stdout_within(mut data, 25_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => return JobResult {}
+        }
+        if n == 0 { return JobResult {} }
+    }
+    finish_job(data.view_of(), cancelled)
+}
+
+priv fn unix_job(cmd: std.sys.Command, exe: str, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> Option<JobResult> needs { std.sys.Process } {
+    let launch = std.sys.command(exe)
+    launch.cwd = cmd.cwd.clone()
+    launch.env = cmd.env.clone()
+    launch.args = ["--internal-job", "${cmd.timeout_ns / 1_000_000_000}", cmd.program.clone()]
+    for arg in cmd.args { launch.args.push(arg.clone()) }
+    let io = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: path.clone() }, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(launch, io) ?? return .None
+    let data = std.bytes.Bytes.new()
+    while data.len() < 4 {
+        if (child.read_stdout_some(mut data) ?? 0) == 0 { break }
+    }
+    if data.len() < 4 || std.bytes.load_u32_be(data.view_of(), 0) == 0 {
+        let _ = std.sys.IoChild.close_exit(move child) ?? return .None
+        return .None
+    }
+    let _ = status.send(0)
+    let result = wait_job(mut child, mut data, stop)
+    let exit = std.sys.IoChild.close_exit(move child) ?? return .Some(JobResult {})
+    if !(exit is .Code { code: 0 }) { return .Some(JobResult {}) }
+    .Some(result)
+}
+
+priv fn windows_job(cmd: std.sys.Command, path: str, status: std.sync.Sink<i32>, stop: std.sync.Channel<()>) -> Option<JobResult> needs { std.sys.Process } {
+    let io = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: path.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, io) ?? return .None
+    let _ = status.send(0)
+    let done = wait_windows_job(mut child, stop)
+    if std.sys.IoChild.abort_with_usage(move child) is .Some(usage) {
+        done.cpu = .Some(usage.cpu_seconds)
+        done.peak = .Some(usage.peak_commit_bytes)
+    }
+    .Some(done)
+}
+
+priv fn wait_windows_job(mut child: std.sys.IoChild, stop: std.sync.Channel<()>) -> JobResult {
+    while !stop.is_closed() {
+        let exit = try { child.wait_within(25_000_000)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return JobResult { code: 124, reason: "timeout" }
+            std.sys.IoError { .. } => return JobResult {}
+        }
+        if exit is .Some(result) {
+            let code = match result { .Code { code } => code.to_i32(), _ => -1 }
+            return JobResult { code, reason: "exit" }
+        }
+    }
+    JobResult { code: 124, reason: "cancelled" }
+}
+
+priv fn run_job(move launch: LaunchJob) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let LaunchJob { id, session, exe, command, path, status, stop } = move launch
     defer std.sync.Sink.release(move status)
     defer std.sync.Channel.release(move stop)
-    let code = supervise(command, path, status, stop)
-    let _ = status.send(code)
+    let start = std.sys.Clock.now()
+    let result = if std.os.target() is .Windows { windows_job(command, path, status, stop) }
+        else { unix_job(command, exe, path, status, stop) }
+    if result is .Some(done) {
+        record_job(session, id, command.program, path, start, done) ?? ()
+        let _ = status.send(done.code)
+    } else { let _ = status.send(-1) }
 }
 
 priv fn end_job(move job: Job) {
@@ -90,7 +177,7 @@ priv fn reset_jobs(mut jobs: Jobs, owner: str) {
 priv fn job_error(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
 
 priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: std.json.Value, deadline: u64) -> str needs {
-    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Env, std.os.Libc,
+    std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { WireError } {
     let seconds = count(request, "timeout_s") ?? 0
     if seconds == 0 || seconds > 86400 { return job_error("Invalid job timeout") }
@@ -102,14 +189,17 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     let cmd = std.sys.command(program)
     cmd.args = std.json.decode<Vec<str>>(std.json.encode(args)) ?? fail WireError.Invalid
     cmd.cwd = cwd.clone()
-    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, std.os.self_path() ?? fail WireError.Invalid))
+    let exe = std.os.self_path() ?? fail WireError.Invalid
+    cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let uuid = std.Uuid.v4() ?? fail WireError.Invalid
     let path = std.path.join(session, "outputs/job-${uuid.text()}.txt")
     let status = std.sync.Channel.new<i32>(2)
     let cancel = std.sync.Channel.new<()>(1)
     let stop = cancel.sink()
-    let launch = LaunchJob { command: cmd, path: path.clone(), status: status.sink(), stop: move cancel }
+    let id = jobs.next
+    jobs.next += 1
+    let launch = LaunchJob { id, session: session.clone(), exe, command: cmd, path: path.clone(), status: status.sink(), stop: move cancel }
     let supervisor = match std.sys.Thread.spawn(move launch, std.sys.Thread.Options {}, run_job) {
         .Ok(thread) => thread
         .Err(err) => {
@@ -122,8 +212,6 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
             return job_error("Cannot launch job supervisor")
         }
     }
-    let id = jobs.next
-    jobs.next += 1
     let job = Job { id, owner: owner.clone(), path, status: move status, stop: move stop, supervisor: move supervisor }
     let ready = job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now()))
     if !(ready is .Ok(0)) {

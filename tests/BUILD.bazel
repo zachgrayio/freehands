@@ -20,6 +20,17 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "stateless_worker_and_descriptor_mismatch",
         "babashka_example_worker",
         "nbb_example_worker",
+    ]] + ["notebook::jobs::" + case for case in [
+        "launch_failures_release_slots_and_simultaneous_exits_preserve_history",
+        "supervisor_unblocks_signals_and_allows_graceful_timeout",
+        "cancel_stops_job_tree",
+        "parent_death_stops_job_tree",
+        "leader_exit_stops_job_tree",
+        "subreaper_collects_detached_descendant",
+        "deadline_forces_stubborn_tree_to_stop",
+        "cell_timeout_during_await_drains_before_notebook_reuse",
+        "javascript_timeout_drains_job_tree_before_reuse",
+        "starlark_timeout_drains_job_tree_before_reuse",
     ]] + [
         "notebook::ripgrep_subcommand_respects_gitignore_in_exported_trees",
         "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
