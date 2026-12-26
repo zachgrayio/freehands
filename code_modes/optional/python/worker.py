@@ -122,13 +122,13 @@ class Notebook:
         if value is not None:
             try:
                 print(repr(value))
-            except BaseException:  # noqa: BLE001 - display must not fail a cell
-                traceback.print_exc(file=sys.__stderr__)
+            except Exception:  # noqa: BLE001 - arbitrary user __repr__
+                report_error()
             if live:
                 try:
                     return tables.preview(value, table_path)
-                except BaseException:  # noqa: BLE001 - preview is optional
-                    traceback.print_exc(file=sys.__stderr__)
+                except Exception:  # noqa: BLE001 - preview is optional
+                    report_error()
         return None
 
     def pop(self) -> None:
@@ -163,6 +163,15 @@ def stream(fd: int) -> io.TextIOWrapper:
     )
 
 
+def report_error(message: str | None = None) -> None:
+    # Use the same LF/UTF-8 settings as cell stderr, even if user code closed
+    # or reconfigured it. Closing this wrapper flushes but leaves fd 2 open.
+    with stream(2) as errors:
+        traceback.print_exc(file=errors)
+        if message:
+            print(message, file=errors)
+
+
 def main() -> None:
     channel = _freehands.Channel()
     live = Notebook(channel)
@@ -188,6 +197,7 @@ def main() -> None:
         # Retain both wrappers if the cell rewraps their underlying buffers.
         cell_streams = stream(1), stream(2)
         sys.stdout, sys.stderr = cell_streams
+        depth = len(book.history)
         table = None
         status = 0
         try:
@@ -204,12 +214,13 @@ def main() -> None:
                     table = book.evaluate(code, title, table_path, action == "eval")
         except BaseException:  # noqa: BLE001 - SystemExit is a cell failure too.
             status = 1
-            traceback.print_exc(file=stderr)
+            message = None
             if action == "eval":
-                print(
-                    "Cell failed. Bindings restored; mutations and side effects may persist.",
-                    file=stderr,
-                )
+                if len(book.history) > depth:
+                    message = "Display interrupted. Cell bindings were saved."
+                else:
+                    message = "Cell failed. Bindings restored; mutations and side effects may persist."
+            report_error(message)
         finally:
             for current in (sys.stdout, sys.stderr, *cell_streams):
                 # Cells may have closed, replaced, or wrapped these streams.

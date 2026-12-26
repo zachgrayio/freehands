@@ -169,6 +169,18 @@ class Worker(unittest.TestCase):
         )
         self.assertEqual(self.output.read_bytes(), b"stdout\nstderr\nraw\n")
 
+    def test_tracebacks_use_cell_line_endings(self):
+        self.initialize()
+        # Emulate Windows startup streams, even on Unix.
+        self.cell(r"sys.__stderr__.reconfigure(newline='\r\n')")
+        self.cell("sys.stderr.close(); raise ValueError('cell error')", status=1)
+        self.assertIn(b"ValueError: cell error\nCell failed.", self.output.read_bytes())
+        self.cell(
+            "class Bad:\n def __repr__(self): raise ValueError('display error')\nBad()"
+        )
+        self.assertIn(b"ValueError: display error\n", self.output.read_bytes())
+        self.assertNotIn(b"\r\n", self.output.read_bytes())
+
     def test_fatal_stderr_after_cell(self):
         self.initialize()
         self.cell("pass")
@@ -235,6 +247,23 @@ task = await start()"""
         self.cell("wide = pl.DataFrame({'s':['π'*40000]}); wide")
         self.assertIsNone(self.cell("wide", table_path=str(self.cache)).get("table"))
 
+    def test_render_interrupt_keeps_computation(self):
+        self.initialize()
+        self.cell(
+            "class Stop:\n def __repr__(self): raise KeyboardInterrupt\nx = Stop()\nx",
+            status=1,
+        )
+        self.assertIn("KeyboardInterrupt", self.text)
+        self.assertIn("Cell bindings were saved", self.text)
+        self.cell(
+            "class StopTable:\n def __str__(self): raise KeyboardInterrupt\ny = np.array([[StopTable()]], dtype=object)\ny",
+            status=1,
+        )
+        self.assertIn("KeyboardInterrupt", self.text)
+        self.assertIn("Cell bindings were saved", self.text)
+        self.assertEqual(self.cell(action="pop")["depth"], 1)
+        self.cell("assert isinstance(x, Stop) and 'y' not in globals()")
+
     def test_lazy_modules(self):
         self.initialize()
         reply = self.cell("alias = np; assert 'numpy' not in sys.modules")
@@ -268,6 +297,9 @@ os.chdir('..')""",
             self.assertIn(part, self.text)
         self.cell("assert 'FH_TEST' not in os.environ and Path(p).is_file()")
         self.assertEqual(self.text, "")
+        self.cell("read_many('a.txt')", status=1)
+        self.assertIn("TypeError:", self.text)
+        self.assertIn("paths", self.text)
         self.cell("replace_once('aaa','aa','b')", status=1)
         self.assertIn("multiple matches", self.text)
 

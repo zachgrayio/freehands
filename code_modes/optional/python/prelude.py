@@ -65,6 +65,10 @@ def read_lines(path: str | Path, start: int = 1, count: int = 30) -> str:
 
 
 def read_many(paths: list[str | Path]) -> None:
+    if isinstance(paths, str):
+        raise TypeError(
+            "read_many expects a sequence of paths; use read(path) for one file"
+        )
     native.read_many([os.fspath(p) for p in paths])
 
 
