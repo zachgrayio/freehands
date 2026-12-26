@@ -22,7 +22,7 @@ priv fn replace_interpreter(args: Vec<str>) -> u8 needs { JobSys, std.sys.ProcSy
 }
 
 priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs { DarwinProcesses,
-    JobSys, std.sys.ProcSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
+    JobSys, std.sys.ProcSys, std.os.KqueueSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
 } fails { std.sys.IoError, std.os.Errno } {
     if args.len() < 2 { fail std.os.Errno { code: std.os.EINVAL } }
     prepare_job()?
@@ -45,20 +45,28 @@ priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs 
             frame.push_u32_be(pid.to_u32())
             control_write(2, frame)?
         }
-        // Only the interpreter reads requests. Poll for HUP without consuming
-        // bytes or spinning while a request is waiting for the interpreter.
-        while std.sys.peek_child_exit(pid)? is .None {
-            let fds = std.os.poll_batch(0, 0)
-            if std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 25)? > 0 { break }
+        if std.os.target() is .MacOs { wait_darwin_worker(pid, !probe)? } else {
+            // Register POLLIN even though only the worker consumes requests.
+            // Data is not a stop request, but hangup releases the lease.
+            while std.sys.peek_child_exit(pid)? is .None {
+                let fds = std.os.poll_batch(0, std.os.POLLIN)
+                if std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 25)? > 0 {
+                    if fds.items[0].revents != std.os.POLLIN { break }
+                    std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+                }
+            }
         }
         true
     } catch { std.os.Errno { .. } => false, std.sys.IoError { .. } => false }
+    if std.os.target() is .MacOs && !probe {
+        let _ = try stop_darwin_helpers(pid, false)
+    }
     let _ = drain_group(move worker, pid)?
     if !outcome { fail std.os.Errno { code: std.os.EIO } }
 }
 
 priv fn internal_worker(args: Vec<str>, probe: bool) -> u8 needs { DarwinProcesses,
-    JobSys, std.sys.ProcSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
+    JobSys, std.sys.ProcSys, std.os.KqueueSys, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc,
 } {
     let started = false
     let code = try { serve_interpreter(args, probe, mut started)?; return 0 } catch {
@@ -93,7 +101,7 @@ priv fn open_interpreter(p: Plugin, cwd: str, session: str) -> Interpreter needs
     wrapped.command = std.os.self_path() ?? fail WireError.Invalid
     wrapped.args = ["--internal-worker", p.command.clone()]
     for arg in p.args { wrapped.args.push(arg.clone()) }
-    let child = worker(wrapped, cwd, session, 0, true)?
+    let child = worker(wrapped, cwd, session, 0, true, std.os.target() is .MacOs)?
     let handshake = std.bytes.Bytes.new()
     while handshake.len() < 4 {
         if (child.read_stderr_within(mut handshake, 5_000_000_000) ?? 0) == 0 { break }
@@ -153,6 +161,13 @@ priv fn drain_helpers(mut child: std.sys.IoChild, leader: u32, pinned: Option<st
     }
     if !has_helpers(leader)? { return }
     let deadline = std.sys.Clock.now().saturating_add(1_000_000_000)
+    if std.os.target() is .MacOs {
+        if (child.send_control(b"D") ?? 0) != 1 { fail WireError.Invalid }
+        let reply = std.bytes.Bytes.new()
+        if (child.read_stderr_within(mut reply, 1_000_000_000) ?? 0) != 1 || !std.bytes.eq(reply.view_of(), b"D") {
+            fail WireError.Invalid
+        }
+    }
     let ack = exchange(mut child, "{\"type\":\"drain\"}", deadline, { => false })?
     if field(ack, "type") != "drained" { fail WireError.Invalid }
     for ms in [10i64, 30, 60, 150] {

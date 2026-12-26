@@ -252,7 +252,7 @@ pub fn main() -> u8 {
         // parsing global flags, probing the profile or initializing workers.
         let args = std.os.args_bytes()
         if !(std.os.target() is .Windows) && args.len() > 0 {
-            provide { JobSys, std.sys.ProcSys } {
+            provide { JobSys, std.sys.ProcSys, std.os.KqueueSys } {
                 let verb = args[0].view_of()
                 if std.bytes.eq(verb, b"--internal-job") { return internal_job(std.os.args()) }
                 if std.bytes.eq(verb, b"--internal-worker") { return internal_worker(std.os.args(), false) }

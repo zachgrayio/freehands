@@ -18,13 +18,16 @@ priv shareable extern service DarwinProcesses {
     @target(os: "macos")
     fn group(pid: i32, mut out: Pids, bytes: i32) -> i32 fails { std.os.Errno } = "proc_listpgrppids"
     @target(os: "macos")
-    fn children(pid: i32, mut out: Pids, bytes: i32) -> i32 fails { std.os.Errno } = "proc_listchildpids"
+    fn children(pid: i32, mut out: [u8]) -> i32 fails { std.os.Errno } = "proc_listchildpids"
+    @target(os: "macos")
+    fn info(pid: i32, flavor: i32, arg: u64, mut out: BsdInfo, bytes: i32) -> i32 = "proc_pidinfo"
 }
 
 priv fn darwin_busy(pid: i32) -> bool needs { DarwinProcesses } fails { std.os.Errno } {
     let out = Pids { ids: [0; 2] }
     if DarwinProcesses.group(pid, mut out, 8)? != 1 || out.ids[0] != pid { return true }
-    DarwinProcesses.children(pid, mut out, 8)? != 0
+    let child = [0u8; 4]
+    DarwinProcesses.children(pid, mut child)? != 0
 }
 
 priv fn process_bytes(selector: i32, id: i32) -> u64 needs { DarwinProcesses } fails { std.os.Errno } {
@@ -44,12 +47,12 @@ priv fn process_bytes(selector: i32, id: i32) -> u64 needs { DarwinProcesses } f
 }
 
 priv fn drain_darwin(pid: i32) needs { DarwinProcesses, std.sys.ProcSys, std.sys.Clock } fails { std.os.Errno, std.sys.IoError } {
-    if std.sys.peek_child_exit(pid)? is .None {
-        try { job_signal(pid, 9)? } catch {
-            std.os.Errno { code } => if std.sys.peek_child_exit(pid)? is .None { fail std.os.Errno { code } }
-        }
-        let _ = try std.sys.ProcSys.send_signal(pid, 19) // SIGCONT, in case it was stopped
-        let _ = std.sys.wait_no_reap(std.sys.P_PID, pid, false)?
+    try { job_signal(pid, 9)? } catch {
+        std.os.Errno { code } => if std.sys.peek_child_exit(pid)? is .None { fail std.os.Errno { code } }
+    }
+    let _ = try std.sys.ProcSys.send_signal(pid, std.os.SIGCONT)
+    while std.sys.peek_child_exit(pid)? is .None {
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
     }
     let one = process_bytes(1, std.os.current_pid().to_i32())?
     let start = std.sys.Clock.now()
@@ -62,5 +65,107 @@ priv fn drain_darwin(pid: i32) needs { DarwinProcesses, std.sys.ProcSys, std.sys
             }
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+}
+
+// Darwin proc_bsdinfo (PROC_PIDTBSDINFO), including the aligned start time.
+@repr(C)
+priv struct BsdInfo {
+    priv flags: u32 = 0
+    priv status: u32 = 0
+    priv exit: u32 = 0
+    priv pid: u32 = 0
+    priv parent: u32 = 0
+    priv credentials_names_files: [u32; 20]
+    priv group: u32 = 0
+    priv job_tty: [u32; 4]
+    priv started: [u64; 2]
+}
+
+priv fn bsd_info(pid: i32) -> BsdInfo needs { DarwinProcesses } fails { std.os.Errno } {
+    let info = BsdInfo { credentials_names_files: [0; 20], job_tty: [0; 4], started: [0; 2] }
+    if DarwinProcesses.info(pid, 3, 0, mut info, 136) != 136 || info.pid != pid.to_u32() {
+        fail std.os.Errno { code: std.os.ESRCH }
+    }
+    info
+}
+
+/// Only the supervisor can freeze the still-unreaped child and prove direct
+/// ownership. Never target a PID from a stale list supplied by the client.
+priv fn stop_darwin_helpers(pid: i32, detached_only: bool) needs {
+    DarwinProcesses, std.sys.ProcSys, std.sys.Clock,
+} fails { std.os.Errno } {
+    job_signal(pid, std.os.SIGSTOP)?
+    for _ in 0..100 {
+        if bsd_info(pid)?.status != 4 { // SSTOP
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+            continue
+        }
+        let slots = 256u64
+        loop {
+            let buf = Vec.filled<u8>(slots * 4, 0)
+            let view = buf.view_of_mut()
+            let n = DarwinProcesses.children(pid, mut view)?.to_u64()
+            if n >= slots && slots < 65536 { slots *= 2; continue }
+            if n > slots || n == slots && detached_only { fail std.os.Errno { code: std.os.EIO } }
+            for i in 0..n {
+                let child = std.bytes.load_i32_le(buf.view_of(), 4 * i)
+                if child <= 1 { continue }
+                let info = bsd_info(child) ?? continue
+                if info.parent != pid.to_u32() { fail std.os.Errno { code: std.os.EIO } }
+                if detached_only && info.group == pid.to_u32() { continue }
+                if bsd_info(pid)?.status != 4 { fail std.os.Errno { code: std.os.EIO } }
+                job_signal(child, 9)?
+            }
+            return
+        }
+    }
+    fail std.os.Errno { code: std.os.ETIMEDOUT }
+}
+
+priv fn darwin_request(pid: i32) needs {
+    DarwinProcesses, std.sys.ProcSys, std.sys.Clock, std.os.Libc,
+} fails { std.os.Errno } {
+    let buf = [0u8; 1]
+    if std.os.Libc.read(2, mut buf)? != 1 || buf[0] != 'D' { fail std.os.Errno { code: std.os.EIO } }
+    let result = try stop_darwin_helpers(pid, true)
+    job_signal(pid, std.os.SIGCONT)?
+    let _ = result?
+    if std.os.Libc.write(2, b"D")? != 1 { fail std.os.Errno { code: std.os.EPIPE } }
+}
+
+/// Edge-triggered read notifications: stdin belongs to the worker. Observe
+/// EOF without eating a request. Only fd 2 carries the supervisor handshake.
+priv fn wait_darwin_worker(pid: i32, control: bool) needs {
+    DarwinProcesses, std.os.KqueueSys, std.sys.ProcSys, std.sys.Clock, std.os.Libc,
+} fails { std.os.Errno, std.sys.IoError } {
+    let kq = std.os.KqueueSys.kqueue()?
+    let owned = std.os.from_raw(kq)
+    defer std.os.close_quiet(move owned)
+    let changes = std.os.KeventBatch8 { items: [std.os.Kevent64.zero(); 8] }
+    let events = std.os.KeventBatch8 { items: [std.os.Kevent64.zero(); 8] }
+    let flags = std.os.EV_ADD | std.os.EV_ENABLE | std.os.EV_CLEAR
+    changes.items[0] = std.os.Kevent64 { ident: pid.to_u64(), filter: -5, udata: 0, flags, fflags: 0x80000000 } // EVFILT_PROC, NOTE_EXIT
+    changes.items[1] = std.os.Kevent64 { ident: 0, filter: std.os.EVFILT_READ, udata: 0, flags }
+    changes.items[2] = std.os.Kevent64 { ident: 2, filter: std.os.EVFILT_READ, udata: 0, flags }
+    let count = if control { 3i32 } else { 2i32 }
+    try { let _ = std.os.KqueueSys.kevent64_8(kq, changes, count, mut events, 0, 0, .None)? } catch {
+        std.os.Errno { code } => {
+            if std.sys.peek_child_exit(pid)? is .Some(_) { return }
+            fail std.os.Errno { code }
+        }
+    }
+    let wait = std.os.Timespec { sec: 0, nsec: 250_000_000 }
+    while std.sys.peek_child_exit(pid)? is .None {
+        let n = try { std.os.KqueueSys.kevent64_8(kq, changes, 0, mut events, 8, 0, .Some(wait))? } catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            _ => ?
+        }
+        for i in 0..n.to_u64() {
+            let e = events.items[i]
+            if e.flags & std.os.EV_ERROR != 0 { fail std.os.Errno { code: e.data.to_i32() } }
+            if e.flags & std.os.EV_EOF != 0 || e.filter == -5 { return }
+            if control && e.filter == std.os.EVFILT_READ && e.ident == 2 { darwin_request(pid)? }
+        }
     }
 }

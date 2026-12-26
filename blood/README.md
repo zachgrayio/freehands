@@ -219,4 +219,6 @@ On Unix each job has a `--internal-job` supervisor with the same stdin lease,
 startup and completion frames, timeout grace and child accounting as the
 reference. Linux also adopts detached descendants. Windows uses the runtime's
 Job Object. Completed jobs append `notebook_job` events to `events.jsonl`.
-This does not yet cover foreground worker cleanup or live resource sampling.
+Foreground workers use separate leases and helper checks. Linux uses a
+subreaper, Darwin uses the supervisor control socket and kqueue, and Windows
+uses pinned Job Object members. Live resource sampling is not yet ported.
