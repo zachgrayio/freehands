@@ -193,7 +193,7 @@ async fn worktree_report_matches_registered_roots_and_nested_session_locks() -> 
         "-qb",
         "feat/report",
         "--",
-        linked.to_str().unwrap(),
+        linked.to_str().expect("UTF-8 temp directory"),
     ])?;
     fs::create_dir_all(&nested)?;
     fs::write(linked.join("ignored"), "untracked but ignored")?;

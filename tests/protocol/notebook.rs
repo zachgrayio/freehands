@@ -2008,7 +2008,10 @@ async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failu
                 req.headers()["authorization"],
                 "Bearer only-the-local-fixture"
             );
-            session = req.headers()["session_id"].to_str().unwrap().to_owned();
+            session = req.headers()["session_id"]
+                .to_str()
+                .expect("ASCII session UUID")
+                .to_owned();
             Ok(res)
         })
         .await?;
