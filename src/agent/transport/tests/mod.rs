@@ -1,4 +1,4 @@
-use super::websocket::PROBE_AFTER;
+use super::websocket::{PROBE_AFTER, send_frame, write_budget};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -527,4 +527,40 @@ async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
     }
     server.abort();
     Ok(())
+}
+
+#[test]
+fn write_budget_scales_with_request_size() {
+    assert_eq!(write_budget(0), WRITE);
+    assert_eq!(write_budget(1), WRITE + Duration::from_secs(1));
+    assert_eq!(write_budget(1 << 20), WRITE + Duration::from_secs(1));
+    assert_eq!(write_budget((1 << 20) + 1), WRITE + Duration::from_secs(2));
+    assert_eq!(write_budget(19 << 20), Duration::from_secs(49));
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_websocket_writes_report_only_local_diagnostics() {
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+    for phase in ["submit", "steer"] {
+        // A single byte cannot hold a frame. Keep the other end open but unread.
+        let (client, _peer) = tokio::io::duplex(1);
+        let mut ws = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let opened = Instant::now() - Duration::from_secs(10);
+        let error = send_frame(
+            &mut ws,
+            "private".into(),
+            phase,
+            true,
+            opened,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .expect_err("blocked write must time out");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Model submission timed out; outcome unknown; phase={phase} request_bytes=7 incremental=true reused=true idle_ms=2000 socket_age_ms=41000 submit_ms=31000 budget_ms=31000"
+            )
+        );
+    }
 }
