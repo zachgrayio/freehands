@@ -108,6 +108,7 @@ priv fn invoke_cell(mut jobs: Jobs, mut slots: Vec<Option<std.sys.IoChild>>, ind
             let status = done.completed.status
             Outcome { output: "${preview_output(done.output, path)}\n[$label $status]", status }
         }
+        .Err(.Interrupted) => fail ModelError.Interrupted
         .Err(e) => {
             let reason = if e is .Io { kind: .TimedOut } { "Timeout" } else { "Worker protocol error: $e" }
             let note = if inspect { "inspect worker discarded" } else if p.turn_scoped { "background commands stopped" }

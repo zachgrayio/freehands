@@ -3,7 +3,7 @@
 namespace freehands
 
 @derive(Show, Eq, Copy)
-priv enum WireError { Size, Invalid, Mismatch, Prompt, Diagnostics, Truncated, Io { kind: std.sys.IoKind } }
+priv enum WireError { Interrupted, Size, Invalid, Mismatch, Prompt, Diagnostics, Truncated, Io { kind: std.sys.IoKind } }
 
 @derive(std.Json)
 priv struct Prompt {
@@ -40,7 +40,7 @@ priv fn take_frame(mut data: std.bytes.Bytes) -> Option<std.json.Value> fails { 
     .Some(response)
 }
 
-priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64 = 0) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
+priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64, stop: || -> bool) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
     let data = frame(request)?
     let incoming = std.bytes.Bytes.new()
     try {
@@ -49,7 +49,13 @@ priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64 = 0) ->
             let n = if deadline == 0 { child.read_stdout_some(mut incoming)? } else {
                 let now = std.sys.Clock.now()
                 if now >= deadline { fail WireError.Io { kind: .TimedOut } }
-                child.read_stdout_within(mut incoming, deadline - now)?
+                if stop() { fail WireError.Interrupted }
+                let left = deadline - now
+                let slice = std.num.min(left, INTERRUPT_SLICE)
+                try { child.read_stdout_within(mut incoming, slice)? } catch {
+                    std.sys.IoError { kind: .TimedOut, .. } if slice < left => continue
+                    _ => ?
+                }
             }
             if n == 0 { fail WireError.Truncated }
             if take_frame(mut incoming)? is .Some(response) {
@@ -136,11 +142,11 @@ priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = 
     }
 }
 
-priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64 = 0) needs { std.sys.Clock } fails { WireError } {
+priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64, stop: || -> bool) needs { std.sys.Clock } fails { WireError } {
     let init = if draft {
         "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
     } else { "{\"type\":\"initialize\",\"protocol\":1}" }
-    let response = exchange(mut child, init, deadline)?
+    let response = exchange(mut child, init, deadline, stop)?
     let _ = ready_response(p, response)?
 }
 
@@ -166,14 +172,14 @@ priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Clock, std.sy
 
 priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) needs { std.sys.Clock } fails { WireError } {
     if purpose == .Instructions {
-        let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
+        let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false })?
         if field(response, "type").is_empty() { fail WireError.Invalid }
         let _ = prompt_response(p, response)?
         return
     }
-    initialize(p, mut child, purpose == .Draft)?
+    initialize(p, mut child, purpose == .Draft, 0, { => false })?
     if purpose == .Draft {
-        let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}")?
+        let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}", 0, { => false })?
         let _ = diagnostics("", report)?
     }
 }

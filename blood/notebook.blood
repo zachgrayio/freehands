@@ -127,11 +127,11 @@ priv fn submit(mut jobs: Jobs, mut child: std.sys.IoChild, p: Plugin, cwd: str, 
     } else if request.description.trim_view().is_empty() {
         request.description = tool_title(cell.code)
     }
-    let reply = exchange(mut child, std.json.encode(request), deadline)?
+    let reply = exchange(mut child, std.json.encode(request), deadline, { => interrupted(jobs.watch) })?
     while field(reply, "type") == "job" && p.capabilities.managed_jobs {
         let payload = reply.get_view("request") ?? fail WireError.Invalid
         let result = handle_job(mut jobs, p.name, cwd, session, cell, payload, deadline)?
-        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":$result}", deadline)?
+        reply = exchange(mut child, "{\"type\":\"job_result\",\"result\":$result}", deadline, { => interrupted(jobs.watch) })?
     }
     let done = completed(p.capabilities, reply)?
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
@@ -143,7 +143,7 @@ priv fn submit(mut jobs: Jobs, mut child: std.sys.IoChild, p: Plugin, cwd: str, 
 priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let child = worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer std.sys.IoChild.abort(move child)
-    initialize(p, mut child, false, deadline)?
+    initialize(p, mut child, false, deadline, { => interrupted(jobs.watch) })?
     submit(mut jobs, mut child, p, cwd, session, cell, output, deadline)?
 }
 
@@ -170,7 +170,7 @@ priv fn execute_cell(mut jobs: Jobs, mut live: Option<std.sys.IoChild>, p: Plugi
     let ready = live is .Some(_)
     let child = live.take() ?? worker(p, cwd, session, if deadline == 0 { 120 } else { 0 })?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
-    if !ready { initialize(p, mut child, false, deadline)? }
+    if !ready { initialize(p, mut child, false, deadline, { => interrupted(jobs.watch) })? }
     submit(mut jobs, mut child, p, cwd, session, cell, path, deadline)?
 }
 
@@ -195,7 +195,7 @@ priv fn evaluate(p: Plugin, dir: str, cells: Vec<Cell>, report: bool) -> u8 need
         let _ = record_tree(mut c, "before", std.sys.Clock.wall().ns / 1_000_000_000)?
         capture = .Some(c)
     }
-    let jobs = job_pool(false)
+    let jobs = job_pool(.None)
     defer close_jobs(move jobs)
     let live: Option<std.sys.IoChild> = .None
     defer discard_worker(move live)

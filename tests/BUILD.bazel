@@ -24,6 +24,8 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "launch_failures_release_slots_and_simultaneous_exits_preserve_history",
         "supervisor_unblocks_signals_and_allows_graceful_timeout",
         "cancel_stops_job_tree",
+        "interrupt_between_cells_drains_job_tree",
+        "interrupt_during_await_drains_job_tree",
         "parent_death_stops_job_tree",
         "leader_exit_stops_job_tree",
         "subreaper_collects_detached_descendant",

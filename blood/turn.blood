@@ -177,7 +177,7 @@ priv fn start_turn(model: str, question: str, mode: Option<Plugin>, dir: str) ->
     if mode is .Some(p) {
         let child = worker(p, dir, dir, 10) ?? fail ModelError.Worker
         defer std.sys.IoChild.abort(move child)
-        let instructions = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}") ?? fail ModelError.Worker
+        let instructions = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false }) ?? fail ModelError.Worker
         let prompt = prompt_response(p, instructions) ?? fail ModelError.Worker
         let intro = "You are a coding agent. Use ${p.name} in a new temporary directory for this turn only. No project or managed jobs are available. Reply without tool calls to finish."
         request.input.push(message("developer", "$intro\n${prompt.instructions}"))
@@ -205,7 +205,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
         std.sys.Fs.make_dir_all(cwd)?
         std.sys.Fs.make_dir_all(session)?
     }
-    let jobs = job_pool(false)
+    let jobs = job_pool(.None)
     defer close_jobs(move jobs)
     let live: Option<std.sys.IoChild> = .None
     defer discard_worker(move live)

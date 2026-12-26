@@ -108,7 +108,8 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
 } fails { ModelError, std.sys.IoError } {
     let prompt = solo_prompt(modes, r.dir) ?? fail ModelError.Worker
     let tools: Vec<std.json.Value> = []
-    let jobs = job_pool(true)
+    let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
+    let jobs = job_pool(.Some(move watch))
     defer close_jobs(move jobs)
     let slots = Vec.new_linear<Option<std.sys.IoChild>>()
     defer close_slots(move slots)
@@ -125,7 +126,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
     let calls: u64 = 0
     while usage.calls < o.max_turns {
         let body = request_body(r, policy, tools, prompt, prefix.items, start, previous)
-        let (response, deltas) = socket_response(mut conn, body)?
+        let (response, deltas) = socket_response(mut conn, body, jobs.watch)?
         let accepted = envelope(response, prefix.items)?
         account(mut usage, policy, response)
         begin_response(r, mut prefix, response, accepted)?

@@ -26,16 +26,24 @@ priv fn connect_responses(port: u16) -> http.WsConn needs {
     http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 15_000)) ?? fail ModelError.Connect
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str) -> (std.json.Value, str) needs {
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+priv fn socket_response(mut conn: http.WsConn, body: str, watch: Option<std.sys.SignalWatcher>) -> (std.json.Value, str) needs {
+    std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
+    if interrupted(watch) { fail ModelError.Interrupted }
     if body.len() > 32 << 20 { fail ModelError.Limit }
     conn.send_text(body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
     let state = StreamState {}
     let answer = ""
     let budget: u64 = 32 << 20
+    let deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
     loop {
-        let event = conn.next_event(http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
+        if interrupted(watch) { fail ModelError.Interrupted }
+        let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
+        let event = try { conn.next_event(slice)? } catch {
+            http.WsConnError.Transport(.Timeout) => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
+            _ => fail ModelError.Transport
+        }
+        deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
         let data = match move event {
             .Some(.Message(.Text(text))) => text
             .Some(.Ping(_)) | .Some(.Pong(_)) => continue

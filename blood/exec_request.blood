@@ -117,7 +117,7 @@ priv fn headless_schema(p: Plugin, auto: bool) -> std.json.Value fails { ModelEr
 priv fn provider_instructions(p: Plugin, dir: str) -> str needs { std.sys.Clock, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let child = worker(p, dir, dir, 10)?
     defer std.sys.IoChild.abort(move child)
-    let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?)?
+    let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false })?)?
     if !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
     reply.instructions
 }

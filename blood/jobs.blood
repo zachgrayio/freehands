@@ -23,13 +23,24 @@ priv linear struct Job {
 }
 
 priv linear struct Jobs {
-    priv enabled: bool
+    priv watch: Option<std.sys.SignalWatcher>
     priv next: u64 = 1
     priv pending: Vec<Job>
 }
 
-priv fn job_pool(enabled: bool) -> Jobs {
-    Jobs { enabled, pending: Vec.new_linear<Job>() }
+priv fn job_pool(move watch: Option<std.sys.SignalWatcher>) -> Jobs {
+    Jobs { watch: move watch, pending: Vec.new_linear<Job>() }
+}
+
+// One turn owns one signal watcher. Observe it on the host thread, never in
+// a provider's supervisor. Unwinding the turn joins every owned job.
+priv const INTERRUPT_SLICE: u64 = 50_000_000
+
+priv fn interrupted(watch: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Process } {
+    if watch is .Some(w) {
+        provide { std.sys.Signals.Live } { return (std.sys.Signals.try_recv(w) ?? return true) is .Some(_) }
+    }
+    false
 }
 
 priv struct JobResult {
@@ -157,10 +168,14 @@ priv fn end_job(move job: Job) {
     std.sync.Channel.release(move status)
 }
 
-priv fn close_jobs(move jobs: Jobs) {
-    let Jobs { pending, .. } = move jobs
+priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
+    let Jobs { pending, watch, .. } = move jobs
     for item in pending.view_linear() { item.stop.close() }
     for item in move pending { end_job(move item) }
+    match move watch {
+        .Some(w) => provide { std.sys.Signals.Live } { std.sys.Signals.close(move w) ?? () }
+        .None => ()
+    }
 }
 
 priv fn reset_jobs(mut jobs: Jobs, owner: str) {
@@ -226,7 +241,7 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
 priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64) -> str needs {
     std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { WireError } {
-    if !jobs.enabled { return job_error("Jobs unavailable in direct notebooks") }
+    if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
     let op = field(request, "op")
     if op == "spawn" {
         if cell.action != .Eval || !cell.editing.is_empty() { return job_error("spawn needs an unpeered eval without edits; use run instead") }
@@ -245,10 +260,15 @@ priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cel
             }
             // Never detach ownership on an interrupted await. The cell's
             // failure path will cancel and join this provider's entire set.
-            let code = match job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now())) {
-                .Ok(exit) => exit
-                .Err(.Timeout) => fail WireError.Io { kind: .TimedOut }
-                .Err(.Closed) => fail WireError.Invalid
+            let code = loop {
+                if interrupted(jobs.watch) { fail WireError.Interrupted }
+                let left = deadline.saturating_sub(std.sys.Clock.now())
+                match job.status.recv_timeout(std.num.min(left, INTERRUPT_SLICE)) {
+                    .Ok(exit) => break exit
+                    .Err(.Timeout) if left > INTERRUPT_SLICE => continue
+                    .Err(.Timeout) => fail WireError.Io { kind: .TimedOut }
+                    .Err(.Closed) => fail WireError.Invalid
+                }
             }
             let path = job.path.clone()
             end_job(jobs.pending.swap_remove(i) ?? fail WireError.Invalid)
