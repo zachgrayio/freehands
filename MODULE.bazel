@@ -20,12 +20,6 @@ http_archive(
     sha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797",
     strip_prefix = "llvm-mingw-20261215-ucrt-x86_64",
     build_file_content = """
-exports_files(["bin/clang.exe"])
-filegroup(
-    name = "link_tools",
-    srcs = glob(["bin/**", "include/**", "lib/clang/**", "x86_64-w64-mingw32/**"]),
-    visibility = ["//visibility:public"],
-)
 filegroup(
     name = "sysroot",
     srcs = glob(["include/**"]) + [

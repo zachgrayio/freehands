@@ -30,10 +30,12 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     let operation = args[0].clone()
     let archive = input(args[1], manifest)?
     let compiler = input(args[2], manifest)?
-    let clang = input(args[3], manifest)?
+    // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
+    let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
     let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0", "BLOOD_STD_STORE=0",
         "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
-        "BLOOD_WIN_DIRECT_LLD=off", "BLOOD_CACHE_DIR=$dir/cache"]
+        "BLOOD_CACHE_DIR=$dir/cache"]
+    if std.os.target() is .MacOs { env.push("BLOOD_DIRECT_LD=off") }
     for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
     for key in ["PATH", "SYSTEMROOT", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
         if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }

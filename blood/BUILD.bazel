@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
+load(":build.bzl", "blood_build")
 
 alias(
     name = "seed",
@@ -11,22 +12,19 @@ alias(
 
 alias(
     name = "clang",
-    actual = select({
-        "@platforms//os:windows": "@cpp_mingw//:bin/clang.exe",
-        "//conditions:default": "@llvm//tools:clang",
-    }),
+    actual = "@llvm//tools:clang",
 )
 
-TOOLS = [":clang"] + select({
-    "@platforms//os:windows": ["@cpp_mingw//:link_tools"],
-    "//conditions:default": ["@llvm//tools:llvm-ar", "@llvm//tools:ld.lld", "@llvm//tools:ld64.lld"],
+TOOLS = [":clang", "@llvm//tools:llvm-ar"] + select({
+    "@platforms//os:windows": ["@llvm//tools:lld-link"],
+    "//conditions:default": ["@llvm//tools:ld.lld", "@llvm//tools:ld64.lld"],
 })
 
 # Only the stage-0 action needs a platform launcher. Everything after it,
 # including the test runner, is a native Blood executable.
 genrule(
     name = "driver",
-    srcs = glob(["driver/*.blood"]) + [":seed"],
+    srcs = glob(["driver/*.blood"]) + [":seed", "driver/bootstrap.cmd"],
     outs = ["build_driver.exe"],
     cmd_bash = """
         work=$$(mktemp -d)
@@ -40,48 +38,28 @@ genrule(
         cd "$$work/src"
         "$$work/blood" build --dev driver.main -o "$$out"
     """,
-    cmd_bat = """
-        setlocal
-        set "work=%TEMP%\\fh-%RANDOM%-%RANDOM%"
-        mkdir "%work%" || exit /b 1
-        tar -xf "$(location :seed)" -C "%work%" || exit /b 1
-        set "BLOOD_CC=%CD%\\$(location :clang)"
-        set "BLOOD_WIN_DIRECT_LLD=off"
-        set "BLOOD_JOBS=4"
-        set "BLOOD_OFFLINE=1"
-        set "BLOOD_DAEMON=0"
-        set "BLOOD_CACHE_DIR=%work%\\cache"
-        set "out=%CD%\\$@"
-        mkdir "%work%\\src"
-        copy /Y blood\\driver\\*.blood "%work%\\src\\"
-        cd /D "%work%\\src"
-        "%work%\\bin\\blood.exe" build --dev driver.main -o "%out%"
-        set rc=%errorlevel%
-        rmdir /s /q "%work%"
-        exit /b %rc%
-    """,
+    cmd_bat = 'call "$(location driver/bootstrap.cmd)" "$(location :seed)" "$(location :clang)" "$@"',
     executable = True,
     tools = TOOLS,
 )
 
-genrule(
+blood_build(
     name = "compiler",
-    srcs = ["@blood_source//file", ":seed", ":driver"],
-    outs = ["blood.exe"],
-    cmd = '"$(location :driver)" compiler "$(location @blood_source//file)" "$(location :seed)" "$(location :clang)" "$@"',
-    executable = True,
-    tools = TOOLS,
+    out = "blood.exe",
+    compiler = ":seed",
+    mode = "compiler",
+    link_tools = TOOLS,
 )
 
 SOURCES = glob(["*.blood"])
 
-genrule(
+blood_build(
     name = "host",
-    srcs = SOURCES + ["@blood_source//file", ":driver", ":compiler"],
-    outs = ["freehands-blood.exe"],
-    cmd = '"$(location :driver)" --dev "$(location @blood_source//file)" "$(location :compiler)" "$(location :clang)" "$@" ' + " ".join(['"$(location %s)"' % f for f in SOURCES]),
-    executable = True,
-    tools = TOOLS,
+    out = "freehands-blood.exe",
+    compiler = ":compiler",
+    mode = "--dev",
+    link_tools = TOOLS,
+    srcs = SOURCES,
 )
 
 native_binary(
