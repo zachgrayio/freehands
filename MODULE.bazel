@@ -71,20 +71,21 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_python", version = "1.8.0")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
+python.toolchain(python_version = "3.13", is_default = True)
 use_repo(python, "python_3_11")
 
 # Test the data prelude with locked wheels. These are not bundled with Freehands.
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip", dev_dependency = True)
 pip.parse(
     hub_name = "notebook_wheels",
-    python_version = "3.11",
+    python_version = "3.13",
     requirements_lock = "//code_modes/optional/python:requirements.txt",
     download_only = True,
 )
 use_repo(pip, "notebook_wheels")
 
 optional_runtimes = use_extension("//bazel:optional_runtimes.bzl", "optional_runtimes", dev_dependency = True)
-use_repo(optional_runtimes, "optional_bb", "optional_nbb")
+use_repo(optional_runtimes, "optional_bb", "optional_nbb", "optional_python")
 
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(

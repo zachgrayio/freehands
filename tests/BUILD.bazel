@@ -26,8 +26,8 @@ load("//bazel:host_test.bzl", "host_test")
     ] if suite == "protocol" else [],
     data = [
         "//code_modes:bb-launcher",
-        "@python_3_11//:python3",
-        "@python_3_11//:files",
+        "@optional_python//:python",
+        "@optional_python//:files",
         "@notebook_wheels//numpy:whl",
         "@notebook_wheels//polars:whl",
         "@notebook_wheels//polars_runtime_32:whl",
@@ -40,7 +40,7 @@ load("//bazel:host_test.bzl", "host_test")
         "CARGO_BIN_EXE_freehands": "$(rootpath //src/bin:freehands)",
     } | ({
         "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
-        "FREEHANDS_TEST_PYTHON": "$(rlocationpath @python_3_11//:python3)",
+        "FREEHANDS_TEST_PYTHON": "$(rlocationpath @optional_python//:python)",
         "FREEHANDS_TEST_NUMPY": "$(rlocationpath @notebook_wheels//numpy:whl)",
         "FREEHANDS_TEST_POLARS": "$(rlocationpath @notebook_wheels//polars:whl)",
         "FREEHANDS_TEST_POLARS_RUNTIME": "$(rlocationpath @notebook_wheels//polars_runtime_32:whl)",

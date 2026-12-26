@@ -1,9 +1,9 @@
-"""Test-only Bzlmod extension that fetches locked Babashka, Node.js, and nbb
+"""Test-only Bzlmod extension that fetches locked Babashka, Node.js, nbb and Python
 directly from the shipped mise.lock and aube-lock.yaml files.
 
 Maintainers only update `mise.toml` + `mise lock`; no versions, URLs, or hashes
 are duplicated here or in BUILD files. Archives are fetched lazily for the host
-platform only when tests referencing @optional_bb or @optional_nbb run.
+platform only when tests referencing these repositories run.
 """
 
 _HOST_PLATFORMS = {
@@ -155,6 +155,24 @@ _optional_bb_repo = repository_rule(
     },
 )
 
+def _optional_python_repo_impl(ctx):
+    platform = _host_platform(ctx.os)
+    url, sha = _parse_mise_platform(ctx.read(ctx.attr.lock), str(ctx.attr.lock), "python", platform)
+    ctx.download_and_extract(url = url, sha256 = sha, stripPrefix = "python")
+    executable = "python.exe" if platform == "windows-x64" else "bin/python3"
+    ctx.file("BUILD.bazel", """
+exports_files(["{python}"])
+alias(name = "python", actual = "{python}", visibility = ["//visibility:public"])
+filegroup(name = "files", srcs = glob(["**"]), visibility = ["//visibility:public"])
+""".format(python = executable))
+
+_optional_python_repo = repository_rule(
+    implementation = _optional_python_repo_impl,
+    attrs = {
+        "lock": attr.label(mandatory = True, allow_single_file = True),
+    },
+)
+
 def _optional_nbb_repo_impl(ctx):
     platform = _host_platform(ctx.os)
     node_url, node_sha = _parse_mise_platform(
@@ -206,6 +224,7 @@ def _optional_runtimes_ext_impl(module_ctx):
     nbb_lock = Label("//code_modes:optional/nbb/mise.lock")
     aube_rel = _parse_aube_path(module_ctx.read(nbb_lock), str(nbb_lock), '[[tools."npm:nbb"]]')
     aube_lock = Label("//code_modes:optional/nbb/%s/aube-lock.yaml" % aube_rel)
+    _optional_python_repo(name = "optional_python", lock = Label("//code_modes/optional/python:mise.lock"))
     _optional_bb_repo(name = "optional_bb", lock = bb_lock)
     _optional_nbb_repo(name = "optional_nbb", lock = nbb_lock, aube_lock = aube_lock)
 
