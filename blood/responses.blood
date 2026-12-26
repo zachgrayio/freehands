@@ -10,6 +10,7 @@ priv enum ModelError {
 
 priv struct StreamState {
     priv active: str = ""
+    priv first: bool = true
     priv created: bool = false
     priv streamed: bool = false
     priv finished: bool = false
@@ -33,6 +34,8 @@ priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError 
     if data == "[DONE]" { fail ModelError.Truncated }
     let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
     let kind = field(event, "type")
+    let first = s.first
+    s.first = false
     if kind.is_empty() { fail ModelError.Malformed }
     if kind == "response.created" {
         if s.created || s.active != "" { fail ModelError.Correlation }
@@ -41,7 +44,10 @@ priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError 
     s.bind(event, "response_id")?
     if event.get_view("response") is .Some(r) { s.bind(r, "id")? }
     match kind {
-        "error" | "response.failed" => fail ModelError.Failed
+        "error" | "response.failed" => {
+            if first && s.active.is_empty() && edit_rejection(event) is .Some(status) { fail ModelError.Http { status } }
+            fail ModelError.Failed
+        }
         "response.incomplete" => {
             if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {
                 match field(details, "reason") {
@@ -97,4 +103,37 @@ priv fn local_response(port: u16, body: str) -> (std.json.Value, bool) needs {
             }
         }
     }
+}
+
+/// src/agent/transport: a plain, initial input rejection is not a generation.
+/// Context overflow belongs to compaction, never to transcript rollback.
+priv fn edit_rejection(event: std.json.Value) -> Option<u16> {
+    let status = count(event, "status") ?? return .None
+    if status != 400 && status != 422 { return .None }
+    if event.get_view("response") is .Some(r) {
+        if r.get_view("status") is .Some(s) && s.as_str() != .Some("failed") { return .None }
+        if r.get_view("output") is .Some(items) && (!items.is_array() || items.len() != 0) { return .None }
+        if r.get_view("usage") is .Some(u) && u.get_view("output_tokens") is .Some(n) && n.as_u64() != .Some(0) { return .None }
+    }
+    let error = event.get_view("error") ?? event
+    let message = field(error, "message")
+    if field(error, "code") == "context_length_exceeded" || field(event, "code") == "context_length_exceeded" { return .None }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(err) {
+        if field(err, "code") == "context_length_exceeded" { return .None }
+        if message.is_empty() { message = field(err, "message") }
+    }
+    if message.is_empty() { message = field(event, "message") }
+    if context_overflow(message) { return .None }
+    .Some(status.to_u16())
+}
+
+priv fn context_overflow(message: str) -> bool {
+    let text = std.text.ascii_lower_str(message).replace("_", " ")
+    for term in ["rate limit", "too many requests", "throttl"] { if text.contains(term) { return false } }
+    for term in ["maximum context", "maximum prompt length", "prompt too long", "prompt is too long",
+        "too many tokens in input", "too many tokens in the input", "exceeded model token limit", "reduce the length of the messages"] {
+        if text.contains(term) { return true }
+    }
+    let input = text.contains("context length") || text.contains("context window") || text.contains("input token count")
+    input && (text.contains("exceed") || text.contains("limit") || text.contains("too long")) || text.contains("context size") && text.contains("exceed")
 }

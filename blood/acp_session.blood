@@ -59,14 +59,7 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str) -> Lane needs { std.
     if m.cwd != cwd { fail wrong_folder() }
     if m.mode != .Local { fail bad_params() }
     let dir = std.path.join(root, sid)
-    // Never silently replace an uncommitted batch, edit or damaged mirror.
-    if (std.sys.Fs.exists(std.path.join(dir, "pending.json")) ?? fail RpcError {}) { fail RpcError {} }
-    let raw = checkpoint(dir, "transcript.json") ?? fail RpcError {}
-    let bytes = raw ?? fail RpcError {}
-    let hash = std.crypto.sha256(bytes.view_of())
-    verify_mirrors(dir, hash) ?? fail RpcError {}
-    let history = document(bytes.view_of()) ?? fail RpcError {}
-    if history.pending_tools || !paired(history.items) { fail RpcError {} }
+    let prefix = resume_prefix(dir) ?? fail RpcError {}
     let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .ReadWriteCreateNoFollow) ?? fail RpcError {}
     errdefer std.sys.Fs.close_quiet(move journal)
     let stat = std.sys.Fs.stat_fd(journal) ?? fail RpcError {}
@@ -74,7 +67,7 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str) -> Lane needs { std.
     let totals = UsageTotals { calls: m.calls, input: m.input, output: m.output, cached: m.cached, context: m.context,
         cost: m.cost, priced: if m.cost_unknown { 0u64 } else { m.calls } }
     let record = Recording { lock: move lock, journal: move journal, meta: m, dir, resumed: true }
-    Lane { record: move record, prefix: SavedPrefix { items: history.items, hash: .Some(hash) }, usage: totals, socket: .None, context: context.clone() }
+    Lane { record: move record, prefix, usage: totals, socket: .None, context: context.clone() }
 }
 
 priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str) -> Lane needs {
@@ -86,7 +79,8 @@ priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str) -> L
     errdefer close_recording(move record)
     record.meta.title = ""
     record.meta.effort = options.effort.clone()
-    let hash = mirror(record.dir, [], .None) ?? fail RpcError {}
+    let prefix = SavedPrefix {}
+    publish_history(record.dir, mut prefix) ?? fail RpcError {}
     save_meta(record, UsageTotals {}) ?? fail RpcError {}
-    Lane { record: move record, prefix: SavedPrefix { hash: .Some(hash) }, usage: UsageTotals {}, socket: .None, context: context.clone() }
+    Lane { record: move record, prefix, usage: UsageTotals {}, socket: .None, context: context.clone() }
 }

@@ -151,11 +151,11 @@ priv fn dispatch(mut jobs: Jobs, mut slots: Vec<Option<Interpreter>>, r: Recordi
     row.output
 }
 
-priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, answer: str) -> str {
+priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, edits: u64, answer: str) -> str {
     if !o.json { return answer.clone() }
     let cost = if usage.calls == usage.priced { std.json.encode(usage.cost) } else { "null" }
     let name = if modes.auto { "auto" } else { modes.modes[0].name.clone() }
-    "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":0,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
+    "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
 }
 
 priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, r: Recording, context: str) -> u8 needs { DarwinProcesses,
@@ -169,15 +169,15 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, port: u16, modes: Route, 
     defer http.WsConn.abort(move conn)
     let usage = UsageTotals {}
     let times = SocketTimes {}
-    let result = run_model(o, policy, modes, r, mut jobs, mut prefix, mut usage, mut conn, mut times)?
-    let line = final_answer(o, r, modes, usage, result.calls, result.answer)
+    let result = run_model(o, port, policy, modes, r, mut jobs, mut prefix, mut usage, mut conn, mut times)?
+    let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
     if result.refused { 1 } else { 0 }
 }
 
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
 
-priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recording, mut jobs: Jobs,
+priv fn run_model(o: ExecOptions, port: u16, policy: ModelPolicy, modes: Route, r: Recording, mut jobs: Jobs,
     mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut times: SocketTimes, instructions: str = "") -> TurnResult needs {
     DarwinProcesses, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
@@ -195,14 +195,27 @@ priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recordin
     let calls: u64 = 0
     while usage.calls - initial < o.max_turns {
         let body = request_body(r, policy, tools, prompt, prefix.items, start, previous, instructions)
-        let (response, deltas) = api_call(mut conn, mut times, jobs, r, body)?
+        let (response, deltas) = try { api_call(mut conn, mut times, jobs, r, body)? } catch {
+            ModelError.Http { status } => {
+                if !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
+                let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
+                prefix.items.push(message("developer", note))
+                event_row(r.dir, "transcript_recover", "{}")?
+                finish_response(r, mut prefix, usage)?
+                let fresh = connect_responses(port)?
+                http.WsConn.abort(std.mem.replace(mut conn, move fresh))
+                times = SocketTimes {}
+                continue
+            }
+            _ => ?
+        }
         let accepted = envelope(response, prefix.items)?
         account(mut usage, policy, response)
         if jobs.editor is .Some(u) {
             if deltas.is_empty() && !accepted.text.is_empty() { editor_emit(u, text_chunk("agent_message_chunk", accepted.text))? }
             editor_usage(u, usage)?
         }
-        begin_response(r, mut prefix, response, accepted)?
+        begin_response(r, mut prefix, response, accepted, true)?
         if o.continuation {
             previous = field(response, "id")
             start = prefix.items.len()
@@ -235,7 +248,11 @@ priv fn run_model(o: ExecOptions, policy: ModelPolicy, modes: Route, r: Recordin
             else { compact_meter(usage, r.meta.started) }
         prefix.items.push(message("developer", meter))
         let pending = !accepted.calls.is_empty()
-        finish_response(r, mut prefix, usage, pending)?
+        if pending && apply_edits(r.dir, mut prefix)? {
+            previous = ""
+            start = 0
+        }
+        finish_response(r, mut prefix, usage)?
         if !pending {
             let answer = if deltas.is_empty() { accepted.text } else { deltas }
             return TurnResult { refused: accepted.refused, calls, answer }

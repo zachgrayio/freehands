@@ -225,7 +225,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
         if !final_reply && (round + 1 == ROUND_LIMIT || serial + accepted.calls.len() > CALL_LIMIT) { fail ModelError.Limit }
         if recording is .Some(r) {
             begin_response(r, mut prefix, response, accepted)?
-            if final_reply { finish_response(r, mut prefix, usage, false)? }
+            if final_reply { finish_response(r, mut prefix, usage)? }
         }
         if !streamed && !accepted.text.is_empty() { std.sys.Stdio.write_out(terminal.sanitize(accepted.text))? }
         if streamed || !accepted.text.is_empty() { std.sys.Stdio.write_out("\n")? }
@@ -247,7 +247,7 @@ priv fn run_turn(o: Options, question: str, mode: Option<Plugin>, dir: str, reco
             }
             request.input.push(item)
         }
-        if recording is .Some(r) { finish_response(r, mut prefix, usage, true)? }
+        if recording is .Some(r) { finish_response(r, mut prefix, usage)? }
     }
     fail ModelError.Limit
 }

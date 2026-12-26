@@ -56,7 +56,7 @@ test "recorded calls recover once before dispatch and across both mirror renames
         let saved_batch = std.sys.Fs.read_text(pending)?
         let path = std.path.join(writer.dir, "transcript.json")
         let initial = std.sys.Fs.read_text(path)?
-        finish_response(writer, mut prefix, UsageTotals { calls: 1, input: 30, context: 30 }, true)?
+        finish_response(writer, mut prefix, UsageTotals { calls: 1, input: 30, context: 30 })?
         assert !std.sys.Fs.exists(pending)?
         let rows = inventory("/home", .None)?
         assert rows[0].input == 30 && rows[0].calls == 1 && rows[0].cost_unknown
@@ -87,7 +87,7 @@ test "conflicting live edits are preserved before dispatch and while calls are o
         begin_response(writer, mut prefix, response, accepted)?
         prefix.items.push(result_item("c", CellResult { completed: Completed { status: 0 }, output: "ok" }))
         std.sys.write_text(path, edited)?
-        assert (try finish_response(writer, mut prefix, UsageTotals {}, true)) is .Err(_)
+        assert (try finish_response(writer, mut prefix, UsageTotals {})) is .Err(_)
         assert std.sys.Fs.read_text(path)? == edited && std.sys.Fs.exists(pending)?
         assert std.sys.Fs.read_text(std.path.join(writer.dir, "last_good.json"))? == initial
     }
@@ -104,7 +104,7 @@ test "recording exports only public messages; model-only state stays out of jour
             """)?
         let accepted = reply(response, [], .None)?
         begin_response(writer, mut prefix, response, accepted)?
-        finish_response(writer, mut prefix, UsageTotals { calls: 1 }, false)?
+        finish_response(writer, mut prefix, UsageTotals { calls: 1 })?
         let md = export_session("/home", inventory("/home", .None)?[0], false)?
         assert md.contains("## You\n\nask") && md.contains("## Model\n\nhello world") && !md.contains("private-token")
         assert field(load_history(writer.dir)?.items[1], "encrypted_content") == "private-token"

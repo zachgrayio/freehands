@@ -172,8 +172,8 @@ The writer creates a private directory and owns `session.lock` until exit.
 transcript mirrors. Each batch of calls gets a `pending.json` anchored to the
 previous `last_good.json` before execution. Both paired checkpoints are
 published before clearing pending. A detected edit stops the turn rather than
-adopting a different history. The preview does not resume existing sessions, merge live transcript edits,
-or estimate prices. `sessions check`
+adopting a different history. This disposable `ask` fixture does not resume
+existing sessions, merge live edits, or estimate prices. `sessions check`
 can inspect a saved session without writing it. The archive test also reads,
 checks and exports the new session.
 
@@ -211,7 +211,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands-blood.exe" \
 Unlike the disposable `ask` fixture, `exec` permits **unsandboxed execution in
 the current directory** and writes a new locked session. Use a disposable
 checkout and separate `FREEHANDS_HOME`. No remote TLS or credentials, peer
-coordination, snapshots, live transcript edits or resume are supported here.
+coordination, snapshots or CLI resume are supported here.
 Unsupported `--peer` is rejected, never silently treated as solo. The host
 uses the original prompt templates and model catalog compiled into the binary.
 The original Auto routing and external Python worker fixtures exercise the
@@ -258,8 +258,15 @@ The shared `tests/acp` harness covers parallel sessions and cancellation,
 content blocks, tool progress, model budgets and costs, connection loss,
 lock handoff and session management. `session/load` replays public history;
 `session/resume` does not. Both require the full session UUID and original
-working directory. The writer only reopens clean SELF transcript mirrors;
-manual edits, interrupted checkpoints and API-mode history are not adopted.
+working directory. ACP reopens SELF histories, including interrupted tool
+batches and edits awaiting provider validation. API-mode history is not adopted.
+
+Both ACP and `exec` check SELF edits after tools. User and developer appends
+follow the entire pending exchange. Invalid call/output pairs produce the
+reference warning. Until the model accepts an edit, `last_good.json` retains
+the previous input with the completed work. A plain initial HTTP 400/422
+rejection retries that history once on a new connection, not the tools.
+
 Use a separate `FREEHANDS_HOME` for testing. In contrast to `sessions rm`,
 ACP deletion moves the closed session to `trash/` without purging it.
 

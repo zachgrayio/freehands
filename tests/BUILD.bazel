@@ -27,6 +27,8 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "mcp::http_session_credentials_stay_isolated_and_literal",
         "mcp::cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse",
         "edits::command_diffs_survive_later_changes_and_load",
+        "edits::rejected_transcript_retries_without_repeating_the_tool",
+        "edits::appended_transcript_image_follows_the_complete_batch",
         "edits::command_checkpoint_reopens_and_restores_only_the_declared_file",
         "edits::ignored_writes_report_locations_without_content_on_completion_and_load",
         "notebook::notebook_config_selects_one_tool_and_records_real_editor_diffs",

@@ -123,36 +123,62 @@ priv fn doc_bytes(items: Vec<std.json.Value>) -> str fails { std.sys.IoError } {
     bytes
 }
 
-/// Require both original mirrors before advancing. A live edit is never used
-/// as the base of an already dispatched batch. A mismatch stops the turn.
-priv fn verify_mirrors(dir: str, expected: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for name in ["last_good.json", "transcript.json"] {
-        let path = std.path.join(dir, name)
-        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 32 << 20)?
-        if std.crypto.sha256(bytes.view_of()) != expected { fail std.sys.io(.Invalid, "checkpoint changed: $path") }
-    }
-}
-
-priv fn mirror(dir: str, items: Vec<std.json.Value>, previous: Option<[u8; 32]>) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
-    let data = doc_bytes(items)?
-    if previous is .Some(hash) { verify_mirrors(dir, hash)? }
-    // Recovery recognizes the prefix and paired tail after the first rename.
-    std.sys.Fs.write_atomic(std.path.join(dir, "last_good.json"), data)?
-    std.sys.Fs.write_atomic(std.path.join(dir, "transcript.json"), data)?
-    std.crypto.sha256(data)
-}
-
-priv fn stage_calls(dir: str, base: [u8; 32], through: u64, batch: Vec<std.json.Value>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let pending = Pending { version: 1, through, base: .Some(base[0..32].to_vec()), items: batch.clone() }
-    let encoded = std.json.encode(pending)
-    if encoded.len() > 32 << 20 { fail std.sys.io(.Invalid, "pending batch exceeds 32 MiB") }
-    verify_mirrors(dir, base)?
-    std.sys.Fs.write_atomic(std.path.join(dir, "pending.json"), encoded)?
+/// Only the public file can be edited. An unvalidated edit and its rollback
+/// image share the suffix after 'tail' (new messages, calls and results).
+priv struct Fallback {
+    priv items: Vec<std.json.Value>
+    priv tail: u64
 }
 
 priv struct SavedPrefix {
     priv items: Vec<std.json.Value> = []
-    priv hash: Option<[u8; 32]> = .None
+    priv saved: u64 = 0
+    priv live: Option<[u8; 32]> = .None
+    priv good: Option<[u8; 32]> = .None
+    priv fallback: Option<Fallback> = .None
+    priv edits: u64 = 0
+}
+
+priv fn fingerprint(dir: str, name: str) -> Option<[u8; 32]> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = checkpoint(dir, name) ?? fail std.sys.io(.Invalid, name)
+    if raw is .Some(bytes) { .Some(std.crypto.sha256(bytes.view_of())) } else { .None }
+}
+
+priv fn verify_checkpoint(dir: str, name: str, expected: Option<[u8; 32]>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if fingerprint(dir, name)? != expected { fail std.sys.io(.Invalid, "checkpoint changed: $name") }
+}
+
+/// Publish last_good first. Never clear a pending batch before both renames.
+priv fn publish_history(dir: str, mut prefix: SavedPrefix) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let live = doc_bytes(prefix.items)?
+    let good = if prefix.fallback is .Some(old) {
+        let recovery = old.items.clone()
+        append_from(mut recovery, prefix.items, old.tail)
+        doc_bytes(recovery)?
+    } else { live.clone() }
+    verify_checkpoint(dir, "last_good.json", prefix.good)?
+    verify_checkpoint(dir, "transcript.json", prefix.live)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "last_good.json"), good)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "transcript.json"), live)?
+    prefix.live = .Some(std.crypto.sha256(live))
+    prefix.good = if prefix.fallback is .None { prefix.live } else { .Some(std.crypto.sha256(good)) }
+    prefix.saved = prefix.items.len()
+    let pending = std.path.join(dir, "pending.json")
+    if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
+}
+
+/// A successful full request validates the edit, but the recovery file still
+/// describes the old input. In that case pending.json must carry a full base.
+priv fn stage_calls(dir: str, prefix: SavedPrefix, batch: Vec<std.json.Value>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = prefix.good ?? fail std.sys.io(.Invalid, "missing session base")
+    let full = prefix.live != prefix.good
+    let items = if full { prefix.items.clone() } else { [] }
+    append_from(mut items, batch, 0)
+    let pending = Pending { version: 1, through: prefix.saved, base: .Some(base[0..32].to_vec()), full, items }
+    let encoded = std.json.encode(pending)
+    if encoded.len() > 32 << 20 { fail std.sys.io(.Invalid, "pending batch exceeds 32 MiB") }
+    verify_checkpoint(dir, "last_good.json", prefix.good)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "pending.json"), encoded)?
 }
 
 priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefix needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -160,33 +186,34 @@ priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefi
     if !context.is_empty() { items.push(message("developer", context)) }
     items.push(message("user", question))
     append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: question.clone() })?
-    let hash = mirror(r.dir, items, .None)?
+    let prefix = SavedPrefix { items }
+    publish_history(r.dir, mut prefix)?
     save_meta(r, UsageTotals {})?
-    SavedPrefix { items, hash: .Some(hash) }
+    prefix
 }
 
 /// Preserve original output IDs in the private history, but never the
 /// generated developer prefix. Only public text appears in journal.jsonl.
-priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json.Value, accepted: Reply) needs {
+priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json.Value, accepted: Reply, editable: bool = false) needs {
     std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError } {
     let output = response.get_view("output") ?? fail std.sys.io(.Invalid, "missing model output")
     let items: Vec<std.json.Value> = []
     for i in 0..output.len() { items.push(output.at(i) ?? fail std.sys.io(.Invalid, "response item")) }
     if !accepted.calls.is_empty() {
-        let base = prefix.hash ?? fail std.sys.io(.Invalid, "missing session base")
-        stage_calls(r.dir, base, prefix.items.len(), items)?
+        if !editable { verify_checkpoint(r.dir, "transcript.json", prefix.live)? }
+        stage_calls(r.dir, prefix, items)?
     }
+    prefix.fallback = .None
     append_from(mut prefix.items, items, 0)
     if !accepted.text.is_empty() {
         append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: accepted.text.clone() })?
     }
 }
 
-priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals, pending: bool) needs {
+priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals) needs {
     std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError } {
-    prefix.hash = .Some(mirror(r.dir, prefix.items, prefix.hash)?)
-    if pending { std.sys.Fs.remove(std.path.join(r.dir, "pending.json"))? }
+    publish_history(r.dir, mut prefix)?
     save_meta(r, usage)?
 }

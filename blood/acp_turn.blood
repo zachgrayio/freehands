@@ -34,14 +34,15 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) { fail ModelError.Interrupted }
     let policy = model_policy(lane.record.meta.model, d.cfg)?
+    let _ = apply_edits(lane.record.dir, mut lane.prefix)?
     if lane.prefix.items.is_empty() { lane.prefix.items.push(message("developer", lane.context)) }
     lane.prefix.items.push(message("user", prompt.text, prompt.images))
-    lane.prefix.hash = .Some(mirror(lane.record.dir, lane.prefix.items, lane.prefix.hash)?)
+    publish_history(lane.record.dir, mut lane.prefix)?
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
     save_meta(lane.record, lane.usage)?
     let conn = lane.socket.take() ?? connect_responses(d.port)?
     errdefer http.WsConn.abort(move conn)
-    let result = run_model(d.options, policy, d.modes, lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.times, lane.instructions)?
+    let result = run_model(d.options, d.port, policy, d.modes, lane.record, mut jobs, mut lane.prefix, mut lane.usage, mut conn, mut lane.times, lane.instructions)?
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
     if move previous is .Some(old) { http.WsConn.abort(move old) }
     result
@@ -82,7 +83,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
         lane.prefix.items.push(message("developer", "[harness] Previous turn interrupted."))
         let _ = (try event_row(lane.record.dir, "turn_interrupted", "{}")).ok()
         if stopped { reply = stop_reason("cancelled") }
-        if (try finish_response(lane.record, mut lane.prefix, lane.usage, pending)) is .Err(_) { reply = .Err(RpcError {}) }
+        if (try finish_response(lane.record, mut lane.prefix, lane.usage)) is .Err(_) { reply = .Err(RpcError {}) }
     }
     let _ = done.send(())
     let _ = output.send(rpc_reply(id, reply))

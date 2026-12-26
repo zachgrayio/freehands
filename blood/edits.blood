@@ -1,0 +1,91 @@
+/// SELF: src/session/{mod,store}.rs. Only admit the editor's prefix. Preserve
+/// the entire response running the tools, including opaque reasoning items.
+namespace freehands
+
+priv fn resume_prefix(dir: str) -> SavedPrefix needs { std.sys.Fs } fails { std.sys.IoError } {
+    let live = fingerprint(dir, "transcript.json")?
+    let good = fingerprint(dir, "last_good.json")?
+    let history = load_history(dir) ?? fail std.sys.io(.Invalid, "unavailable transcript")
+    let saved = history.items.len()
+    let fallback: Option<Fallback> = if history.rollback is .Some(items) { .Some(Fallback { items: items.clone(), tail: saved }) } else { .None }
+    // Do not consume a pending batch until the next full save.
+    SavedPrefix { items: move history.items, saved, live, good, fallback }
+}
+
+priv fn only_messages(items: Vec<std.json.Value>, start: u64) -> bool {
+    for i in start..items.len() {
+        if items[i].get_view("type") is .Some(kind) && kind.as_str() != .Some("message") { return false }
+        let role = field(items[i], "role")
+        if role != "developer" && role != "user" { return false }
+    }
+    true
+}
+
+priv enum Edit { Unchanged, Invalid, Loaded }
+
+priv fn adopt_edit(mut prefix: SavedPrefix, bytes: [u8]) -> Edit {
+    let doc = document(bytes) ?? return .Invalid
+    let through = prefix.saved
+    let same = doc.items.len() >= through
+    if same {
+        for i in 0..through { if prefix.items[i] != doc.items[i] { same = false; break } }
+    }
+    if same && doc.items.len() == through { return .Unchanged }
+    // An appended user/developer message must follow the pending tool exchange,
+    // not invalidate its encrypted reasoning by changing the input underneath it.
+    let append = false
+    if same && only_messages(doc.items, through) {
+        for i in through..prefix.items.len() {
+            if field(prefix.items[i], "type") == "function_call_output" { append = true; break }
+        }
+    }
+    let edited = if append {
+        let next = prefix.items.clone()
+        append_from(mut next, doc.items, through)
+        through = prefix.items.len()
+        next
+    } else { move doc.items }
+    let tail = edited.len()
+    append_from(mut edited, prefix.items, through)
+    if !paired(edited) { return .Invalid }
+    let old = std.mem.replace(mut prefix.items, move edited)
+    old.truncate(through)
+    let original = if prefix.fallback.take() is .Some(prior) {
+        let base = prior.items
+        append_from(mut base, old, prior.tail)
+        base
+    } else { move old }
+    prefix.fallback = .Some(Fallback { items: move original, tail })
+    prefix.saved = tail
+    prefix.edits += 1
+    .Loaded
+}
+
+priv fn apply_edits(dir: str, mut prefix: SavedPrefix) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = checkpoint(dir, "transcript.json") ?? fail std.sys.io(.Invalid, "transcript.json")
+    let bytes = raw ?? { prefix.live = .None; return false }
+    let hash = std.crypto.sha256(bytes.view_of())
+    if prefix.live == .Some(hash) { return false }
+    prefix.live = .Some(hash)
+    match adopt_edit(mut prefix, bytes.view_of()) {
+        .Unchanged => return false
+        .Invalid => {
+            prefix.items.push(message("developer", "Invalid transcript; keep or remove each tool call and its output together. Restored previous items."))
+            false
+        }
+        .Loaded => {
+            prefix.items.push(message("developer", "Loaded edited transcript"))
+            true
+        }
+    }
+}
+
+priv fn rollback_edit(mut prefix: SavedPrefix) -> bool {
+    let old = prefix.fallback.take() ?? return false
+    let items = old.items
+    append_from(mut items, prefix.items, old.tail)
+    let _ = repair(mut items)
+    prefix.saved = items.len()
+    prefix.items = move items
+    true
+}
