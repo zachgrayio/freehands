@@ -6,6 +6,7 @@ Run these from the repository root:
 
 ```sh
 bazel test //blood:test //blood:workers_test
+bazel test //tests:blood_state //tests:blood_mcp //tests:blood_protocol
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
 bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes
@@ -168,3 +169,22 @@ adopting a different history. The preview does not resume existing sessions, mer
 or estimate prices. `sessions check`
 can inspect a saved session without writing it. The archive test also reads,
 checks and exports the new session.
+
+### Compatibility tests and registry commands
+
+`//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
+**original Rust tests** with the Blood executable as the host. Their case lists
+in `tests/BUILD.bazel` describe exactly which CLI contracts are covered; the
+original reference suites still run in full. Windows uses the same `_windows`
+wrappers as the reference tests. Prefer these tests over new preview formats.
+
+`code_mode add [NAME] DIRECTORY`, `code_mode install NAME`, and `code_mode remove
+NAME` use the same `code_modes/NAME.toml` registrations as the reference CLI.
+Direct add does not launch the worker. For locked providers, `--yes` (or `--mise`
+on add) approves running mise and the worker **as your user**. A separate host
+checks the staged registration before publication. Removal leaves the provider
+source and its tools untouched. See [optional providers](../docs/optional-code-modes-mise.md).
+
+`mcp list`, `mcp add NAME --url URL`, `mcp add NAME -- COMMAND [ARGS]...` and
+`mcp remove NAME` share the reference `config.json` and `config.lock`. Registry
+edits do not start servers. MCP calls and the ACP host are not yet ported.

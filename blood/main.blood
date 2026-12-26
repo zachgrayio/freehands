@@ -9,7 +9,13 @@ Freehands · Blood preview
   freehands sessions rename ID TITLE        Rename a closed session
   freehands sessions rm ID [--yes]           Delete a closed session
   freehands sessions check ID              Inspect SELF recovery without writing
+  freehands mcp list                        List configured and active MCP servers
+  freehands mcp add NAME (--url URL | -- COMMAND [ARGS]...)
+  freehands mcp remove NAME                 Remove a configured MCP server
   freehands code_mode list                  Read registrations without starting workers
+  freehands code_mode add [NAME] DIRECTORY [--mise] [--yes]
+  freehands code_mode install NAME [--yes]
+  freehands code_mode remove NAME           Remove a managed registration
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
   freehands ask MODEL --port PORT          Send stdin to a loopback Responses server
@@ -21,7 +27,7 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Tui, Gui, List, Export, Rename, Remove, Check, Providers, Notebook, Ask, Help }
+priv enum Command { Tui, Gui, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Help }
 
 priv struct Options {
     priv command: Command = .Tui
@@ -32,7 +38,9 @@ priv struct Options {
     priv output: Option<str> = .None
     priv label: str = ""
     priv yes: bool = false
+    priv mise: bool = false
     priv html: bool = false
+    priv mcp: Mcp = .List
     priv save: bool = false
     priv port: u16 = 0
     priv allow_tool: str = ""
@@ -45,11 +53,16 @@ priv struct Usage {}
 priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     let o = Options {}
     let words: Vec<str> = []
+    let tail: Vec<str> = []
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i]
         i += 1
         match arg {
+            "--" => {
+                if words.len() != 3 || words[0] != "mcp" || words[1] != "add" || i == args.len() { fail Usage {} }
+                while i < args.len() { tail.push(args[i].clone()); i += 1 }
+            }
             "--home" | "--limit" => {
                 if i >= args.len() || args[i] == "" { fail Usage {} }
                 if arg == "--home" { o.home = .Some(args[i].clone()) }
@@ -62,6 +75,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
                 i += 1
             }
             "--yes" | "-y" => o.yes = true
+            "--mise" => o.mise = true
             "--save" => o.save = true
             "--port" => {
                 if i >= args.len() || o.port != 0 { fail Usage {} }
@@ -93,6 +107,22 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.command = .Notebook
         o.prefix = words[1].clone()
     }
+    else if !words.is_empty() && words[0] == "mcp" {
+        o.command = .Mcp
+        o.mcp = parse_mcp(words, tail)?
+    }
+    else if words.len() >= 3 && words[0] == "code_mode" && words[1] == "add" {
+        if words.len() > 4 { fail Usage {} }
+        o.command = .AddMode
+        o.label = words[words.len() - 1].clone()
+        if o.label.starts_with("-") || o.label.is_empty() { fail Usage {} }
+        if words.len() == 4 { o.prefix = words[2].clone() }
+    }
+    else if words.len() == 3 && words[0] == "code_mode" && (words[1] == "remove" || words[1] == "install") {
+        o.command = if words[1] == "remove" { .RemoveMode } else { .InstallMode }
+        o.prefix = words[2].clone()
+        if !valid_id(o.prefix) { fail Usage {} }
+    }
     else if words == ["code_mode", "list"] { o.command = .Providers }
     else if words.len() == 3 && words[0] == "code_mode" && words[1] == "check" && valid_id(words[2]) {
         o.command = .Providers
@@ -113,7 +143,8 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         } else if words.len() != 3 { fail Usage {} }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
-    if o.yes && o.command != .Remove { fail Usage {} }
+    if o.mise && o.command != .AddMode { fail Usage {} }
+    if o.yes && o.command != .Remove && o.command != .AddMode && o.command != .InstallMode { fail Usage {} }
     if o.output is .Some(_) && o.command != .Export { fail Usage {} }
     if o.command != .Ask && (o.save || o.port != 0 || !o.allow_tool.is_empty()) { fail Usage {} }
     if o.changes && o.command != .Notebook { fail Usage {} }
@@ -146,7 +177,9 @@ priv fn run(o: Options, home: str) -> u8 needs {
     std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, ui.WindowHost,
 } fails { std.sys.IoError } {
+    if o.command == .Mcp { return mcp(home, o.mcp)? }
     if o.command == .Ask { return ask(o, home)? }
+    if o.command == .AddMode || o.command == .InstallMode || o.command == .RemoveMode { return manage_provider(o, home)? }
     if o.command == .Providers || o.command == .Notebook { return provider_cli(home, o.prefix, o.command == .Notebook, o.changes)? }
     if o.command == .Export || o.command == .Check || o.command == .Rename || o.command == .Remove {
         let rows = inventory(home, .None)?

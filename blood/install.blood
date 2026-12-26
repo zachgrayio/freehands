@@ -1,0 +1,195 @@
+/// The two installation paths in src/bin/freehands/code_mode.rs and
+/// src/shell/plugin/mise.rs share the same resolved v1 registration. Never
+/// start a worker on ordinary add, and never publish a partially verified file.
+namespace freehands
+
+priv fn provider_error(message: str) -> std.sys.IoError {
+    std.sys.io(.Invalid, message)
+}
+
+priv fn tool_names(p: Plugin) -> Vec<str> fails { std.sys.IoError } {
+    let tools: Vec<str> = []
+    for i in 0..p.args.len() + 1 {
+        let value = if i == 0 { p.command } else { p.args[i - 1] }
+        if placeholder(value) ?? fail provider_error("Invalid tool name in $value; use {tool:NAME} as an entire argument") {
+            let name = value[6..value.len() - 1]
+            if !tools.contains(name) { tools.push(name.clone()) }
+        }
+    }
+    tools.sort_by(|a, b| std.Ord.cmp(a, b))
+    tools
+}
+
+priv fn approve_install(name: str, directory: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("$name (${single(directory)}): mise will download locked tools and run the worker as your user.")
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
+        fail provider_error("Installation requires confirmation. Review the provider, then pass --yes to approve.")
+    }
+    std.sys.Stdio.write_err_bytes("Trust and install this provider? [y/N] ")?
+    if !read_confirmation()? { fail provider_error("Not installed") }
+}
+
+priv fn mise_env(vars: Vec<(str, str)>, ceiling: str, stage: str) -> Vec<str> {
+    let env: Vec<str> = []
+    for (key, value) in vars {
+        if key.is_empty() || key.contains("=") { continue }
+        match std.text.ascii_upper_str(key) {
+            "MISE_ENV" | "MISE_PROFILE" | "MISE_CONFIG_FILE" | "MISE_TRUSTED_CONFIG_PATHS" |
+            "MISE_CEILING_PATHS" | "MISE_GLOBAL_CONFIG_FILE" | "MISE_SYSTEM_CONFIG_FILE" |
+            "MISE_NO_HOOKS" | "MISE_NO_ENV" | "MISE_LOCKED" | "MISE_LOCKED_REQUIRE_CHECKSUM" => continue
+            _ => env.push("$key=$value")
+        }
+    }
+    env.push("MISE_CEILING_PATHS=$ceiling")
+    env.push("MISE_GLOBAL_CONFIG_FILE=${std.path.join(stage, "global.toml")}")
+    env.push("MISE_SYSTEM_CONFIG_FILE=${std.path.join(stage, "system.toml")}")
+    env.push("MISE_NO_HOOKS=1")
+    env.push("MISE_NO_ENV=1")
+    env.push("MISE_LOCKED=1")
+    env.push("MISE_LOCKED_REQUIRE_CHECKSUM=1")
+    env
+}
+
+priv fn diagnostic_tail(bytes: [u8]) -> str {
+    let at = bytes.len().saturating_sub(8192)
+    single(std.text.from_utf8_lossy(bytes[at..bytes.len()])).trim()
+}
+
+priv fn checked_process(cmd: std.sys.Command, label: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = std.sys.run_bytes(cmd, 16 << 20)?
+    if out.stdout.len() > 128 << 10 { fail provider_error("mise which output too large") }
+    if out.truncated || out.timed_out || out.status != (.Code { code: 0 }) {
+        fail provider_error("$label failed: ${out.status} ${diagnostic_tail(out.stderr.view_of())}")
+    }
+    std.text.from_utf8_slice(out.stdout.view_of()) ?? fail provider_error("Expected UTF-8 from $label")
+}
+
+/// Only fixed verbs and validated tool names reach the Windows batch adapter.
+/// The resolved path is passed as an environment value, never shell source.
+priv fn invoke_mise(exe: str, dir: str, env: Vec<str>, tool: Option<str>) -> str needs {
+    std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let verb = if tool is .Some(_) { "which" } else { "install" }
+    let arg = tool ?? "--locked"
+    let cmd = std.sys.command(exe)
+    let vars = env.clone()
+    if std.os.target() is .Windows && (exe.lower().ends_with(".cmd") || exe.lower().ends_with(".bat")) {
+        vars.retain(|s| !std.text.ascii_upper_str(s).starts_with("FREEHANDS_MISE_PROGRAM="))
+        vars.push("FREEHANDS_MISE_PROGRAM=$exe")
+        cmd = std.sys.shell_command("\"%FREEHANDS_MISE_PROGRAM%\" $verb $arg")
+    } else { cmd.args = [verb.clone(), arg.clone()] }
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(vars)
+    if tool is .None { cmd.stdout = .Null }
+    checked_process(cmd, "mise $verb $arg")?
+}
+
+/// Fs.stat is lstat. Follow links for the file check only: resolving the
+/// executable we publish would break Python virtual environments.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let target = std.sys.Fs.resolve(path) ?? return false
+    let file = std.sys.Fs.stat(target) ?? return false
+    file.kind == .File
+}
+
+priv fn provision(mut p: Plugin, tools: Vec<str>, dir: str, stage: str) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process,
+} fails { std.sys.IoError } {
+    if tools.is_empty() { fail provider_error("Expected a {tool:NAME} placeholder for mise installation") }
+    for file in ["mise.toml", "mise.lock"] {
+        let path = std.path.join(dir, file)
+        if !is_file(path) { fail provider_error("Missing $file in $dir") }
+    }
+    let exe = std.sys.which("mise", .AllowScripts) ?? fail provider_error("Install mise (https://mise.jdx.dev) and put it on PATH before installing this provider")
+    let parent = std.path.parent_in(std.path.host_flavor(), dir) ?? fail provider_error("Expected a provider directory")
+    if parent.contains(if std.os.target() is .Windows { ";" } else { ":" }) { fail provider_error("Invalid mise ceiling") }
+    let env = mise_env(std.sys.Env.vars(), parent, stage)
+    let _ = invoke_mise(exe, dir, env, .None)?
+    for name in tools {
+        let raw = invoke_mise(exe, dir, env, .Some(name.clone()))?
+        let n = raw.len()
+        while n > 0 && (raw.byte(n - 1) == 10 || raw.byte(n - 1) == 13) { n -= 1 }
+        let path = raw[0..n]
+        if path.contains("\n") || path.contains("\r") || !(if std.os.target() is .Windows { std.path.is_fully_qualified_win(path) } else { std.path.is_abs(path) }) ||
+            !is_file(path) {
+            fail provider_error("mise which $name did not return an absolute path to a file")
+        }
+        let key = "{tool:$name}"
+        if p.command == key { p.command = path.clone() }
+        for i in 0..p.args.len() { if p.args[i] == key { p.args[i] = path.clone() } }
+    }
+}
+
+/// Keep all provider metadata. Change only command and argv, then decode the
+/// staged TOML again with the same reader used by a fresh host.
+priv fn resolved_manifest(text: str, p: Plugin, dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let ready = p.clone()
+    resolve_plugin(mut ready, dir, false) ?? fail provider_error("Missing plugin executable ${p.command}")
+    let updated = toml.set_string_with(text, "command", ready.command, .V1_0) ?? fail provider_error("Invalid plugin command")
+    updated = toml.set_value(updated, "args", std.json.encode(ready.args)) ?? fail provider_error("Invalid plugin arguments")
+    let parsed = plugin(updated, p.name) ?? fail provider_error("Invalid resolved manifest")
+    if parsed.command != ready.command || parsed.args != ready.args { fail provider_error("Invalid resolved command") }
+    updated
+}
+
+priv fn install_provider(home: str, directory: str, expected: str, force: bool, yes: bool) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    if !expected.is_empty() && !valid_id(expected) { fail provider_error("Expected a lowercase code mode ID (a-z, 0-9, - or _)") }
+    let dir = std.sys.Fs.resolve(directory)?
+    let path = std.path.join(dir, "plugin.toml")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20)?
+    let text = bytes.into_str() ?? fail provider_error("Expected UTF-8 in $path")
+    let p = manifest(text) ?? fail provider_error("Invalid code-mode manifest: $path")
+    if !expected.is_empty() && p.name != expected { fail provider_error("Wrong plugin name for $expected") }
+    let tools = tool_names(p)?
+    let mise = force || !tools.is_empty()
+    if mise && !yes { approve_install(p.name, dir)? }
+    let root = std.path.join(home, "code_modes")
+    let target = std.path.join(root, "${p.name}.toml")
+    let manual = std.path.join(root, p.name)
+    for entry in registry(home)? {
+        if entry.bundled && entry.mode.name == p.name { fail provider_error("A bundled or active provider already uses that name") }
+    }
+    if std.sys.Fs.exists(manual)? && (!mise || std.sys.Fs.resolve(manual)? != dir) {
+        fail provider_error("A manual installation already exists")
+    }
+    if std.sys.Fs.exists(target)? { fail provider_error("Cannot install registration; remove any existing registration first") }
+    let stage = std.os.temp_dir(std.sys.temp_dir(), "install") ?? fail provider_error("Cannot create installation stage")
+    defer { let _ = (try std.sys.Fs.remove_tree(stage)).ok() }
+    if mise {
+        std.sys.Stdio.eprintln("${p.name}: installing locked tools and checking worker…")
+        provision(mut p, tools, dir, stage)?
+    }
+    let staged = std.path.join(stage, "code_modes")
+    std.sys.Fs.make_dir_all(staged)?
+    let source = std.path.join(staged, "${p.name}.toml")
+    std.sys.Fs.write_atomic(source, resolved_manifest(text, p, dir)?)?
+    if mise {
+        let check = std.sys.command(std.os.self_path() ?? fail provider_error("Missing host executable"))
+        check.args = ["--home", stage.clone(), "code_mode", "check", p.name.clone()]
+        check.stdout = .Null
+        let _ = checked_process(check, "Code mode check")?
+    }
+    std.sys.Fs.make_dir_all(root)?
+    let _ = std.sys.Fs.copy_file_with(source, target, std.sys.CopyOptions { overwrite: .FailIfExists })?
+    if mise { std.sys.Stdio.write_out("${p.name}: installed and verified\n")? }
+    0
+}
+
+priv fn manage_provider(o: Options, home: str) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    if o.command == .RemoveMode {
+        let target = std.path.join(std.path.join(home, "code_modes"), "${o.prefix}.toml")
+        std.sys.Fs.remove(target) ?? fail provider_error("No managed registration to remove")
+        return 0
+    }
+    if o.command == .AddMode { return install_provider(home, o.label, o.prefix, o.mise, o.yes || o.mise)? }
+    for entry in registry(home)? {
+        if entry.mode.name != o.prefix { continue }
+        if !entry.pending { fail provider_error("${o.prefix} is already installed") }
+        return install_provider(home, entry.directory, o.prefix, true, o.yes)?
+    }
+    fail provider_error("No pending provider named ${o.prefix}. Run code_mode list to see available providers.")
+}

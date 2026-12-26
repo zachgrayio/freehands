@@ -1,0 +1,70 @@
+namespace freehands
+
+test "code_mode install and add require approval for mise but not for a plain directory" {
+    let add = parse(["code_mode", "add", "demo", "dir"])?
+    assert add.command == .AddMode && add.prefix == "demo" && add.label == "dir" && !add.mise && !add.yes
+    let install = parse(["code-mode", "install", "demo"])?
+    assert install.command == .InstallMode && !install.yes
+    assert parse(["code_mode", "add", "--mise", "dir"])?.mise
+    assert parse(["code_mode", "install", "demo", "-y"])?.yes
+    assert (try parse(["code_mode", "remove", "../outside"])) is .Err
+    assert (try parse(["code_mode", "install", "demo", "--mise"])) is .Err
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("yes\ny\n")
+        assert (try approve_install("demo", "dir")) is .Err
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("mise will download locked tools")
+        assert std.sys.Stdio.Capture.stdin_left() == 6
+        std.sys.Stdio.Capture.set_tty(true)
+        assert (try approve_install("demo", "dir")) is .Err
+        approve_install("demo", "dir")?
+    }
+}
+
+test "locked installs isolate mise configuration and resolve whole arguments once in sorted order" {
+    let p = manifest("$MANIFEST\nargs = ['{tool:python}', '{tool:bb}', '{tool:python}']")?
+    assert tool_names(p)? == ["bb", "python"]
+    let vars: Vec<(str, str)> = [("MISE_ENV", "dev"), ("MISE_CONFIG_FILE", "user"), ("MISE_LOCKED", "0"),
+        ("MISE_SYSTEM_CONFIG_FILE", "old"), ("MISE_PROFILE", "x"), ("MISE_TRUSTED_CONFIG_PATHS", "all"), ("PATH", "bin")]
+    let env = mise_env(vars, "ceiling", "stage")
+    assert env == ["PATH=bin", "MISE_CEILING_PATHS=ceiling", "MISE_GLOBAL_CONFIG_FILE=stage/global.toml",
+        "MISE_SYSTEM_CONFIG_FILE=stage/system.toml", "MISE_NO_HOOKS=1", "MISE_NO_ENV=1", "MISE_LOCKED=1", "MISE_LOCKED_REQUIRE_CHECKSUM=1"]
+}
+
+test "MCP add preserves option-looking server arguments and environment references literally" {
+    let args = parse(["mcp", "add", "local", "--", "program", "--home", "elsewhere", "--help", r#"${NAME}"#])?
+    assert args.home is .None
+    if args.mcp is .Add { server, spec } {
+        assert server == "local" && field(spec, "command") == "program"
+        assert std.json.encode(spec.get("args")?) == r#"["--home","elsewhere","--help","${NAME}"]"#
+    } else { assert false }
+    assert (try parse(["mcp", "add", "local", "--url", "https://example.org", "--", "program"])) is .Err
+    assert (try parse(["mcp", "add", "local", "--"])) is .Err
+}
+
+test "reserved editor MCP names never fall back to user servers when disconnected" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let data = std.json.Value.parse(r#"{"mcp_servers":{"z":{},"editor":{},"a":{}}}"#)?
+        assert mcp_names(data)? == ["a", "editor", "z"]
+        std.sys.Env.Test.set("FREEHANDS_SESSION", "/session")
+        std.sys.Fs.make_dir_all("/session")?
+        std.sys.write_text("/session/acp_names.json", "[\"editor\"]")?
+        assert mcp_names(data)? == ["a", "z"]
+        std.sys.Env.Test.set("FREEHANDS_ACP_BRIDGE", "1:token:editor,b,b")
+        assert mcp_names(data)? == ["a", "z", "b", "editor"]
+    }
+}
+
+test "MCP edits respect config.lock and refuse to overwrite unreadable JSON" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let spec = std.json.Value.parse(r#"{"command":"local"}"#)?
+        let cmd = Mcp.Add { server: "x", spec }
+        let lock = acquire("/home/config.lock", .ExclusiveNonBlocking)?
+        assert (try mcp("/home", cmd)) is .Err
+        release(move lock)
+        assert !std.sys.Fs.exists("/home/config.json")?
+        std.sys.write_text("/home/config.json", "{")?
+        assert (try mcp("/home", cmd)) is .Err
+        assert std.sys.Fs.read_text("/home/config.json")? == "{"
+    }
+}

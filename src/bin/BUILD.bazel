@@ -24,7 +24,7 @@ copy_to_directory(
         "bb-launcher.exe": "babashka/bb-launcher.exe",
     },
     out = "optional_code_modes",
-    visibility = ["//tools/distribution:__pkg__"],
+    visibility = ["//tools/distribution:__pkg__", "//blood:__pkg__"],
 )
 
 copy_file(

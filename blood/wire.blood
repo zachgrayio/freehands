@@ -117,7 +117,7 @@ priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str
     env
 }
 
-priv fn worker(p: Plugin, dir: str, session: str, seconds: u64) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = false) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let cmd = std.sys.command(p.command)
     cmd.args = p.args.clone()
     cmd.cwd = dir.clone()
@@ -125,7 +125,7 @@ priv fn worker(p: Plugin, dir: str, session: str, seconds: u64) -> std.sys.IoChi
     cmd.env = .Some(worker_environment(std.sys.Env.vars(), session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let options = std.sys.SpawnOptions.piped()
-    options.stderr = .Null
+    if !capture { options.stderr = .Null }
     try { std.sys.spawn_io(cmd, options)? } catch {
         std.sys.IoError { kind, .. } => fail WireError.Io { kind }
     }
@@ -139,16 +139,30 @@ priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool) fails { W
     let _ = ready_response(p, response)?
 }
 
-priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
     let seconds = match purpose {
         .Instructions => 10u64
         .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
         .Draft => 10u64
     }
-    let child = worker(p, dir, dir, seconds)?
+    let child = worker(p, dir, dir, seconds, true)?
     defer std.sys.IoChild.abort(move child)
+    try { check_probe(p, purpose, mut child)? } catch {
+        reason => {
+            let stderr = std.bytes.Bytes.new()
+            while (child.read_stderr_within(mut stderr, 0) ?? 0) > 0 {
+                if stderr.len() > 8192 { stderr.consume(stderr.len() - 8192) }
+            }
+            if stderr.len() > 0 { std.sys.Stdio.eprintln(diagnostic_tail(stderr.view_of())) }
+            fail reason
+        }
+    }
+}
+
+priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) fails { WireError } {
     if purpose == .Instructions {
         let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}")?
+        if field(response, "type").is_empty() { fail WireError.Invalid }
         let _ = prompt_response(p, response)?
         return
     }
@@ -163,14 +177,17 @@ priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 
     std.sys.Clock,
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
-    let entries = registry(home)?
+    let exe = std.os.self_path() ?? fail provider_error("Missing host executable")
+    let bin = (try std.path.parent_in(std.path.host_flavor(), exe)).ok()
+    let entries = discover_with(home, bin, { message => if name.is_empty() { std.sys.Stdio.eprintln("Warning: ${single(message)}") } })?
     if name == "" {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(catalog(entries))?
         return 0
     }
     for entry in entries {
         let mode = entry.mode
-        if mode.name != name || entry.pending { continue }
+        if mode.name != name { continue }
+        if entry.pending { fail provider_error("$name is not installed. Review the provider, then use code_mode install $name") }
         let dir = std.os.temp_dir(std.sys.temp_dir(), "notebook") ?? {
             std.sys.Stdio.eprintln("Cannot create worker directory")
             return 1
@@ -181,11 +198,19 @@ priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 
         for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
             if kind == .Draft && !mode.capabilities.diagnostics { continue }
             if (try probe(mode, kind, cwd)) is .Err(error) {
-                std.sys.Stdio.eprintln("$name: $kind: $error")
+                let reason = match error {
+                    .Size => "Oversized code-mode frame"
+                    .Truncated => "early eof"
+                    .Mismatch => "Code mode registration mismatch"
+                    .Invalid => "Invalid code-mode frame"
+                    _ => "$error"
+                }
+                std.sys.Stdio.eprintln("$name: $kind: $reason")
                 return 1
             }
         }
-        let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: protocol 1 OK\n")?
+        let c = mode.capabilities
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: Capabilities { persistent: ${c.persistent}, inspect: ${c.inspect}, stack: ${c.stack}, pop: ${c.pop}, bindings: ${c.bindings}, managed_jobs: ${c.managed_jobs}, diagnostics: ${c.diagnostics} }\n")?
         return 0
     }
     std.sys.Stdio.eprintln("Code mode not installed: $name")

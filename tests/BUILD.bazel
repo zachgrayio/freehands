@@ -1,8 +1,28 @@
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel:host_test.bzl", "host_test")
 
+# Reuse the actual black-box tests and their Rust fixtures. Only the host
+# changes. Keep the complete reference suites enabled throughout the port.
+_RUST = "//src/bin:freehands"
+_BLOOD = "//blood:host"
+
+_SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
+    ("state", _BLOOD, ["management::"]),
+    ("mcp", _BLOOD, []),
+    ("protocol", _BLOOD, ["--exact"] + ["notebook::plugins::" + case for case in [
+        "directory_add_reads_the_manifest_without_running_the_worker",
+        "list_reports_bad_manifests_and_rejects_mixed_case_ids",
+        "mise_requires_approval_and_checks_before_publish",
+        "mise_shipped_definitions_are_pending_until_installed_per_user",
+        "mise_babashka_and_nbb_are_pending_without_setup",
+        "worker_rejects_invalid_or_oversized_greetings",
+    ]]),
+]
+
 [host_test(
-    name = suite,
+    name = ("blood_" if host == _BLOOD else "") + suite,
+    host = host,
+    args = cases,
     # The protocol suite launches real compilers. Peer stress also runs the
     # three additional capacity trials in a single Bazel invocation on Unix.
     size = "medium" if suite in ["protocol", "peer_stress"] else "small",
@@ -22,7 +42,7 @@ load("//bazel:host_test.bzl", "host_test")
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = [
+    data = (["//blood:optional_code_modes"] if host == _BLOOD else []) + [
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",
@@ -30,7 +50,7 @@ load("//bazel:host_test.bzl", "host_test")
         "@optional_nbb//:nbb_modules",
     ] if suite == "protocol" else [],
     rustc_env = {
-        "CARGO_BIN_EXE_freehands": "$(rootpath //src/bin:freehands)",
+        "CARGO_BIN_EXE_freehands": "$(rootpath %s)" % host,
     } | ({
         "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
         "FREEHANDS_TEST_BB": "$(rlocationpath @optional_bb//:bb)",
@@ -40,4 +60,4 @@ load("//bazel:host_test.bzl", "host_test")
     aliases = aliases(),
     crate_features = crate_data()["crate_features"],
     deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),
-) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+) for suite, host, cases in _SUITES]

@@ -92,7 +92,15 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     srcs = SOURCES,
-    visibility = ["//tools/distribution:__pkg__"],
+    visibility = ["//tools/distribution:__pkg__", "//tests:__pkg__"],
+)
+
+copy_to_directory(
+    name = "optional_code_modes",
+    srcs = ["//src/bin:optional_code_modes"],
+    root_paths = ["src/bin/optional_code_modes"],
+    out = "optional_code_modes",
+    visibility = ["//tests:__pkg__"],
 )
 
 native_binary(

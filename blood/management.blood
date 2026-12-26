@@ -96,6 +96,10 @@ priv fn remove_session(home: str, selected: Meta, nonce: std.Uuid) needs { std.s
 priv fn confirm_removal(selected: Meta) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let prompt = "Permanently delete session ${selected.id} (${display_name(selected)}) in ${single(selected.cwd)}? [y/N] "
     if !std.sys.Stdio.write_out_or_broken_pipe(prompt)? { return false }
+    read_confirmation()?
+}
+
+priv fn read_confirmation() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let bytes = std.bytes.Bytes.new()
     while bytes.len() < 128 {
         let n = std.sys.Stdio.read_in_max(mut bytes, 1)?
