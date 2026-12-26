@@ -2,7 +2,7 @@
 use super::{
     Control, Event, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, SubmissionTimeout,
     Transient, Transport, WRITE, WebSocketClosed, correlate, decode, delta, failure, incomplete,
-    progress,
+    progress, submission_budget,
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -20,11 +20,6 @@ use tokio_tungstenite::{
 pub(super) const PROBE_AFTER: Duration = Duration::from_secs(25);
 const PONG_TIMEOUT: Duration = Duration::from_secs(3);
 
-// Allow one additional second per started MiB on slow uplinks.
-pub(super) fn write_budget(bytes: usize) -> Duration {
-    WRITE + Duration::from_secs(u64::try_from(bytes.div_ceil(1 << 20)).unwrap_or(u64::MAX))
-}
-
 pub(super) async fn send_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     ws: &mut WebSocketStream<S>,
     body: String,
@@ -34,7 +29,7 @@ pub(super) async fn send_frame<S: tokio::io::AsyncRead + tokio::io::AsyncWrite +
     idle: Option<Duration>,
 ) -> Result<tokio_tungstenite::tungstenite::Result<()>, SubmissionTimeout> {
     let bytes = body.len();
-    let budget = write_budget(bytes);
+    let budget = submission_budget(WRITE, bytes);
     let started = Instant::now();
     timeout(budget, ws.send(Message::text(body))).await.map_err(|_| {
         SubmissionTimeout(format!(

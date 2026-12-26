@@ -1,7 +1,7 @@
 //! Plan requests use an HTTP/2 stream with a bounded SSE body.
 use super::{
-    Control, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, Transport, WRITE, correlate,
-    decode, delta, failure, incomplete, progress,
+    Control, FIRST, PROGRESS, RESPONSE_BYTES, Segment, Submission, SubmissionTimeout, Transport,
+    WRITE, correlate, decode, delta, failure, incomplete, progress, submission_budget,
 };
 use super::{Transient, sse::Events};
 use anyhow::{Context, Result, bail, ensure};
@@ -38,8 +38,13 @@ impl Transport {
             start,
             ..
         } = request;
+        // The body write and response headers share one budget. Keep it below
+        // the client's read timeout so even very large requests get our diagnostic.
+        let bytes = body.len();
+        let budget = submission_budget(FIRST, bytes).min(PROGRESS);
+        let submitted = Instant::now();
         let r = timeout(
-            FIRST,
+            budget,
             client
                 .post(url)
                 .version(reqwest::Version::HTTP_2)
@@ -50,7 +55,13 @@ impl Transport {
                 .send(),
         )
         .await
-        .context("Timed out waiting for model headers")?
+        .map_err(|_| {
+            SubmissionTimeout(format!(
+                "Model submission timed out waiting for response headers; outcome unknown; phase=submit transport=http2 request_bytes={bytes} submit_ms={} budget_ms={}",
+                submitted.elapsed().as_millis(),
+                budget.as_millis(),
+            ))
+        })?
         .inspect_err(|error| {
             // A response timeout or a failed body write is not a connect error.
             if error.is_connect() {

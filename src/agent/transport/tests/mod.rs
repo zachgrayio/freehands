@@ -1,4 +1,4 @@
-use super::websocket::{PROBE_AFTER, send_frame, write_budget};
+use super::websocket::{PROBE_AFTER, send_frame};
 use futures_util::{SinkExt, StreamExt};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -530,12 +530,19 @@ async fn http_retry_after_does_not_follow_the_next_request() -> Result<()> {
 }
 
 #[test]
-fn write_budget_scales_with_request_size() {
-    assert_eq!(write_budget(0), WRITE);
-    assert_eq!(write_budget(1), WRITE + Duration::from_secs(1));
-    assert_eq!(write_budget(1 << 20), WRITE + Duration::from_secs(1));
-    assert_eq!(write_budget((1 << 20) + 1), WRITE + Duration::from_secs(2));
-    assert_eq!(write_budget(19 << 20), Duration::from_secs(49));
+fn submission_budget_scales_with_request_size() {
+    assert_eq!(submission_budget(FIRST, 19 << 20), Duration::from_secs(139));
+    assert_eq!(submission_budget(WRITE, 0), WRITE);
+    assert_eq!(submission_budget(WRITE, 1), WRITE + Duration::from_secs(1));
+    assert_eq!(
+        submission_budget(WRITE, 1 << 20),
+        WRITE + Duration::from_secs(1)
+    );
+    assert_eq!(
+        submission_budget(WRITE, (1 << 20) + 1),
+        WRITE + Duration::from_secs(2)
+    );
+    assert_eq!(submission_budget(WRITE, 19 << 20), Duration::from_secs(49));
 }
 
 #[tokio::test(start_paused = true)]
@@ -563,4 +570,45 @@ async fn blocked_websocket_writes_report_only_local_diagnostics() {
             )
         );
     }
+}
+
+#[tokio::test]
+async fn stalled_http_headers_report_unknown_outcome_without_retry() -> Result<()> {
+    use axum::{Json, Router, routing::post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let app = Router::new().route(
+        "/responses",
+        post(|Json(_): Json<Value>| async {
+            // Leave time running for the real handshake. Once the full body has
+            // arrived, withhold headers and let Tokio advance to the deadline.
+            tokio::time::pause();
+            std::future::pending::<()>().await
+        }),
+    );
+    let dir = tempfile::tempdir()?;
+    let mut settings = Settings::new(dir.path().into(), base, Auth::Api, None)?;
+    settings.chatgpt_websocket = false;
+    settings.http = reqwest::Client::builder()
+        .no_proxy()
+        .http2_prior_knowledge()
+        .build()?;
+    let mut t = Transport::default();
+    let req = Request::summary("s".into(), "m".into(), "low".into(), "private".into());
+    let (c, _rx) = Control::new();
+    let result = tokio::select! {
+        r = t.request(&settings, true, "fake", req, &c) => r,
+        _ = axum::serve(listener, app).into_future() => anyhow::bail!("server exited early"),
+    };
+    let error = result.err().context("expected HTTP submission timeout")?;
+    assert!(error.is::<SubmissionTimeout>(), "{error:#}");
+    let message = error.to_string();
+    assert!(message.contains(&format!(
+        "transport=http2 request_bytes={}",
+        t.request_bytes
+    )));
+    assert!(message.contains("budget_ms=121000"));
+    assert!(!message.contains("private"));
+    assert!(!t.rejected && t.transient.is_none());
+    Ok(())
 }
