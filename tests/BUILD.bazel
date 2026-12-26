@@ -90,6 +90,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::switch_session_code_mode",
         "terminal::triple_ctrl_c_prints_resume_command_for_interrupted_session",
         "terminal::resume_hint_reopens_history_and_saved_code_mode",
+        "terminal::queued_prompts_expand_once_and_interrupt_restores_the_draft",
         "notebook::ripgrep_subcommand_respects_gitignore_in_exported_trees",
         "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
         "notebook::bash_ripgrep_fallback_preserves_pipes_and_arguments",

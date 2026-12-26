@@ -160,6 +160,10 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode) -> str
 }
 
 priv fn solo_context(r: Route, home: str, dir: str, cfg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    workspace_guidance(r, home, dir, cfg)?.block
+}
+
+priv fn workspace_guidance(r: Route, home: str, dir: str, cfg: std.json.Value) -> Guidance needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let cwd = std.os.physical_path(dir) ?? fail provider_error("Workspace root changed")
     let p = project(cwd, cfg)
     let text = "<context>\n<environment>cwd: $cwd"
@@ -184,7 +188,7 @@ priv fn solo_context(r: Route, home: str, dir: str, cfg: std.json.Value) -> str 
         ctx.block.push("<mcp_servers>${std.text.join(servers, ", ")}. ${mcp_usage(r)}</mcp_servers>\n")
     }
     ctx.block.push("</context>")
-    ctx.block
+    ctx
 }
 
 priv fn compact_meter(u: UsageTotals, started: u64) -> str needs { std.sys.Clock } {

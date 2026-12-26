@@ -105,7 +105,9 @@ API key in `OPENAI_API_KEY`:
 The folder trust prompt controls project guidance, **not** sandboxing. Tools
 can run arbitrary code in the selected workspace. Do not share it with other
 agents. Use Enter to submit, Ctrl+C to interrupt, `/code NAME` to switch workers
-while idle and `/quit` to exit. Reopen with `--resume PREFIX` or `-c` in the same
+while idle and `/quit` to exit. Enter during a turn queues a follow-up;
+Alt+↑ recalls the newest queued prompt into an empty draft. Interrupting a
+turn restores queued prompts ahead of the draft. Reopen with `--resume PREFIX` or `-c` in the same
 folder in place of `tui`. The browser and interactive chat are separate views.
 
 ## Migration gates

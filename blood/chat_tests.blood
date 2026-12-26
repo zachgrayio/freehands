@@ -1,0 +1,34 @@
+namespace freehands
+
+test "slash expansion keeps built-ins local and arguments literal" {
+    let commands: Map<str, str> = Map.new()
+    commands.put("quit", "not a model prompt")
+    commands.put("plan", "Read $$ARGUMENTS then discuss $$ARGUMENTS")
+    assert expand_prompt(commands, "/quit") is .None
+    assert expand_prompt(commands, "/unknown arg") is .None
+    assert expand_prompt(commands, "/plan /quit") == .Some("Read /quit then discuss /quit")
+    assert expand_prompt(commands, "/plan $$ARGUMENTS") == commands.get_cloned_str("plan")
+    assert expand_prompt(commands, "plain text") == .Some("plain text")
+}
+
+test "interruption restores pending turns before the edited multiline draft" {
+    let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+    s.followups.push_back("first")
+    s.followups.push_back("second")
+    s.draft.set_text("part\nnext  ")
+    restore_followups(mut s)
+    assert s.draft.text() == "first\nsecond\npart\nnext"
+    assert s.followups.is_empty()
+    assert s.draft.caret() == s.draft.text().len()
+    assert s.draft.undo_len() == 0
+}
+
+test "composer moves and deletes by grapheme, not scalar or byte" {
+    let editor = tui.TextInputState.multiline()
+    editor.set_text("left e\u{301}右")
+    let _ = editor.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT })
+    let _ = editor.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE })
+    assert editor.text() == "left 右"
+    assert editor.paste("here ")
+    assert editor.text() == "left here 右"
+}

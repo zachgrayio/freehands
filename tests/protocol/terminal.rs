@@ -1594,3 +1594,45 @@ async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()>
     assert_eq!(rows[0].calls, 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn queued_prompts_expand_once_and_interrupt_restores_the_draft() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let commands = home.path().join("commands");
+    fs::create_dir_all(&commands)?;
+    fs::write(commands.join("plan.md"), "/quit $ARGUMENTS")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    // Insert in the middle using the real terminal's left arrow.
+    term.type_keys("stat\x1b[Dr\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "start"
+    );
+    term.type_keys("/plan first\r");
+    term.until("queued").await;
+    term.type_keys("second\rthird\rtailZ");
+    term.until("Z").await;
+    send(&mut ws, done("first", say("next"))).await;
+    let next = recv(&mut ws).await;
+    assert_eq!(
+        next["input"]
+            .as_array()
+            .and_then(|v| v.last())
+            .expect("queued message")["content"][0]["text"],
+        "/quit first"
+    );
+    term.type_keys("\x03");
+    term.until("Interrupted").await;
+    term.type_keys("!\r");
+    let mut ws = connect(&server).await?;
+    let resumed = recv(&mut ws).await;
+    let messages: Vec<_> = self_history(&resumed)
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .map(|item| &item["content"][0]["text"])
+        .collect();
+    assert_eq!(messages, ["start", "/quit first", "second\nthird\ntailZ!"]);
+    Ok(())
+}

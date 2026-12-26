@@ -1,6 +1,8 @@
 namespace freehands
 
-priv fn chat_update(mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.sys.Clock } {
+priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
     match move msg {
         .Frame { .. } => return .None
         .Text { text, thought } => {
@@ -17,6 +19,7 @@ priv fn chat_update(mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.
         }
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped } => {
+            let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
             s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
             s.started = .None
@@ -24,6 +27,14 @@ priv fn chat_update(mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.
             s.preview = ""
             s.streaming = .None
             s.activity = ""
+            if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
+            if failed { restore_followups(mut s) }
+            else if s.followups.pop_front() is .Some(next) {
+                if !start_chat_turn(mut e, mut s, next) {
+                    s.followups.push_front(next)
+                    restore_followups(mut s)
+                }
+            }
         }
     }
     .Redraw
@@ -37,7 +48,7 @@ priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(s: Chat, mut v: tui.View<TurnEvent>) {
+priv fn draw_chat(mut s: Chat, mut v: tui.View<TurnEvent>) {
     if s.sid.is_empty() {
         v.col(width: .Fill, height: .Fill) { mut v =>
             v.text("Freehands   /   Folder trust", bold: true)
@@ -60,13 +71,17 @@ priv fn draw_chat(s: Chat, mut v: tui.View<TurnEvent>) {
     if !s.preview.is_empty() { chat_tail(s.preview, width, height, mut rows) }
     if !s.activity.is_empty() { rows.push(s.activity.clone()) }
     if !s.notice.is_empty() { rows.push(s.notice.clone()) }
-    let draft: Vec<str> = []
-    if s.draft.is_empty() { draft.push("Ask anything") } else { chat_tail(s.draft, width, height, mut draft) }
-    let count = std.num.min(height / 2, draft.len())
+    for i in s.followups.len().saturating_sub(3)..s.followups.len() {
+        let line = s.followups.get(i) ?? continue
+        let end = line.find("\n") ?? line.len()
+        rows.push("queued · ↳ ${line[0..end]}")
+    }
+    let count = std.num.min(height / 2, s.draft.line_count())
     let page = height.saturating_sub(count + 1)
+    s.draft.sync_scroll(width.to_u16(), count.to_u16())
     v.col(width: .Fill, height: .Fill) { mut v =>
         for i in rows.len().saturating_sub(page)..rows.len() { v.text_untrusted(rows[i]) }
-        for i in draft.len()-count..draft.len() { v.text_untrusted(draft[i], dim: s.draft.is_empty()) }
+        tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { height: .Fixed { cells: count.to_u16() } })
         v.text_untrusted(s.context, dim: true)
     }
 }
