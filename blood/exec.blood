@@ -22,12 +22,15 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             }
             "--self-continuation" | "--self-continuation=true" => e.continuation = true
             "--self-continuation=false" => e.continuation = false
-            "--resume" if o.prefix.is_empty() && !o.latest => {
-                if i == args.len() || args[i].is_empty() || args[i].starts_with("-") { fail Usage {} }
-                o.prefix = args[i].clone()
-                i += 1
+            "--resume" if action != "fork" && !o.picker && o.prefix.is_empty() && !o.latest => {
+                if i == args.len() || args[i].starts_with("-") { o.picker = true }
+                else {
+                    if args[i].is_empty() { fail Usage {} }
+                    o.prefix = args[i].clone()
+                    i += 1
+                }
             }
-            "-c" | "--continue" if o.prefix.is_empty() && !o.latest => o.latest = true
+            "-c" | "--continue" if !o.picker && o.prefix.is_empty() && !o.latest => o.latest = true
             "--json" => e.json = true
             "--sync" => e.sync = true
             "--compaction-threshold" if e.threshold is .None => {
@@ -55,14 +58,26 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                     _ => fail Usage {}
                 }
             }
+            "fork" if action.is_empty() && !o.picker && o.prefix.is_empty() && !o.latest => action = flag.clone()
             "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
+            _ if action == "fork" && !o.latest && !flag.starts_with("-") && !flag.is_empty() => {
+                if o.prefix.is_empty() { o.prefix = flag.clone() }
+                else if e.prompt.is_empty() { e.prompt = flag.clone() }
+                else { fail Usage {} }
+            }
             _ => {
                 if action != "exec" || !e.prompt.is_empty() || flag.starts_with("-") && flag != "-" { fail Usage {} }
                 e.prompt = flag.clone()
             }
         }
     }
-    if o.latest || !o.prefix.is_empty() {
+    if action == "fork" {
+        if o.latest { fail Usage {} }
+        o.picker = o.prefix.is_empty()
+        o.fork = true
+        action = "tui"
+    }
+    if o.picker || o.latest || !o.prefix.is_empty() {
         if action.is_empty() { action = "tui" }
         if action != "tui" { fail Usage {} }
     }
@@ -70,7 +85,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
     if action == "acp" { o.command = .Acp }
     if action == "tui" { o.command = .Tui }
-    if e.prompt.is_empty() { e.prompt = "-" }
+    if action == "exec" && e.prompt.is_empty() { e.prompt = "-" }
     o.exec = e
     o
 }
@@ -101,7 +116,7 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
 
 priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     let number = "0".repeat(3u64.saturating_sub("$turn".len()))
-    std.path.join(dir, "outputs/t${number}${turn}_c$i.txt")
+    child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
 }
 
 priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { CensusSys, std.sys.Net, std.sys.Poll,
@@ -194,6 +209,8 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
     let jobs = job_pool(.Some(move watch), std.sys.Env.vars())
     defer close_jobs(move jobs)
+    let pin = pin_turn(r, UsageTotals {})?
+    defer unpin_turn(move pin)
     let prefix = begin_save(r, o.prompt, context)?
     let conn = connect_responses(endpoint, r.meta.id)?
     defer http.WsConn.abort(move conn)
@@ -209,7 +226,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     0
 }
 
-priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str }
+priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str, priv streamed: bool }
 
 priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
     mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs {
@@ -362,7 +379,8 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         finish_response(r, mut prefix, usage)?
         if !pending {
             recorded(jobs, accepted.recorded)
-            return TurnResult { refused: accepted.refused, calls, answer: accepted.answer }
+            let streamed = !segments[segments.len() - 1].deltas.is_empty()
+            return TurnResult { refused: accepted.refused, calls, answer: accepted.answer, streamed }
         }
     }
     fail ModelError.Steps
@@ -400,7 +418,8 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { CensusSys, terminal.
     let _ = api_key(endpoint)?
     if options.command == .Tui {
         if !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
-        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume)?
+        if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }
+        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?
     }
     if !o.sync && o.prompt == "-" {
         let raw = std.sys.Stdio.read_all_bytes(32 << 20)?

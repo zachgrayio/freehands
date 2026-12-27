@@ -66,7 +66,11 @@ priv fn record_segments(r: Recording, mut prefix: SavedPrefix, mut usage: UsageT
         account(mut usage, policy, response)
         log_response(r, response, reply, usage, state, if i == 0 { bytes } else { 0 }, i == 0 && incremental)?
         if jobs.editor is .Some(u) {
-            if segment.deltas.is_empty() && answered { emit_text(u, reply.text, false)? }
+            // The terminal paints a non-streamed final answer with Finished,
+            // when the session is ready for the next local command. Streamed
+            // text, intermediate replies, and ACP updates remain immediate.
+            let final = u.console && i + 1 == segments.len() && batch.calls.is_empty()
+            if !final && segment.deltas.is_empty() && answered { emit_text(u, reply.text, false)? }
             editor_usage(u, usage)?
         }
         // An empty last segment does not advance an ordinary request. A

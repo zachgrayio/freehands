@@ -5,6 +5,9 @@ namespace freehands
 priv fn resume_prefix(dir: str) -> SavedPrefix needs { std.sys.Fs } fails { std.sys.IoError } {
     let live = fingerprint(dir, "transcript.json")?
     let good = fingerprint(dir, "last_good.json")?
+    // An empty session (including a pre-first-turn fork) has no documents.
+    // A pending file alone, however, still requires normal batch recovery.
+    if live is .None && good is .None && regular_len(child_path(dir, "pending.json"))? is .None { return SavedPrefix {} }
     let history = load_history(dir) ?? fail std.sys.io(.Invalid, "unavailable transcript")
     let saved = history.items.len()
     let fallback: Option<Fallback> = if history.rollback is .Some(items) { .Some(Fallback { items: items.clone(), tail: saved }) } else { .None }

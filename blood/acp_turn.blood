@@ -34,6 +34,8 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) { fail ModelError.Interrupted }
+    let pin = pin_turn(lane.record, lane.usage)?
+    defer unpin_turn(move pin)
     let policy = model_policy(lane.record.meta.model, d.cfg)?
     let stored = lane.record.meta.mode == .Api
     if !stored { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
@@ -70,8 +72,10 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
         jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
     }
     jobs.next = lane.books.next_job
+    let final_text = ""
     let reply = try {
         let answer = editor_turn(mut lane, mut jobs, defaults, prompt)?
+        if console && !answer.streamed { final_text = answer.answer }
         stop_reason(if answer.refused { "refusal" } else { "end_turn" })
     } catch {
         ModelError.Interrupted => stop_reason("cancelled")
@@ -103,7 +107,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     let _ = done.send(())
     if console {
         let error = match reply { .Err(e) => e.reason.clone(), .Ok(_) => "" }
-        let _ = output.send(.Finished { error, stopped })
+        let _ = output.send(.Finished { error, stopped, final_text })
     } else { let _ = output.send(.Frame { line: rpc_reply(id, reply) }) }
     lane
 }

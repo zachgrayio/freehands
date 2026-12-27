@@ -20,7 +20,8 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if !output.is_empty() { s.feed.push(output) }
         }
         .Usage { used, size } => s.context = "$used / $size context"
-        .Finished { error, stopped } => {
+        .Finished { error, stopped, final_text } => {
+            if !final_text.is_empty() { s.feed.push(final_text) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
             s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
@@ -58,11 +59,13 @@ priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
 }
 
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
-    if s.sid.is_empty() {
+    if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), mut v); return }
+    if s.sid.is_empty() || s.pending is .Some(_) {
+        let root = if s.pending is .Some(row) { row.cwd.clone() } else { s.folder.root.clone() }
         v.col(width: .Fill, height: .Fill) { mut v =>
             v.text("Freehands   /   Folder trust", bold: true)
             v.text("Trust this folder?", bold: true)
-            v.text_untrusted(s.folder.root, dim: true)
+            v.text_untrusted(root, dim: true)
             v.text("Tools run without a sandbox in either mode.")
             v.text("Trust also loads the project's instructions, skills and commands.", dim: true)
             v.text(" Y    Trust this folder")
@@ -79,7 +82,8 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     for item in s.feed { chat_tail(item, width, height, mut rows) }
     if !s.preview.is_empty() { chat_tail(s.preview, width, height, mut rows) }
     if !s.activity.is_empty() { rows.push(s.activity.clone()) }
-    if !s.notice.is_empty() { rows.push(s.notice.clone()) }
+    if !s.notice.is_empty() { chat_tail(s.notice, width, height, mut rows) }
+    if s.choices is .Some(menu) { setting_lines(menu, mut rows) }
     for i in s.followups.len().saturating_sub(3)..s.followups.len() {
         let line = s.followups.get(i) ?? continue
         let end = line.find("\n") ?? line.len()

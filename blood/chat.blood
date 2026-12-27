@@ -6,6 +6,9 @@ priv struct Chat {
     priv cwd: str
     priv folder: Project
     priv resume: Option<str> = .None
+    priv picker: Option<SessionPicker> = .None
+    priv pending: Option<Meta> = .None
+    priv choices: Option<SettingPicker> = .None
     priv sid: str = ""
     priv model: str = ""
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
@@ -57,7 +60,7 @@ priv fn chat_selection(options: Options, home: str) -> Option<Meta> needs { std.
 }
 
 priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
-    std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+    CensusSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let d = e.defaults
     if project(s.cwd, d.cfg).root != s.folder.root { fail provider_error("Workspace root changed") }
@@ -77,6 +80,9 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
             }
             true
         })?
+        if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {
+            feed.push("Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
+        }
         feed.push("Resumed · ${saved.usage.calls} calls")
         s.feed = feed
         move saved
@@ -84,12 +90,17 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
     if d.options.tool.is_empty() && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None {
         lane.record.meta.code_mode = .Some(route_name(d.modes))
     }
+    if s.resume is .Some(_) { s.feed.push("Session folder: ${s.cwd}") }
     s.commands = ctx.commands
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
     s.sid = lane.record.meta.id.clone()
+    // Only retire the old session after the new one is ready.
+    if move (try e.ready.swap_remove(0)) is .Ok(previous) { release_lane(move previous) }
     e.ready.push_linear(move lane)
     e.defaults.cfg = settings
+    let initial = std.mem.replace(mut e.defaults.options.prompt, "")
+    if !initial.is_empty() { let _ = start_chat_turn(mut e, mut s, initial) }
 }
 
 priv fn switch_mode(mut e: Dispatcher, mode: str) -> str needs {
@@ -173,8 +184,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     else if text.starts_with("/code ") {
         s.notice = switch_mode(mut e, text[6..text.len()].trim()) ?? "Code mode unavailable"
     } else {
-        s.notice = "Unknown command"
-        return .Redraw
+        session_command(mut e, mut s, text) catch {
+            std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
+        }
     }
     s.draft.clear()
     .Redraw
@@ -183,7 +195,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
-    if ev is .Paste { span } && !s.sid.is_empty() {
+    if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
+    if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
+    if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {
         let at = span.off.to_u64()
         let size = span.len.to_u64()
         if at <= rx.len() && size <= rx.len() - at {
@@ -209,12 +223,19 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             }
             return .Redraw
         }
-        if s.sid.is_empty() {
-            if code == terminal.KEY_ESCAPE { return .Quit }
+        if s.sid.is_empty() || s.pending is .Some(_) {
+            if code == terminal.KEY_ESCAPE {
+                if s.sid.is_empty() { return .Quit }
+                s.pending = .None
+                s.notice = ""
+                return .Redraw
+            }
             let yes = code == 121 || code == 89
             if yes || code == 110 || code == 78 {
                 s.notice = ""
-                open_chat(mut e, mut s, yes) ?? { s.notice = "Cannot save folder trust or open session" }
+                if s.pending.take() is .Some(row) {
+                    switch_chat(mut e, mut s, row, .Some(yes)) ?? { s.notice = "Cannot open session" }
+                } else { open_chat(mut e, mut s, yes) ?? { s.notice = "Cannot save folder trust or open session" } }
                 return .Redraw
             }
             return .None
@@ -278,7 +299,7 @@ priv linear struct Console {
     priv chat: Chat
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>) -> u8 needs {
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs {
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {
@@ -286,6 +307,9 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>) -> u8 need
     let cwd = if resume is .Some(row) { row.cwd.clone() } else { here.clone() }
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
+    let chat = Chat { cwd: cwd.clone(), folder }
+    if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
+    if picker { chat.picker = new_picker(home, chat, fork)? }
     let config = tui.RunConfig { title: "Freehands" }
     let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
@@ -309,22 +333,20 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>) -> u8 need
     defer std.sys.Thread.join(move handle)
     defaults.modes.interactive = true
     let editor = Dispatcher { defaults, console: true, output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
-    let chat = Chat { cwd: cwd.clone(), folder }
-    if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     let app = Console { editor: move editor, chat }
-    let (status, sid) = {
+    let (status, sid, final_cwd) = {
         defer {
             let Console { editor: owner, .. } = move app
             shutdown_editor(move owner)
         }
         defer inbox.close()
-        if app.chat.folder.trusted is .Some(trusted) { open_chat(mut app.editor, mut app.chat, trusted)? }
+        if app.chat.picker is .None && app.chat.folder.trusted is .Some(trusted) { open_chat(mut app.editor, mut app.chat, trusted)? }
         let result = tui.run(mut rt, mut app, config, wake, inbox,
             { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx => chat_keys(mut state.editor, mut state.chat, ev, rx) })
-        (result, app.chat.sid.clone())
+        (result, app.chat.sid.clone(), app.chat.cwd.clone())
     }
-    saved_hint(home, sid, here == cwd)
+    saved_hint(home, sid, here == final_cwd)
     if status == 0 { 0 } else { 1 }
 }

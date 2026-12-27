@@ -67,7 +67,10 @@ priv fn reopen(home: str, sid: str, cwd: str, context: str, settings: std.json.V
         if m.clean is .Some(_) && m.clean_context is .None { m.clean_context = .Some(m.context) }
         m.context = m.clean_context ?? 0
     }
-    let dir = std.path.join(root, sid)
+    let dir = child_path(child_path(home, "sessions"), sid)
+    let outputs = child_path(dir, "outputs")
+    std.sys.Fs.make_dir_all(outputs) ?? fail RpcError {}
+    if (std.sys.Fs.lstat(outputs) ?? fail RpcError {}).kind != .Dir { fail RpcError {} }
     let prefix = if m.mode == .Api { SavedPrefix {} } else { resume_prefix(dir) ?? fail RpcError {} }
     let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .ReadWriteCreateNoFollow) ?? fail RpcError {}
     errdefer std.sys.Fs.close_quiet(move journal)

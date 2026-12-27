@@ -55,7 +55,7 @@ priv fn append_row(r: Recording, row: DisplayRow, images: Vec<str> = [], steer: 
     append_locked(r.journal, data)?
 }
 
-priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn accounted(r: Recording, u: UsageTotals) -> Meta {
     let meta = r.meta.clone()
     meta.calls = u.calls
     meta.input = u.input
@@ -64,6 +64,11 @@ priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Cloc
     meta.context = u.context
     meta.cost = u.cost
     meta.cost_unknown = u.calls != u.priced
+    meta
+}
+
+priv fn save_meta(r: Recording, u: UsageTotals) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let meta = accounted(r, u)
     meta.updated = now_ms()
     let path = std.path.join(r.dir, "session.json")
     if !r.resumed { std.sys.Fs.write_atomic(path, std.json.encode(meta))?; return }
@@ -99,10 +104,10 @@ priv fn create_recording(home: str, source: NewSession, question: str) -> Record
     let id = source.id
     let uuid = std.Uuid.parse(id) ?? fail std.sys.io(.Invalid, "session id")
     if uuid.text() != id { fail std.sys.io(.Invalid, "session id") }
-    let root = std.path.join(home, "sessions")
+    let root = child_path(home, "sessions")
     std.sys.Fs.make_dir_all(root)?
     if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.io(.Invalid, root) }
-    let dir = std.path.join(root, id)
+    let dir = child_path(root, id)
     std.sys.Fs.create_dir_mode(dir, 448)?
     errdefer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
     std.sys.Fs.create_dir(std.path.join(dir, "outputs"))?

@@ -108,7 +108,15 @@ agents. Use Enter to submit, Ctrl+C to interrupt, `/code NAME` to switch workers
 while idle and `/quit` to exit. Enter during a turn queues a follow-up;
 Alt+↑ recalls the newest queued prompt into an empty draft. Interrupting a
 turn restores queued prompts ahead of the draft. Reopen with `--resume PREFIX` or `-c` in the same
-folder in place of `tui`. The browser and interactive chat are separate views.
+folder in place of `tui`. Use `--resume` or `/resume` without an ID to browse
+sessions. Ctrl+A toggles all folders; Ctrl+R renames and Ctrl+D moves a closed
+session to trash after confirmation. Switching folders checks trust again.
+
+`fork [PREFIX]` starts an independent session in the same workspace. With no
+prefix it opens the picker. During chat use `/fork` while idle. Forking a busy
+session uses its pinned pre-turn history, output inventory and journal position.
+Copied patches are for display only. Billing counters start at zero; files in
+the workspace are **not** copied or isolated.
 
 ## Migration gates
 

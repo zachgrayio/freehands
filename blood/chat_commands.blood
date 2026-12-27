@@ -1,0 +1,134 @@
+/// src/bin/freehands/ui/chat/commands/{mod,session}.rs
+namespace freehands
+
+priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer: Option<bool> = .None) needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    if !absolute_dir(selected.cwd) || std.sys.Fs.stat(selected.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
+    let settings = config(e.defaults.home)?
+    let folder = project(selected.cwd, settings)
+    let trusted = folder.trusted ?? answer ?? {
+        current.pending = .Some(selected.clone())
+        current.picker = .None
+        current.notice = ""
+        return
+    }
+    let next = Chat { cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
+    let options = e.defaults.options.clone()
+    if options.tool.is_empty() && options.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        options.tool = selected.code_mode.clone() ?? ""
+    }
+    let modes = route(options, settings, registry(e.defaults.home)?)?
+    modes.interactive = true
+    let prior = std.mem.replace(mut e.defaults.modes, modes)
+    let old_cfg = std.mem.replace(mut e.defaults.cfg, settings)
+    errdefer { e.defaults.modes = prior; e.defaults.cfg = old_cfg }
+    open_chat(mut e, mut next, trusted)?
+    current = next
+}
+
+priv fn chat_usage(m: Meta, window: u64) -> str {
+    let memory = if m.mode == .Local { "self" } else { "api" }
+    let cost = if m.cost_unknown { "" } else { " · ≈$$${std.text.fmt_f64_fixed_ties_even(m.cost, 3)}" }
+    let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
+    let cached = m.cached.saturating_mul(100) / std.num.max(1u64, m.input)
+    "${m.calls} calls · ${m.model} · ${m.effort} · memory=$memory · $pct% context$cost · input ${m.input} (cached ${m.cached} · $cached%) · output ${m.output}"
+}
+
+priv struct SettingPicker {
+    priv name: str
+    priv values: Vec<str>
+    priv selected: u64 = 0
+}
+
+priv fn setting_lines(menu: SettingPicker, mut rows: Vec<str>) {
+    let start = menu.selected.saturating_sub(4)
+    for i in start..std.num.min(start + 5, menu.values.len()) {
+        let active = if i == 0 { "  Current ${menu.name}" } else { "" }
+        let mark = if i == menu.selected { "›" } else { " " }
+        rows.push("$mark /${menu.name} ${menu.values[i]}$active")
+    }
+}
+
+priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    if name == "rename" {
+        update_property(lane.record.dir, "title", arg)?
+        lane.record.meta.title = arg.clone()
+        s.feed.push("Renamed: $arg")
+        return
+    }
+    if name == "effort" && !efforts().contains(arg) { fail provider_error("Expected low, medium, high or xhigh") }
+    if lane.record.meta.mode == .Local { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
+    let next = lane.record.meta.clone()
+    if name == "model" { next.model = arg.clone() } else { next.effort = arg.clone() }
+    let old = std.mem.replace(mut lane.record.meta, next)
+    errdefer { lane.record.meta = old }
+    finish_response(lane.record, mut lane.prefix, lane.usage)?
+    s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    s.feed.push("Set $name to $arg")
+}
+
+priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, std.sys.Clock } {
+    if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        let menu = s.choices.take() ?? return .None
+        if code == terminal.KEY_ESCAPE { return .Redraw }
+        if code == terminal.KEY_ENTER {
+            set_chat_option(mut e, mut s, menu.name, menu.values[menu.selected]) ?? { s.notice = "Cannot save session setting" }
+            return .Redraw
+        }
+        if code == terminal.KEY_UP { menu.selected = menu.selected.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { menu.selected = std.num.min(menu.values.len() - 1, menu.selected + 1) }
+        s.choices = .Some(menu)
+    }
+    .Redraw
+}
+
+priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    let end = text.find(" ") ?? text.len()
+    let name = text[1..end]
+    let arg = text[end..text.len()].trim()
+    let home = e.defaults.home.clone()
+    let m = {
+        let lane = e.ready.view_linear()[0]
+        accounted(lane.record, lane.usage)
+    }
+    s.notice = ""
+    match name {
+        "fork" => {
+            if !arg.is_empty() { fail provider_error("Use /fork without arguments") }
+            let child = fork_session(home, m)?
+            switch_chat(mut e, mut s, child)?
+        }
+        "resume" if arg.is_empty() => s.picker = new_picker(home, s, false)?
+        "resume" => {
+            let rows = matching_sessions(home, .None)?
+            let i = resolve(rows, arg) ?? fail provider_error("Missing or ambiguous session prefix")
+            switch_chat(mut e, mut s, rows[i])?
+        }
+        "usage" => s.feed.push(chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
+        "model" | "effort" if arg.is_empty() => {
+            let current = if name == "model" { m.model.clone() } else { m.effort.clone() }
+            let values: Vec<str> = [current.clone()]
+            let options = if name == "model" { model_choices(e.defaults.cfg) } else { efforts() }
+            for value in options { if value != current { values.push(value.clone()) } }
+            s.choices = .Some(SettingPicker { name: name.clone(), values })
+        }
+        "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
+        "export" => {
+            let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }
+                else if arg.starts_with("~/") {
+                    let env = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+                    child_path(std.sys.Env.var_non_empty(env) ?? fail provider_error("No home directory"), arg[2..arg.len()].clone())
+                } else { child_path(m.cwd, arg) }
+            let lower = path.lower()
+            fill_title(mut m, child_path(home, "sessions"))
+            export_to(home, m, path, !lower.ends_with(".md") && !lower.ends_with(".markdown"))?
+            s.feed.push("Saved $path")
+        }
+        _ => fail provider_error("Unknown command")
+    }
+}

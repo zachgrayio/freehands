@@ -24,6 +24,7 @@ Freehands · Blood preview
 
   freehands --auth api --tool NAME tui         Interactive session (loopback only)
     --resume ID | -c | --continue             Reopen by prefix or continue latest here
+  freehands fork [ID [PROMPT]]               Branch a saved conversation
   freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback only)
   freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback only)
     --json [--sync]                           JSON result; sync reads one ticket and holds until EOF
@@ -47,6 +48,8 @@ priv struct Options {
     priv prefix: str = ""
     priv all: bool = false
     priv latest: bool = false
+    priv fork: bool = false
+    priv picker: bool = false
     priv limit: u64 = 30
     priv output: Option<str> = .None
     priv label: str = ""
@@ -70,7 +73,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
         match args[first] {
-            "exec" | "acp" | "tui" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()

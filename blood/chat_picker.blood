@@ -1,0 +1,176 @@
+/// src/bin/freehands/ui/chat/browser.rs. The picker holds discovery results,
+/// never a second session lock. Revalidate the selection on each action.
+namespace freehands
+
+priv struct SessionPicker {
+    priv rows: Vec<Meta>
+    priv branches: Map<str, str>
+    priv hits: Vec<u64> = []
+    priv selected: u64 = 0
+    priv filter: tui.TextInputState = tui.TextInputState.single_line()
+    priv rename: tui.TextInputState = tui.TextInputState.single_line()
+    priv editing: bool = false
+    priv replace: bool = false
+    priv confirm: Option<bool> = .None
+    priv notice: str = ""
+    priv all: bool = false
+    priv fork: bool
+}
+
+priv fn SessionPicker.refresh(mut p: SessionPicker, cwd: str) {
+    let q = p.filter.text().lower()
+    p.hits.clear()
+    for i in 0..p.rows.len() {
+        let row = p.rows[i]
+        let branch = p.branches.get_cloned_str(row.cwd)
+        if !p.all && row.cwd != cwd && branch is .None { continue }
+        if q.is_empty() || (branch ?? "").lower().contains(q) || row.id.contains(q) || row.title.lower().contains(q) || row.model.lower().contains(q) || row.cwd.lower().contains(q) {
+            p.hits.push(i)
+        }
+    }
+    p.selected = std.num.min(p.selected, p.hits.len().saturating_sub(1))
+}
+
+priv fn new_picker(home: str, s: Chat, fork: bool) -> Option<SessionPicker> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows = inventory(home, .None)?
+    let root = child_path(home, "sessions")
+    for i in 0..rows.len() { fill_title(mut rows[i], root) }
+    rows.retain(|m| m.id != s.sid && (m.calls > 0 || !m.title.is_empty()))
+    if rows.is_empty() {
+        if fork { fail provider_error("No saved sessions to fork") }
+        if s.sid.is_empty() { return .None }
+    }
+    let picker = SessionPicker { rows, branches: siblings(s.cwd), fork }
+    picker.refresh(s.cwd)
+    .Some(picker)
+}
+
+priv fn draw_picker(p: SessionPicker, startup: bool, mut v: tui.View<TurnEvent>) {
+    let scope = if p.all { "every folder" } else { "this folder" }
+    let verb = if p.fork { "Fork" } else { "Resume" }
+    let page = std.num.max(1u64, v.height().to_u64().saturating_sub(7) / 2)
+    let top = p.selected.saturating_sub(page - 1)
+    v.col(width: .Fill, height: .Fill) { mut v =>
+        v.text("$verb a session · $scope · ${p.hits.len()}", bold: true)
+        if p.editing { v.text_untrusted("Rename: ${p.rename.text()}") }
+        else { v.text_untrusted("Search: ${p.filter.text()}") }
+        for i in top..std.num.min(top + page, p.hits.len()) {
+            let row = p.rows[p.hits[i]]
+            let mark = if i == p.selected { "› " } else { "  " }
+            v.text_untrusted("$mark${title(row)}", width: .Fill, reverse: i == p.selected)
+            v.text_untrusted("  ${row.id[0..8]} · ${row.model} · ${row.calls} calls · ${row.cwd}", dim: true)
+        }
+        if !p.notice.is_empty() { v.text_untrusted(p.notice) }
+        if p.confirm is .Some(yes) {
+            v.text("Delete session?", bold: true)
+            v.text("Moves the session to Freehands’ trash folder.")
+            v.text(if yes { " No   [Yes]" } else { "[No]   Yes" })
+        } else if p.editing { v.text("Enter save · Esc cancel") }
+        else {
+            let esc = if p.fork { "cancel" } else if startup { "new session" } else { "back" }
+            let open = if p.fork { "fork" } else { "open" }
+            let toggle = if p.all { "this folder" } else { "all folders" }
+            v.text("Ctrl+A $toggle · Ctrl+R rename · Ctrl+D delete · Enter $open · Esc $esc")
+        }
+    }
+}
+
+priv enum Pick { Stay, Close, Open { row: Meta } }
+
+priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: terminal.Event, rx: [u8]) -> Pick needs { std.sys.Fs } fails { std.sys.IoError } {
+    if ev is .Paste { span } && p.confirm is .None {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            let text = single(std.text.from_utf8_lossy(rx[at..at+size]))
+            if p.editing {
+                if p.replace { p.rename.clear(); p.replace = false }
+                let _ = p.rename.paste(text)
+            } else { let _ = p.filter.paste(text); p.selected = 0; p.refresh(cwd) }
+        }
+        return .Stay
+    }
+    if ev is .Key { code, kind, mods } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        let cancel = code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 113)
+        p.notice = ""
+        if p.confirm is .Some(yes) {
+            if kind != terminal.KEY_PRESS { return .Stay }
+            if cancel || code == 110 || code == 78 || code == 99 { p.confirm = .None }
+            else if code == terminal.KEY_LEFT || code == terminal.KEY_UP { p.confirm = .Some(false) }
+            else if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { p.confirm = .Some(true) }
+            else if code == terminal.KEY_TAB { p.confirm = .Some(!yes) }
+            else if code == terminal.KEY_ENTER {
+                p.confirm = .None
+                if yes {
+                    let i = p.hits[p.selected]
+                    let row = p.rows[i]
+                    let id = std.Uuid.parse(row.id) ?? fail provider_error("Invalid session")
+                    remove_session(home, row, id, false)?
+                    let _ = p.rows.remove(i) ?? fail provider_error("Session changed")
+                    p.refresh(cwd)
+                    p.notice = "Moved session to trash"
+                }
+            }
+            return .Stay
+        }
+        if cancel {
+            if !p.editing { return .Close }
+            p.editing = false
+        } else if p.editing {
+            if code == terminal.KEY_ENTER {
+                let title = single(p.rename.text().trim())
+                if title.is_empty() { fail provider_error("Enter a title or press Esc") }
+                let i = p.hits[p.selected]
+                rename_session(home, p.rows[i], title)?
+                p.rows[i].title = title
+                p.editing = false
+                p.refresh(cwd)
+            } else if ctrl && code == 97 { p.replace = true }
+            else {
+                if p.replace && !ctrl && (code < 0x110000 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) { p.rename.clear() }
+                p.replace = false
+                let _ = p.rename.handle_key(tui.KeyEvent { code, kind, mods })
+            }
+        } else if ctrl && code == 97 { p.all = !p.all; p.selected = 0; p.refresh(cwd) }
+        else if ctrl && code == 114 && !p.hits.is_empty() {
+            p.editing = true
+            p.replace = true
+            p.rename.set_text(single(p.rows[p.hits[p.selected]].title))
+        } else if ctrl && code == 100 && !p.hits.is_empty() { p.confirm = .Some(false) }
+        else if code == terminal.KEY_ENTER && !p.hits.is_empty() {
+            return .Open { row: p.rows[p.hits[p.selected]].clone() }
+        } else if code == terminal.KEY_UP { p.selected = p.selected.saturating_sub(1) }
+        else if code == terminal.KEY_DOWN { p.selected = std.num.min(p.selected + 1, p.hits.len().saturating_sub(1)) }
+        else {
+            let _ = p.filter.handle_key(tui.KeyEvent { code, kind, mods })
+            p.selected = 0
+            p.refresh(cwd)
+        }
+    }
+    .Stay
+}
+
+priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let picker = s.picker.take() ?? return .None
+    let result = try {
+        match picker.input(e.defaults.home, s.cwd, ev, rx)? {
+            .Close => {
+                if picker.fork { return .Quit }
+                if s.sid.is_empty() && s.folder.trusted is .Some(trusted) { open_chat(mut e, mut s, trusted)? }
+                return .Redraw
+            }
+            .Stay => ()
+            .Open { row } => {
+                let selected = if picker.fork { fork_session(e.defaults.home, row)? } else { row }
+                switch_chat(mut e, mut s, selected)?
+                return .Redraw
+            }
+        }
+    }
+    if result is .Err(err) { picker.notice = err.path.clone() }
+    s.picker = .Some(picker)
+    .Redraw
+}

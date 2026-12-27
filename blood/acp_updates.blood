@@ -13,7 +13,7 @@ priv enum TurnEvent {
     Preview { text: str },
     ToolEnd { title: str, output: str },
     Usage { used: u64, size: u64 },
-    Finished { error: str, stopped: bool },
+    Finished { error: str, stopped: bool, final_text: str },
 }
 
 priv fn emit_live(u: Updates, move event: TurnEvent) fails { ModelError } {
