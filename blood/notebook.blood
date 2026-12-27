@@ -138,10 +138,9 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
 
 priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     if worker.writers != windows_writers(jobs.peering) { fail WireError.Invalid }
-    if jobs.peering.command != 0 {
-        if jobs.peering.client is .Some(c) { freehands.peer.attach(c, jobs.peering.command, worker.leader) ?? fail WireError.Invalid }
-        else { fail WireError.Invalid }
-    }
+    if jobs.peering.writers is .Some(grant) {
+        freehands.peer.attach(grant, jobs.peering.slot, worker.leader) ?? fail WireError.Invalid
+    } else if jobs.peering.command != 0 { fail WireError.Invalid }
     let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
@@ -173,7 +172,7 @@ priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str
 }
 
 priv fn windows_writers(p: Peering) -> Option<std.Uuid> {
-    if std.os.target() is .Windows && p.client is .Some(c) { return .Some(freehands.peer.writer_session(c)) }
+    if std.os.target() is .Windows && p.writers is .Some(g) { return .Some(g.session) }
     .None
 }
 

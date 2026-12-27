@@ -8,6 +8,10 @@ priv fn inspect_disabled(dir: str, base: str, mut rules: walk.Ignore, depth: u64
     defer rules.rewind(mark)
     load_exclusions(mut rules, dir, base)?
     for item in std.sys.Fs.list(dir)? {
+        // FindFirstFile already supplies leaf metadata. Opening those files
+        // again can conflict with an exclusive Windows IPC or log handle
+        // when the profile itself is inside a snapshot-disabled workspace.
+        if std.os.target() is .Windows && item.kind == .File { continue }
         let path = std.path.join(dir, item.name)
         let rel = if base.is_empty() { item.name.clone() } else { "$base/${item.name}" }
         if std.sys.Fs.lstat(path)?.kind == .Dir && !rules.ignored(rel, .Dir) {

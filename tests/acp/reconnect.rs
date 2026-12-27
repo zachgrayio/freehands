@@ -89,7 +89,8 @@ async fn replacing_editor_respects_locks_and_reopens_after_exit() {
     );
     fresh.init().await;
     fresh.send(6, "session/load", params).await;
-    assert!(fresh.reply(6).await["result"]["configOptions"].is_array());
+    let reply = fresh.reply(6).await;
+    assert!(reply["result"]["configOptions"].is_array(), "{reply}");
     assert!(
         fresh
             .updates

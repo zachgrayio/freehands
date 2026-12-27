@@ -808,7 +808,9 @@ async fn start_exec_in(
         assert!(first["input"][0].to_string().contains("Evaluate Python"));
     }
     if tool == "ocaml" {
-        ensure!(first["input"][0].to_string().contains("await job"));
+        ensure!(
+            first["input"][0].to_string().contains("await job") != exec_options.contains(&"--peer")
+        );
         ensure!(
             first["input"]
                 .to_string()
@@ -859,6 +861,28 @@ async fn exec_inspections_overlap_without_resetting_the_live_notebook() -> Resul
         tempfile::tempdir()?,
         false,
         &["--parallel-reads=2"],
+    )
+    .await?;
+    check_batch(&mut ws).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn peered_inspections_share_one_workspace_grant() -> Result<()> {
+    // Without advertised edit intent even inspections require a reservation.
+    // Acquiring it separately per child cannot pass the two-worker barrier.
+    let (_dir, _home, mut child, mut ws) = start_exec(
+        "ocaml",
+        tempfile::tempdir()?,
+        false,
+        &[
+            "--peer",
+            "--advertise-editing",
+            "false",
+            "--parallel-reads=2",
+        ],
     )
     .await?;
     check_batch(&mut ws).await?;

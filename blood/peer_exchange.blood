@@ -3,7 +3,7 @@
 namespace freehands.peer
 
 priv linear struct Endpoint {
-    priv writers: Option<std.SharedReadWriteMap> = .None
+    priv writers: Option<WriterGroup> = .None
     priv peer: Participant
     priv wake: Wake
     priv box: Mailbox

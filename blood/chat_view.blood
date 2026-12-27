@@ -5,6 +5,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
 } {
     match move msg {
         .Frame { .. } => return .None
+        .Line { text } => { feed_push(mut s.feed, text); s.streaming = .None }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
         .Steered { text } => { feed_push(mut s.feed, "› $text"); s.streaming = .None; s.notice = "" }
         .Text { text, thought } => {

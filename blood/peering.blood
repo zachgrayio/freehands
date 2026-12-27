@@ -20,6 +20,8 @@ priv linear struct Peering {
     priv task: str = ""
     priv recent: Vec<str> = []
     priv command: u64 = 0
+    priv writers: Option<freehands.peer.Grant> = .None
+    priv slot: u64 = 0
 }
 
 priv fn close_peer(move p: Peering) {
@@ -49,7 +51,7 @@ priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: Sav
     let id = std.Uuid.parse(record.meta.id) ?? fail provider_error("Invalid session ID")
     let client = try { freehands.peer.connect(path, root, id)? } catch {
         freehands.peer.Failure.Unavailable => return "Roster opening timed out. Peering disabled for this session; avoid concurrent edits."
-        _ => fail provider_error("Cannot join workspace")
+        e => fail provider_error("Cannot join workspace: $e")
     }
     if move std.mem.replace(mut p.client, .Some(move client)) is .Some(old) { freehands.peer.disconnect(move old) }
     p.mode = snapshot_case(root)
@@ -88,17 +90,17 @@ priv fn peer_conflict(answer: freehands.peer.Decision) -> str {
     "[conflict] Peer changes invalidated this request ($reason). Read the affected files again."
 }
 
-priv fn peer_admission(r: Recording, kind: str, start: u64, answer: freehands.peer.Decision) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn peer_admission(r: Recording, kind: str, start: u64, answer: freehands.peer.Decision, commands: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
     let result = match answer {
-        .Clear => r#""started":1,"outcome":"admitted""#
-        .Revalidated => r#""started":1,"outcome":"revalidated""#
+        .Clear => "\"started\":$commands,\"outcome\":\"admitted\""
+        .Revalidated => "\"started\":$commands,\"outcome\":\"revalidated\""
         _ => "\"started\":0,\"outcome\":\"rejected\",\"reason\":\"$answer\""
     }
-    event_row(r.dir, "peer_admission", "{\"request\":${r.meta.calls},\"commands\":1,\"kind\":\"$kind\",\"wait_s\":${std.json.encode(elapsed)},$result}")?
+    event_row(r.dir, "peer_admission", "{\"request\":${r.meta.calls},\"commands\":$commands,\"kind\":\"$kind\",\"wait_s\":${std.json.encode(elapsed)},$result}")?
 }
 
-priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool) -> Option<str> needs {
+priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, commands: u64 = 1) -> Option<str> needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
 } fails { ModelError, std.sys.IoError } {
     if jobs.peering.client is .None { return .None }
@@ -117,7 +119,8 @@ priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool) -> Op
     let start = std.sys.Clock.now()
     let all = cell.editing.is_empty() || !jobs.peering.advertise
     if !user && cell.editing.is_empty() && jobs.peering.advertise && (jobs.checkpoint is .Some(_) || jobs.peering.advisory) {
-        if !freehands.peer.alone(seen) { peer_admission(r, "reader", start, .Clear)? }
+        if jobs.peering.client is .Some(c) { jobs.peering.writers = .Some(freehands.peer.grant(c, 0) ?? fail ModelError.Worker) }
+        if !freehands.peer.alone(seen) { peer_admission(r, "reader", start, .Clear, commands)? }
         return .None
     }
     let kind = if all { "workspace" } else { "declared" }
@@ -134,8 +137,11 @@ priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool) -> Op
             std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, 50_000_000).to_i64() })
             continue
         }
-        if answer == .Clear || answer == .Revalidated { jobs.peering.command = id }
-        if !freehands.peer.alone(seen) || answer != .Clear { peer_admission(r, kind, start, answer)? }
+        if answer == .Clear || answer == .Revalidated {
+            jobs.peering.command = id
+            if jobs.peering.client is .Some(c) { jobs.peering.writers = .Some(freehands.peer.grant(c, id) ?? fail ModelError.Worker) }
+        }
+        if !freehands.peer.alone(seen) || answer != .Clear { peer_admission(r, kind, start, answer, commands)? }
         if jobs.peering.command == 0 { return .Some(peer_conflict(answer)) }
         return .None
     }
@@ -150,6 +156,7 @@ priv fn finish_cell(mut p: Peering, capture: CommandDiff, user: bool) needs { st
     if p.client is .Some(c) {
         freehands.peer.settle_claim(c, p.command, changed) ?? fail ModelError.Worker
         p.command = 0
+        p.writers = .None
         if !capture.observed.is_empty() {
             let files = capture.declared.clone()
             files.sort_by(|a, b| a.cmp(b))

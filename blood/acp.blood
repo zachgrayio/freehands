@@ -145,7 +145,9 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             }
             lane.servers = servers
             if method == "session/load" { replay_editor(lane.record, e.output)? }
-            let warning = join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options) ?? fail RpcError { code: -32603, reason: "Cannot join workspace" }
+            let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options)? } catch {
+                std.sys.IoError { path, .. } => fail RpcError { code: -32603, reason: path }
+            }
             if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
             let config = acp_config(lane.record.meta, d.cfg, fresh)
             e.ready.push_linear(move lane)

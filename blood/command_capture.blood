@@ -191,12 +191,23 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
     result
 }
 
-priv fn save_inline(r: Recording, patch: InlineDiff) needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>) -> CommandDiff needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc,
+} {
+    let capture = CommandDiff {}
+    if before is .Some(b) && jobs.checkpoint.take() is .Some(turn) {
+        capture = verify_command(mut turn, b, declared) ?? CommandDiff {}
+        jobs.checkpoint = .Some(turn)
+    }
+    capture
+}
+
+priv fn save_inline(r: Recording, patch: InlineDiff, title: str = "Workspace") needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "diff id")
     let file = std.path.join(r.dir, "outputs/diff-$id.patch")
     let fd = std.sys.Fs.open(file, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, "[\"Workspace\",${std.json.encode(patch.actions)}]\n")?
+    std.sys.Fs.write_all(fd, "[${std.json.encode(title)},${std.json.encode(patch.actions)}]\n")?
     std.sys.Fs.write_all(fd, patch.text)?
     append_row(r, DisplayRow { role: "inline_diff", text: id.text(), ts: now_ms() / 1000 })?
 }

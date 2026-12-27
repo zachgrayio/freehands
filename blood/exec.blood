@@ -159,9 +159,12 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
         }
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
-            if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
-            errdefer { if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, user) } }
-            if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
+            let batch = read is .Some(_)
+            errdefer { if !batch && jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, user) } }
+            if !batch {
+                if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
+                if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
+            }
             let before: Option<Boundary> = if jobs.checkpoint is .Some(turn) && read is .None {
                 (try command_boundary(turn.repo, cell.editing)).ok()
             } else { .None }
@@ -196,14 +199,12 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(row.command)},"exit_code":${row.exit},"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(seconds)}}
             """
             event_row(r.dir, "tool_call", data.trim())?
-            let capture = CommandDiff {}
-            if jobs.checkpoint.take() is .Some(turn) {
-                if before is .Some(b) { capture = verify_command(mut turn, b, cell.editing) ?? CommandDiff {} }
-                jobs.checkpoint = .Some(turn)
+            if !batch {
+                let capture = verify_interval(mut jobs, before, cell.editing)
+                finish_cell(mut jobs.peering, capture, user)?
+                row.edits = capture.edits
+                patch = capture.patch
             }
-            finish_cell(mut jobs.peering, capture, user)?
-            row.edits = capture.edits
-            patch = capture.patch
             if jobs.editor is .Some(u) {
                 let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }
                 let report = command_report(row.output, repo, row.edits)
@@ -388,11 +389,18 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         let first = 0u64
         while first < pending_calls.len() {
             if stopping(jobs) { fail ModelError.Interrupted }
-            // A wave must not outrun admission. Until it owns a common
-            // guard and boundary, coordinate these inspections separately.
-            let end = if limit > 1 && jobs.peering.client is .None { wave_end(pending_calls, first) } else { first }
-            if end > first + 1 {
-                inspect_wave(pending_calls, first, end, limit, modes, r, usage.calls, jobs, mut results)?
+            let end = if limit > 1 { wave_end(pending_calls, first) } else { first }
+            let commands = 0u64
+            for i in first..end { if pending_calls[i] is .Run { .. } { commands += 1 } }
+            let patch = InlineDiff {}
+            if commands > 1 {
+                let (rejected, diff) = run_inspections(pending_calls, first, end, commands, limit, modes, r, usage.calls, mut jobs, mut results)?
+                patch = diff
+                if rejected is .Some(text) {
+                    for i in first..end {
+                        if pending_calls[i] is .Run { .. } { pending_calls[i] = .Invalid { text: text.clone() } }
+                    }
+                }
             }
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
@@ -402,6 +410,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 }
                 prefix.items.push(tool_output(call.id, output))
             }
+            if !patch.text.is_empty() { save_inline(r, patch, "Workspace during parallel reads")? }
             first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }

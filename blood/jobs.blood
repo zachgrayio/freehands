@@ -280,7 +280,7 @@ priv fn start_job(id: u64, owner: str, session: str, move exe: str, move cmd: st
 priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cell, request: std.json.Value, deadline: u64, step: || -> u64) -> str needs {
     CensusSys, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
-    if jobs.peering.client is .Some(_) { return job_error("spawn needs an unpeered eval without edits; use run instead") }
+    if jobs.peering.client is .Some(_) || jobs.peering.writers is .Some(_) { return job_error("spawn needs an unpeered eval without edits; use run instead") }
     if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
     let op = field(request, "op")
     if op == "spawn" {

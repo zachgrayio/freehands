@@ -4,7 +4,7 @@ namespace freehands.peer
 
 priv enum Request {
     View
-    Attach { id: u64, leader: u32 }
+    Writers(u64)
     Publish(Update)
     Observe(Policy)
     Admit { seen: Observation, id: u64, paths: Paths }
@@ -12,7 +12,7 @@ priv enum Request {
 }
 
 @derive(Show, Copy, Eq)
-pub enum Failure { Unavailable, Interrupted, Unsettled, Invalid, Disconnected }
+pub enum Failure { Unavailable, Interrupted, Unsettled, Invalid, Disconnected, Storage, Register, Middleware(i32), Cleanup(i32) }
 
 priv enum Reply {
     Done
@@ -21,6 +21,7 @@ priv enum Reply {
     Observed { seen: Observation, view: PeerView }
     Pending
     Decision(Decision)
+    Writers(std.SharedRwHandle)
 }
 
 priv linear struct OwnerTask {
@@ -47,14 +48,13 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             drain(mut ep)?
             .View(ep.view.clone())
         }
-        .Attach { id, leader } => {
-            if id == 0 || ep.peer.state.command != id || leader < 2 { fail Invalid.Command }
-            if ep.writers is .Some(map) {
-                let pin = map.handle().try_pin() ?? fail IpcError.Layout
-                defer std.SharedRwPin.release(move pin)
-                if !pin.store_u32_le(0, leader) { fail IpcError.Layout }
-            } else if !(std.os.target() is .Windows) { fail IpcError.Layout }
-            .Done
+        .Writers(id) => {
+            if id == 0 || ep.peer.state.command != id { fail Invalid.Command }
+            match ep.writers {
+                .Some(.Unix(map)) => .Writers(map.handle())
+                .Some(.Windows(_)) => .Writers(std.SharedRwHandle.empty())
+                .None => fail IpcError.Layout
+            }
         }
         .Publish(change) => { update(mut ep, change)?; .Done }
         .Observe(policy) => {
@@ -66,9 +66,9 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
         .Admit { seen, id, paths } => {
             if ep.peer.state.command != 0 { fail Invalid.Busy }
             let tracked = id >> 56 == TRACKED >> 56
-            if tracked && !(std.os.target() is .Windows) {
-                let map = new_mapping("/fh-w-${serial(id)}")?
-                release_writers(std.mem.replace(mut ep.writers, .Some(move map)), 0)
+            if tracked {
+                let group = new_writers(id)?
+                release_writers(std.mem.replace(mut ep.writers, .Some(move group)), 0)
             }
             errdefer { if ep.peer.state.command == 0 { release_writers(ep.writers.take(), id) } }
             let result = try_claim(mut ep.peer, seen, id, paths)?
@@ -124,10 +124,13 @@ priv fn start_endpoint(t: OwnerTask) -> Endpoint needs {
             IpcError.Create(1) => { retry_open(start, false) ?? fail Failure.Unsettled; continue }
             IpcError.Interrupted => fail Failure.Interrupted
             IpcError.Unavailable => fail Failure.Unavailable
+            IpcError.Open(code) => fail Failure.Middleware(code)
+            IpcError.Cleanup(code) => fail Failure.Cleanup(code)
+            std.sys.IoError { .. } => fail Failure.Storage
             _ => fail Failure.Invalid
         }
         errdefer drop_endpoint(move ep)
-        register_endpoint(mut ep) ?? fail Failure.Invalid
+        register_endpoint(mut ep) ?? fail Failure.Register
         return move ep
     }
 }
@@ -254,20 +257,36 @@ pub fn command_id() -> u64 needs { std.sys.Random } fails { Failure } {
     TRACKED | bits
 }
 
-priv fn release_writers(move map: Option<std.SharedReadWriteMap>, id: u64) needs { WriterSys } {
-    if move map is .Some(m) {
-        if id != 0 { retire_mapping("/fh-w-${serial(id)}") }
-        let _ = try std.SharedReadWriteMap.close(move m)
+/// Only the owner holds the mapping or job open. Each inspection receives
+/// its own slot in the same grant, never the owner's request channel.
+@derive(Copy)
+pub struct Grant {
+    pub session: std.Uuid
+    pub command: u64
+    priv writers: std.SharedRwHandle
+}
+
+pub fn grant(c: Client, command: u64) -> Grant fails { Failure } {
+    let writers = if command == 0 { std.SharedRwHandle.empty() } else {
+        match exchange_request(c, .Writers(command))? {
+            .Writers(map) => map
+            _ => fail Failure.Invalid
+        }
     }
+    Grant { session: c.session, command, writers }
 }
 
 /// The interpreter is already a session leader when it reports this PID.
 /// Publish it before writing an execute frame, including on reuse.
-pub fn attach(c: Client, id: u64, leader: u32) fails { Failure } {
-    let _ = exchange_request(c, .Attach { id, leader })?
+pub fn attach(g: Grant, slot: u64, leader: u32) fails { Failure } {
+    if g.command == 0 { return }
+    if leader < 2 || slot >= 1024 { fail Failure.Invalid }
+    if std.os.target() is .Windows { return } // Assigned before ResumeThread.
+    let pin = g.writers.try_pin() ?? fail Failure.Disconnected
+    defer std.SharedRwPin.release(move pin)
+    let offset = 4 * slot
+    if pin.load_u32_le(offset) != 0 || !pin.store_u32_le(offset, leader) { fail Failure.Invalid }
 }
-
-pub fn writer_session(c: Client) -> std.Uuid { c.session }
 
 pub fn alone(seen: Observation) -> bool { seen.others.is_empty() }
 
