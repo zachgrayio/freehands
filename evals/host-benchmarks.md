@@ -57,17 +57,30 @@ uncommitted changes. The original raw data are in
   Python controller are outside the group. Report medians, not best runs.
 * Empty and populated lists (256 sessions), Markdown and HTML export (2,048
   messages), MCP stdio (100 tools), provider discovery, search (256 matching
-  files), clean Git worktree status, PTY start/trust/quit, and ACP
-  initialize/list. TUI measurements include default launch behavior: Rust
-  registers a peer; Blood does not yet do that. Don't extrapolate to render
-  throughput or peered sessions.
+  files), clean Git worktree status and worktree creation including a checkout
+  of 256 files. The worktree, snapshot and undo cases copy the repository
+  before the clock starts; they never reuse the previous trial's Git records.
+* PTY start/trust/quit records `ready_ms` at the first untrusted-folder frame
+  after declining trust, separately from wall time through shutdown. Both
+  hosts now register a peer. The idle case measures a two-second interval
+  from that frame while draining output, recording its duration, CPU delta,
+  output bytes and final `memory.current`. This is not a settled-state RSS
+  estimate. Terminal startup results from the first baseline below predate
+  the Blood port's peering implementation.
+* ACP initialize/list, replay of 2,048 saved journal entries (all checked),
+  and creation of one or four concurrent sessions in the same checkout.
+  Opening is sequential; sessions stay open until EOF. This includes session
+  registration and shutdown, not throughput of simultaneous writers.
 * SELF `exec` against a scripted local WebSocket: text, a 64 KiB answer, one
   real evaluation on each provider, and ten sequential JavaScript evaluations
   within one session. The server checks tool results; the driver checks answer,
   step and tool counts. This excludes inference, WAN and TLS. Shared workers
-  dominate some cases, particularly C++. It does not benchmark real GPU frame
-  latency, remote login, concurrent peer admission or native restore. Those
-  require separate fixtures when the corresponding paths are available.
+  dominate some cases, particularly C++. The current runner stages all seven
+  workers. A peered Bash trial changes a tracked file and adds another, then
+  checks the saved snapshot and both files. The matching PTY trial confirms
+  undo, waits for completion and verifies both paths were restored. The wall
+  time covers the entire edit and undo lifecycle, not isolated restore time.
+  These measurements exclude hardware GPU latency and remote login.
 
 ```sql
 -- Run in DuckDB from the repository root. For p90 use quantile_cont(wall_ms, .9).

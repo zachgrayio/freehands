@@ -34,6 +34,7 @@ CELLS = {
     'ocaml': '6 * 7;;',
     'sql': 'SELECT 6 * 7 AS answer;',
     'cpp': '6 * 7',
+    'blood': '6 * 7',
 }
 FIRST = str(uuid.UUID(int=1))
 
@@ -109,6 +110,11 @@ def exchange(ws, results):
             else:
                 code = CELLS[name]
                 args = dict(command=code) if name == 'bash' else dict(action='eval', code=code)
+                if task.startswith(('snapshot:', 'undo:')):
+                    require(name == 'bash', name)
+                    args = dict(action='eval', description='Modify a tracked file and add a second file',
+                                code='echo 42 > new.txt; echo changed > 255.txt; cat new.txt',
+                                editing=['255.txt', 'new.txt'])
                 item = dict(type='function_call', name=name, call_id=f'c{i}', arguments=json.dumps(args))
             response = dict(id=f'r{i}', output=[item], usage=dict(input_tokens=64, output_tokens=16,
                                                                   input_tokens_details=dict(cached_tokens=0)))
@@ -122,15 +128,43 @@ def exchange(ws, results):
         raise
 
 
-def terminal(master):
+def idle_metrics(group, master):
+    """Two seconds of quiescent PTY, not a readiness delay or a test timeout."""
+    def cpu_us():
+        return int(dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())['usage_usec'])
+
+    start = time.monotonic_ns()
+    previous = cpu_us()
+    output = 0
+    while (remaining := 2_000_000_000 - (time.monotonic_ns() - start)) > 0:
+        if select.select([master], [], [], remaining / 1e9)[0]:
+            data = os.read(master, 8192)
+            require(data, 'terminal closed during idle measurement')
+            output += len(data)
+    cpu_ms = (cpu_us() - previous) / 1000
+    interval_ms = (time.monotonic_ns() - start) / 1e6
+    return dict(idle_ms=interval_ms, idle_cpu_ms=cpu_ms, idle_output_bytes=output,
+                idle_bytes=int((group / 'memory.current').read_text()))
+
+
+def terminal(master, task, start, group, metrics):
     buf = bytearray()
-    for marker, answer in ((b'\033[?u\033[c', b'\033[?1;2c'), (b'Trust this folder', b'n'),
-                           (b'Untrusted folder', b'/quit\r')):
+    script = [(b'\033[?u\033[c', b'\033[?1;2c'), (b'Trust this folder', b'n')]
+    if task == b'undo':
+        script.extend([(b'Untrusted folder', b'undo:1\r'), (b'Worked for', b'/undo\r'),
+                       (b'Undo these changes?', b'\033[B\r'), (b'Undone:', b'/quit\r')])
+    else:
+        script.append((b'Untrusted folder', b'/quit\r'))
+    for marker, answer in script:
         while marker not in buf:
             block = os.read(master, 8192)
             require(block, buf[-250:])
             buf.extend(block)
         del buf[:buf.index(marker) + len(marker)]
+        if marker == b'Untrusted folder':
+            metrics['ready_ms'] = (time.perf_counter_ns() - start) / 1e6
+            if task == b'idle':
+                metrics.update(idle_metrics(group, master))
         os.write(master, answer)
     return b'ready'
 
@@ -172,6 +206,7 @@ def finish(group):
             events.seek(0)
     usage = dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())
     return dict(cpu_ms=int(usage['usage_usec']) / 1000,
+                user_ms=int(usage['user_usec']) / 1000, system_ms=int(usage['system_usec']) / 1000,
                 peak_bytes=int((group / 'memory.peak').read_text()))
 
 
@@ -193,6 +228,7 @@ def measure(parent, binary, args, env, data):
             fds = (os.open(os.devnull, os.O_RDONLY), out.fileno(), err.fileno())
         actions = [(os.POSIX_SPAWN_DUP2, fd, n) for n, fd in enumerate(fds)]
         argv += [str(binary), *args]
+        metrics = dict(ready_ms=None, idle_ms=None, idle_cpu_ms=None, idle_output_bytes=None, idle_bytes=None)
         start = time.perf_counter_ns()
         pid = os.posix_spawn(argv[0], argv, env, file_actions=actions)
         os.close(fds[0])
@@ -201,12 +237,20 @@ def measure(parent, binary, args, env, data):
             if writer is not None:
                 os.close(stdout)
                 with os.fdopen(reader, 'rb', closefd=False) as pipe:
-                    raw = b''
+                    replies = []
                     for message in data.splitlines():
                         os.write(writer, message + b'\n')
-                        raw += pipe.readline()
+                        while True:
+                            line = pipe.readline()
+                            require(line, 'ACP closed before replying')
+                            reply = json.loads(line)
+                            replies.append(line)
+                            if 'id' in reply:
+                                require(reply['id'] == json.loads(message)['id'] and 'result' in reply, reply)
+                                break
+                    raw = b''.join(replies)
             elif slave is not None:
-                raw = terminal(reader)
+                raw = terminal(reader, data, start, group, metrics)
         finally:
             if writer is not None:
                 os.close(writer)
@@ -227,7 +271,7 @@ def measure(parent, binary, args, env, data):
         err.seek(0)
         if status:
             raise RuntimeError((argv, status, err.read(1024), out.read(1024)))
-        return (out.read() if raw is None else raw), dict(wall_ms=wall / 1e6, **stats)
+        return (out.read() if raw is None else raw), dict(wall_ms=wall / 1e6, **stats, **metrics)
 
 
 def cases():
@@ -241,8 +285,22 @@ def cases():
     yield 'worktree', ['worktree', 'list'], b'', b'work'
     acp = b''.join(json.dumps(dict(jsonrpc='2.0', id=i, method=m, params=p)).encode() + b'\n'
                    for i, (m, p) in enumerate([('initialize', {'protocolVersion': 1}), ('session/list', {})], 1))
-    yield 'tui', ['--auth', 'api', '--tool', 'bash', 'tui'], b'', b'ready'
-    yield 'acp-list', ['--auth', 'api', '--tool', 'bash', 'acp'], acp, b'sessions'
+    for case in ('tui', 'idle', 'undo'):
+        yield case, ['--auth', 'api', '--tool', 'bash', 'tui'], case.encode(), b'ready'
+    yield 'worktree-add', ['worktree', 'add', 'trial'], b'', b'trial'
+    editor = ['--auth', 'api', '--memory', 'self', '--tool', 'bash', 'acp']
+    yield 'acp-list', editor, acp, b'sessions'
+    load = dict(jsonrpc='2.0', id=2, method='session/load',
+                params=dict(cwd=str(Path.cwd()), sessionId=FIRST, mcpServers=[]))
+    yield 'acp-load', editor, b'\n'.join([acp.splitlines()[0], json.dumps(load).encode()]), b'row-2047'
+    for peers in (1, 4):
+        messages = acp.splitlines()[:1]
+        for i in range(peers):
+            params = dict(cwd=str(Path.cwd()), mcpServers=[])
+            messages.append(json.dumps(dict(jsonrpc='2.0', id=i+2, method='session/new', params=params)).encode())
+        yield f'acp-{peers}', editor, b'\n'.join(messages), b'sessionId'
+    yield 'snapshot', ['--auth', 'api', '--memory', 'self', '--tool', 'bash', 'exec', '--peer',
+                       '--json', 'snapshot:1'], b'', b'complete'
     for mode, n, task in [('bash', 0, 'text'), ('bash', 0, 'large'),
                           *((m, 1, m) for m in CELLS), ('javascript', 10, 'js-10')]:
         yield task, ['--auth', 'api', '--memory', 'self', '--model', 'gpt-5.4', '--tool', mode,
@@ -258,6 +316,18 @@ def check(name, args, raw, marker, results):
         require(reply['answer'] == 'complete' + ('!' * 65536 if name == 'large' else ''), name)
         result = results.get_nowait()
         require(result == (args[args.index('--tool') + 1], args[-1]), result)
+    elif name == 'undo':
+        require(results.get_nowait() == ('bash', 'undo:1'), name)
+        require(not Path('new.txt').exists() and Path('255.txt').read_text() == 'normal line\n' * 1024 + 'needle-255\n', name)
+    elif name == 'worktree-add':
+        dest = Path(raw.decode().strip())
+        require(dest.name == 'trial' and (dest / '.git').is_file() and len(list(dest.glob('*.txt'))) == 256, raw)
+    elif name == 'acp-load':
+        require(raw.count(b'row-') == 2048, raw[:250])
+    elif name in ('acp-1', 'acp-4'):
+        replies = (json.loads(line) for line in raw.splitlines()[1:])
+        opened = {reply['result']['sessionId'] for reply in replies if 'id' in reply}
+        require(len(opened) == int(name[-1]), opened)
     elif name == 'list-256':
         require(raw.count(b'trial-') == 256, raw[:250])
     elif name.startswith('export-'):
@@ -292,8 +362,23 @@ def run(opts, root, port, results, parent):
                             (Path(empty) / 'config.json').write_text(json.dumps({'mcp_servers': {'bench': spec}}))
                         populated = name in ('list-256', 'export-md', 'export-html', 'acp-list')
                         env['FREEHANDS_HOME'] = str(root / 'populated') if populated else empty
-                        raw, stats = measure(parent, root / host, args, env, data)
-                        check(name, args, raw, marker, results)
+                        if name == 'acp-load':
+                            base = Path('sessions') / FIRST
+                            shutil.copytree(root / 'populated' / base, Path(empty) / base)
+                        # Copying this fresh repo, including Git metadata, and validating the
+                        # on-disk results are outside the timed subtree and clock.
+                        if name in ('snapshot', 'undo', 'worktree-add'):
+                            env['FREEHANDS_HOME'] = str(Path(empty) / 'profile')
+                            os.chdir(shutil.copytree(work, Path(empty) / 'project'))
+                        try:
+                            raw, stats = measure(parent, root / host, args, env, data)
+                            check(name, args, raw, marker, results)
+                            if name == 'snapshot':
+                                require(Path('new.txt').read_text() == '42\n' and Path('255.txt').read_text() == 'changed\n', name)
+                                checkpoints = list(Path(env['FREEHANDS_HOME']).glob('sessions/*/snapshots.json'))
+                                require(len(checkpoints) == 1 and json.loads(checkpoints[0].read_text()), checkpoints)
+                        finally:
+                            os.chdir(work)
                     if not trial:
                         continue
                     samples[host].append(stats['wall_ms'])
