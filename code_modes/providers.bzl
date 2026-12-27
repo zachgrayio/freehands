@@ -58,22 +58,6 @@ WORKERS = with_blood(_workers(NATIVE_MODES), _workers(MODES))
 MANIFESTS = with_blood(_manifests(NATIVE_MODES).keys(), _manifests(MODES).keys())
 MANIFEST_RENAMES = with_blood(_manifests(NATIVE_MODES), _manifests(MODES))
 
-def _environment(common, modes, notices):
-    return common | {
-        "FH_PROVIDERS": ",".join(modes),
-        "FH_NOTICES": ",".join(["LLVM-LICENSE.txt"] + [
-            notice.removeprefix("//").replace(":", "/").lstrip("/")
-            for notice in notices
-        ]),
-    }
-
-def distribution_env(common, notices, blood_notices):
-    """Pass the same providers to the release packager as to the CLI."""
-    return with_blood(
-        _environment(common, NATIVE_MODES, notices + blood_notices),
-        _environment(common, MODES, notices),
-    )
-
 def _providers(ctx):
     # One data target; derive .exe from each worker's actual output, not the host.
     files = []

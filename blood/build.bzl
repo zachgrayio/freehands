@@ -2,10 +2,13 @@
 
 def _build(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
-    inputs = [ctx.file.archive, ctx.file.compiler, ctx.file.clang] + ctx.files.srcs
+    standalone = ctx.attr.mode == "tool"
+    tools = [ctx.file.compiler, ctx.file.clang]
+    inputs = tools + ctx.files.srcs + ([] if standalone else [ctx.file.archive])
     args = ctx.actions.args()
     args.add(ctx.attr.mode)
-    args.add_all(inputs[:3])
+    args.add(ctx.attr.entry if standalone else ctx.file.archive)
+    args.add_all(tools)
     args.add(out)
     # Directory artifacts are search roots, not individual command arguments.
     args.add_all(ctx.files.crt, expand_directories = False)
@@ -33,7 +36,8 @@ blood_build = rule(
         "driver": attr.label(default = ":driver", allow_single_file = True),
         "link_tools": attr.label_list(allow_files = True),
         "native_libs": attr.label_list(allow_files = [".a", ".lib", ".tar"]),
-        "mode": attr.string(mandatory = True, values = ["compiler", "--dev", "--release"]),
+        "entry": attr.string(),
+        "mode": attr.string(mandatory = True, values = ["tool", "compiler", "--dev", "--release"]),
         "out": attr.string(mandatory = True),
         "srcs": attr.label_list(allow_files = [".blood", ".txt", ".json"]),
     },

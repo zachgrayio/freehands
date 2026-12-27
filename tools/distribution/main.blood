@@ -1,0 +1,44 @@
+/// Bazel builds the complete release with rules_pkg. This helper can only
+/// validate, publish the unchanged file, or install its verified contents.
+namespace distribution
+
+priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc } fails { std.sys.IoError, std.sys.Nonzero } {
+    if args.len() < 6 { fail invalid("Use bazel run //tools/distribution:package or :install") }
+    let check = args[0] == "package" && args.len() == 7 && args[6] == "--check"
+    let installing = args[0] == "install"
+    let custom = installing && args.len() == 8 && args[6] == "--root" && !args[7].is_empty()
+    if !check && !custom && args.len() != 6 { fail invalid("Expected package [--check] or install [--root DIR]") }
+    if !check && args[1] != "opt" { fail invalid("Use bazel run -c opt for release packaging or installation") }
+    let root = std.sys.Env.var_non_empty("BUILD_EXECROOT") ?? fail invalid("Use bazel run")
+    let archive = std.path.join(root, args[2])
+    let scratch = std.os.temp_dir(std.sys.temp_dir(), "release") ?? fail invalid("Cannot create temporary directory")
+    defer { let _ = (try std.sys.Fs.remove_tree(scratch)).ok() }
+    let dir = std.path.join(scratch, "bundle")
+    std.sys.Fs.make_dir_all(dir)?
+    let tar = if std.os.target() is .Windows { std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? fail invalid("SYSTEMROOT"), "System32/tar.exe") } else { "tar" }
+    let cmd = std.sys.command(tar)
+    cmd.cwd = dir.clone()
+    cmd.args = ["-xf", archive.clone()]
+    let _ = std.sys.Process.run(cmd)?
+    resources(dir, args[5], std.path.join(root, args[3]))?
+    verify(dir, scratch, args[4].split(","))?
+    if check { return }
+    if installing {
+        let path = if custom { args[7].clone() } else { default_root()? }
+        install(dir, std.sys.Fs.resolve(path)?)?
+    } else {
+        let workspace = std.sys.Env.var_non_empty("BUILD_WORKSPACE_DIRECTORY") ?? fail invalid("Use bazel run")
+        let name = std.path.file_name(archive) ?? fail invalid(archive)
+        copy(archive, std.path.join(workspace, name))?
+        std.sys.Stdio.write_out("$name\n")?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        try { run(std.os.args())?; 0u8 } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind: $path"); 1 }
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("${output.status} ${output.stderr}"); 1 }
+        }
+    }
+}

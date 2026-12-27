@@ -445,3 +445,25 @@ available for server rejection rollback. During turns and in API memory the
 inspector is read-only. `/processes` and `/subprocesses` show sampled
 foreground commands from this console session; `a` filters to active work.
 These reports are display data, never handles for stopping a process.
+
+### Package and install
+
+`pkg_files` maps the host, workers, manifests, resources and notices directly into
+`pkg_tar` or `pkg_zip`. There is no staging or archive builder in the installer.
+Both hosts share the same mappings and the same standalone Blood verification
+and installation tool. For the Blood host:
+
+```sh
+bazel test //tools/distribution:package_test
+bazel run //tools/distribution:blood_package -- --check
+bazel run -c opt //tools/distribution:blood_package
+bazel run -c opt //tools/distribution:blood_install -- --root /path/to/empty/prefix
+```
+
+`--check` extracts the actual archive, verifies notices and bundled headers,
+checks pending mise definitions without installing them, and launches each
+worker both together and in isolation. On Unix it also checks discovery through
+a symlink. Publishing copies the verified archive unchanged to the workspace.
+Use a separate prefix for preview installs. On Unix the command goes under
+`bin/`, on Windows directly under the specified root. The unprefixed package
+and install targets still select the Rust release host.

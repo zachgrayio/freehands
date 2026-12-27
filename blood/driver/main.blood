@@ -44,7 +44,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     let compiler = input(args[2], manifest)?
     // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
     let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
-    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0", "BLOOD_STD_STORE=0",
+    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0",
         "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
         "BLOOD_CACHE_DIR=$dir/cache"]
     let sources: u64 = 5
@@ -66,6 +66,21 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     }
     let cwd = std.path.join(dir, "src")
     std.sys.Fs.make_dir_all(cwd)?
+    // Standalone std-only tools need just the release seed, not a source
+    // checkout, the application compiler bootstrap or its native libraries.
+    if operation == "tool" || operation == "tool-test" {
+        execute(tar, ["-xf", compiler], dir, env)?
+        for i in sources..args.len() {
+            let src = input(args[i], manifest)?
+            let name = std.path.file_name(src) ?? fail invalid(src)
+            let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, std.path.join(cwd, name))?
+        }
+        let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
+        let task: Vec<str> = if operation == "tool-test" { ["test", "."] } else { ["build", "--dev", args[1].clone(), "-o", input(args[4], manifest)?] }
+        execute(seed, task, cwd, env)?
+        return
+    }
+    env.push("BLOOD_STD_STORE=0")
     execute(tar, ["-xf", archive, "--strip-components=1"], cwd, env)?
     if operation == "compiler" {
         execute(tar, ["-xf", compiler], dir, env)?

@@ -1,0 +1,76 @@
+/// Check the extracted archive, not the build tree. A missing registration
+/// must fail even if the invoking developer has that provider installed.
+namespace distribution
+
+priv fn require_file(root: str, relative: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(root, relative)
+    let meta = std.sys.Fs.lstat(path)?
+    if meta.kind != .File || meta.len == 0 { fail invalid(path) }
+}
+
+priv fn resources(dir: str, notices: str, licenses: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in notices.split(",") { require_file(dir, "notices/$file")? }
+    for file in ["babashka/mise.lock", "babashka/worker.clj", "nbb/mise.lock", "nbb/worker.mjs", "nbb/notebook.cljs", "nbb/prompt.md"] {
+        require_file(dir, "optional_code_modes/$file")?
+    }
+    let lock = std.path.join(dir, "optional_code_modes/nbb/.mise/locks/npm-nbb")
+    if std.sys.Fs.lstat(lock)?.kind != .Dir { fail invalid(lock) }
+    if std.os.target() is .Windows { require_file(dir, "optional_code_modes/babashka/bb-launcher.exe")? }
+    require_file(dir, "clang_resources/include/stddef.h")?
+    require_file(dir, "clang_resources/sysroot/include/c++/v1/vector")?
+    let groups = std.json.decode<Map<str, Vec<str>>>(std.sys.Fs.read_text(licenses) ?? fail invalid(licenses)) ?? fail invalid(licenses)
+    let platform = if std.os.target() is .Windows { "windows" } else if std.os.target() is .MacOs { "macos" } else { "linux" }
+    for group in ["common", platform] {
+        let files = groups.get_cloned_str(group) ?? fail invalid(group)
+        for file in files { require_file(dir, "clang_resources/licenses/$file")? }
+    }
+}
+
+priv fn probe(dir: str, home: str, ids: Vec<str>, all: bool) needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(std.path.join(dir, host()))
+    cmd.cwd = dir.clone()
+    let env: Vec<str> = ["FREEHANDS_HOME=$home", "HOME=$home", "USERPROFILE=$home"]
+    for key in ["PATH", "PATHEXT", "SystemRoot", "ComSpec", "FREEHANDS_BASH", "TMP", "TEMP", "TMPDIR"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    if ids.len() > 1 {
+        cmd.args = ["code_mode", "list"]
+        let listing = std.sys.Process.run(cmd)?
+        let expected = ids.clone()
+        for id in ["babashka", "nbb"] { expected.push("$id (pending: code_mode install $id)") }
+        let lines = listing.stdout.replace("\r\n", "\n").trim_end().split("\n")
+        let valid = listing.stderr.is_empty() && lines.len() == expected.len()
+        for line in expected { if !lines.contains(line) { valid = false } }
+        if !valid { fail invalid("Unexpected provider list: ${listing.stdout} ${listing.stderr}") }
+    }
+    for id in ids {
+        cmd.args = ["code_mode", "check", id.clone()]
+        cmd.stderr = .Inherit
+        let output = std.sys.Process.run(cmd)?
+        if all { std.sys.Stdio.eprintln(output.stdout.trim_end()) } else { break }
+    }
+}
+
+priv fn verify(dir: str, scratch: str, ids: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
+    let home = std.path.join(scratch, "profile")
+    std.sys.Fs.make_dir_all(home)?
+    probe(dir, home, ids, true)?
+    if !(std.os.target() is .Windows) {
+        let bin = std.path.join(scratch, "bin")
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.symlink(std.path.join(dir, host()), std.path.join(bin, host()))?
+        probe(bin, home, ids, false)?
+    }
+    let single = std.path.join(scratch, "single")
+    let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
+    for id in ids {
+        std.sys.Fs.make_dir_all(std.path.join(single, "code_modes"))?
+        for name in [host(), "freehands_$id$suffix", "code_modes/$id.toml"] {
+            copy(std.path.join(dir, name), std.path.join(single, name))?
+        }
+        if id == "cpp" { copy_tree(std.path.join(dir, "clang_resources"), std.path.join(single, "clang_resources"))? }
+        probe(single, home, [id.clone()], false)?
+        std.sys.Fs.remove_tree(single)?
+    }
+}

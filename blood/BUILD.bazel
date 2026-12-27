@@ -228,3 +228,37 @@ native_test(
     data = ["//tools/distribution:blood_archive"],
     src = ":driver",
 )
+
+# Small build-time utilities share the prebuilt std-only compiler and linker.
+_DIST = ["//tools/distribution:" + src for src in [
+    "package.blood",
+    "install.blood",
+    "main.blood",
+    "verify.blood",
+]]
+
+blood_build(
+    name = "distribution",
+    out = "distribution.exe",
+    compiler = ":seed",
+    mode = "tool",
+    entry = "distribution.main",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    srcs = _DIST,
+    visibility = ["//tools/distribution:__pkg__"],
+)
+
+_DIST_TEST = _DIST + ["//tools/distribution:install_tests.blood"]
+
+native_test(
+    name = "distribution_test",
+    size = "small",
+    args = ["tool-test", "distribution.main", "$(rlocationpath :seed)", "$(rlocationpath :clang)", "-"] + select({
+        "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath %s)" % f for f in _DIST_TEST],
+    data = [":seed"] + TOOLS + WINDOWS_CRT + _DIST_TEST,
+    src = ":driver",
+    visibility = ["//tools/distribution:__pkg__"],
+)
