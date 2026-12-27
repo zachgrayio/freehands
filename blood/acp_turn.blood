@@ -38,6 +38,7 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     defer unpin_turn(move pin)
     let policy = model_policy(lane.record.meta.model, d.cfg)?
     let stored = lane.record.meta.mode == .Api
+    reload_outbox(mut jobs)?
     if !stored { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
     if begin_context(mut lane.prefix, lane.record.meta, lane.context, route_name(d.modes), lane.usage.calls) {
         lane.socket_state.parent = .None

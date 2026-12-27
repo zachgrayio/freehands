@@ -103,6 +103,11 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
     }
     s.notice = ""
     match name {
+        "peers" => {
+            let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+            defer e.ready.push_linear(move lane)
+            feed_push(mut s.feed, peer_action(mut lane, arg)?)
+        }
         "undo" => begin_undo(mut e, mut s)?
         "worktree" => {
             s.draft.clear()

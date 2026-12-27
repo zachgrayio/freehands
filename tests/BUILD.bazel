@@ -5,9 +5,11 @@ load("//bazel:host_test.bzl", "host_test")
 # changes. Keep the complete reference suites enabled throughout the port.
 _RUST = "//src/bin:freehands"
 _BLOOD = "//src/bin:blood_test_host"
+_STRESS = "//src/bin:blood_stress_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
     ("acp", _BLOOD, []),
+    ("peer_stress", _STRESS, []),
     ("state", _BLOOD, ["management::", "credentials::doctor_cli", "credentials::logout_cli"]),
     ("mcp", _BLOOD, []),
     ("protocol", _BLOOD, ["--exact"] + ["notebook::plugins::" + case for case in [
@@ -109,7 +111,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
 ]
 
 [host_test(
-    name = ("blood_" if host == _BLOOD else "") + suite,
+    name = ("blood_" if host != _RUST else "") + suite,
     host = host,
     args = cases,
     # The protocol suite launches real compilers. Peer stress also runs the
@@ -134,7 +136,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = ([_RUST] if host == _BLOOD and suite == "acp" else []) + (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
+    data = (["//src/bin:providers"] if host == _STRESS else []) + ([_RUST] if host == _BLOOD and suite == "acp" else []) + (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",
@@ -143,7 +145,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
     ] if suite == "protocol" else []),
     rustc_env = {
         "CARGO_BIN_EXE_freehands": "$(rootpath %s)" % host,
-    } | ({"FH_REFERENCE_EDITOR": "$(rootpath %s)" % _RUST} if host == _BLOOD and suite == "acp" else {}) | ({
+    } | ({"FH_BLOOD_STRESS": "1"} if host == _STRESS else {}) | ({"FH_REFERENCE_EDITOR": "$(rootpath %s)" % _RUST} if host == _BLOOD and suite == "acp" else {}) | ({
         "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
         "FREEHANDS_TEST_BB": "$(rlocationpath @optional_bb//:bb)",
         "FREEHANDS_TEST_NODE": "$(rlocationpath @optional_nbb//:node)",

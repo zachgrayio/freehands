@@ -65,6 +65,31 @@ priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: Sav
     ""
 }
 
+priv fn peer_action(mut lane: Lane, arg: str) -> str fails { std.sys.IoError } {
+    if lane.peering.client is .None { fail provider_error("Peering is not enabled") }
+    if arg == "share on" || arg == "share off" {
+        lane.peering.share = arg == "share on"
+        publish_session(mut lane.peering, lane.record.meta, lane.prefix, "idle") ?? fail provider_error("Peer update failed")
+        return "Peer excerpts: ${lane.peering.share}"
+    }
+    if arg.starts_with("say ") && arg.len() <= 1028 && lane.peering.client is .Some(c) {
+        freehands.peer.say(c, arg[4..arg.len()]) ?? fail provider_error("Peer update failed")
+        return "Published note (delivery unconfirmed)"
+    }
+    fail provider_error("Use /peers [share on|off|say MESSAGE]")
+}
+
+/// Like Agent::edits, check for a new revision before a turn even if no
+/// command ran. Never re-publish a resumed plan or a user cell's edits.
+priv fn reload_outbox(mut jobs: Jobs) needs { std.sys.Fs } fails { ModelError } {
+    if jobs.peering.client is .None { return }
+    let next = check_outbox(mut jobs.peering.box) ?? {
+        if jobs.editor is .Some(u) && u.console { emit_live(u, .Line { text: OUTBOX_WARNING })? }
+        return
+    }
+    if next is .Some(text) { jobs.peering.plan = text.clone() }
+}
+
 priv fn prepare_peers(mut p: Peering, m: Meta, prefix: SavedPrefix) -> str needs { std.sys.Clock } fails { ModelError } {
     if p.client is .None { return "" }
     publish_session(mut p, m, prefix, "thinking")?

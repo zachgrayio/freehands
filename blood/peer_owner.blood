@@ -264,6 +264,11 @@ pub fn status(c: Client, title: str, phase: str, task: str, outbox: str, share: 
     let _ = exchange_request(c, .Publish(.Status { info, excerpts: if share { excerpts.clone() } else { [] } }))?
 }
 
+pub fn say(c: Client, text: str) fails { Failure } {
+    if text.trim_view().is_empty() || text.len() > 1024 { fail Failure.Invalid }
+    let _ = exchange_request(c, .Publish(.Say { to: .None, text: text.clone() }))?
+}
+
 pub fn edited(c: Client, files: Vec<str>, before: str, after: str, summary: str) fails { Failure } {
     let _ = exchange_request(c, .Publish(.Edited { files: files.clone(), before: before.clone(), after: after.clone(), summary: summary.clone() }))?
 }

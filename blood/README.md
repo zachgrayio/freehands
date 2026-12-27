@@ -6,7 +6,7 @@ Run these from the repository root:
 
 ```sh
 bazel test //blood:test //blood:workers_test
-bazel test //tests:blood_acp //tests:blood_state //tests:blood_mcp //tests:blood_protocol
+bazel test //tests:blood_acp //tests:blood_state //tests:blood_mcp //tests:blood_protocol //tests:blood_peer_stress
 bazel run //blood:freehands -- worktree list  # status, active and recent sessions
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
@@ -234,7 +234,7 @@ checks and exports the new session.
 `//tests:blood_acp`, `//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
 **original Rust tests** with the Blood executable as the host. Their case lists
 in `tests/BUILD.bazel` describe exactly which CLI contracts are covered; the
-original reference suites still run in full. Windows uses the same `_windows`
+original reference suites still run in full. [Peer stress](../tests/peer_stress/README.md) also runs against a test-only entry point over the same native lane, watch and reservation calls. Windows uses the same `_windows`
 wrappers as the reference tests. Prefer these tests over new preview formats.
 
 `code_mode add [NAME] DIRECTORY`, `code_mode install NAME`, and `code_mode remove

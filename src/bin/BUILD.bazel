@@ -17,6 +17,15 @@ providers(
 
 # Black-box tests discover workers and resources next to the real executable.
 copy_file(
+    name = "blood_stress_host",
+    testonly = True,
+    src = "//blood:stress_participant",
+    out = "stress-participant.exe",
+    is_executable = True,
+    visibility = ["//tests:__pkg__"],
+)
+
+copy_file(
     name = "blood_test_host",
     src = "//blood:host",
     out = "freehands-blood.exe",

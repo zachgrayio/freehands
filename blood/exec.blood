@@ -258,6 +258,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     defer { if jobs.checkpoint.take() is .Some(turn) { let _ = try finish_checkpoint(move turn) } }
     let pin = pin_turn(r, UsageTotals {})?
     defer unpin_turn(move pin)
+    reload_outbox(mut jobs)?
     let prefix = begin_save(r, o.prompt, context)?
     defer { let _ = try publish_session(mut jobs.peering, r.meta, prefix, "idle") }
     let socket_state = SocketState {}

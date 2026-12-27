@@ -167,6 +167,21 @@ blood_build(
     visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
 )
 
+# A separate entry point, never linked into the packaged host. Rust drives
+# the same Group, model, barriers and assertions against this participant.
+blood_build(
+    name = "stress_participant",
+    testonly = True,
+    out = "stress-participant.exe",
+    compiler = ":compiler",
+    mode = "--dev",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    native_libs = NATIVE,
+    srcs = glob(["*.blood"], exclude = ["entry.blood"]) + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json"],
+    visibility = ["//src/bin:__pkg__"],
+)
+
 native_binary(
     name = "freehands",
     out = "freehands.exe",

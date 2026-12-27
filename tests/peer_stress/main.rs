@@ -1,25 +1,50 @@
 //! Each participant is a separate test executable with a production agent, IPC
-//! worker and session. Files in the temporary test root synchronize phases only;
+//! worker and session. A loopback barrier synchronizes test phases only;
 //! intentions, membership, observations and reservations travel through IPC.
+mod agent;
 #[path = "../common/host.rs"]
 mod host;
 #[path = "../common/marker.rs"]
 mod marker;
 mod model;
 mod packages;
+use agent::Agent;
 use anyhow::{Context, Result, ensure};
-use freehands::{
-    agent::Agent,
-    auth::{Auth, Settings},
-    peer,
-    session::{Mode, Session},
-};
+use freehands::peer;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use marker::wait_for_file;
 use std::{fs, path::PathBuf, process::Stdio};
-use tokio::process::{Child, Command as Process};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    process::{Child, Command as Process},
+};
 
 const CHILD: &str = "FREEHANDS_STRESS_INDEX";
+const BARRIER: &str = "FREEHANDS_STRESS_BARRIER";
+
+// One short loopback connection per arrival. A directory watcher for every
+// participant at every phase exhausts Linux's per-user inotify instance limit.
+async fn rendezvous(listener: TcpListener, n: usize) -> Result<()> {
+    loop {
+        let mut phase = None;
+        let mut arrivals = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (mut socket, _) = listener.accept().await?;
+            let mut name = String::new();
+            (&mut socket).take(64).read_to_string(&mut name).await?;
+            ensure!(!name.is_empty() && name.len() < 64, "invalid barrier");
+            ensure!(
+                phase.get_or_insert_with(|| name.clone()) == &name,
+                "out of phase: {phase:?} and {name}"
+            );
+            arrivals.push(socket);
+        }
+        for socket in &mut arrivals {
+            socket.write_u8(1).await?;
+        }
+    }
+}
 struct Group {
     dir: PathBuf,
     i: usize,
@@ -28,10 +53,12 @@ struct Group {
 impl Group {
     async fn barrier(&self, phase: &str) -> Result<()> {
         eprintln!("stage: {phase}");
-        let mark = |i| self.dir.join(format!("{phase}-{i}"));
-        fs::write(mark(self.i), [])?;
-        for i in 0..self.n {
-            wait_for_file(&mark(i)).await?;
+        let mut socket = TcpStream::connect(std::env::var(BARRIER)?).await?;
+        socket.write_all(phase.as_bytes()).await?;
+        socket.shutdown().await?;
+        ensure!(socket.read_u8().await? == 1);
+        if phase == "cleared" {
+            fs::write(self.dir.join(format!("cleared-{}", self.i)), [])?;
         }
         Ok(())
     }
@@ -39,33 +66,18 @@ impl Group {
         let root = self.dir.join("workspace");
         let home = self.dir.join("home");
         let mut model = model::Model::bind().await?;
-        let mut settings = Settings::new(
-            home.clone(),
-            model.url()?,
-            Auth::Api,
-            Some("test-only".into()),
-        )?;
-        let mut s = Session::open(
-            &home,
-            &root,
-            Mode::Local,
-            "model".into(),
-            "low".into(),
-            None,
-        )?;
-        s.save().await?;
-        let note = s.dir.join("outbox.md");
-        let session_id = s.meta.id.clone();
-        let mut agent = Agent::new(settings.clone(), s, String::new());
         self.barrier("start").await?;
-        agent.join_workspace().await.context("joining workspace")?;
+        let (mut agent, session_id) = Agent::join(&home, &root, model.url()?, None)
+            .await
+            .context("joining workspace")?;
+        let note = home.join("sessions").join(&session_id).join("outbox.md");
         let mut view = agent.peer_view().context("no watch")?;
         let i = self.i;
         let ids = || (0..self.n).filter(|j| *j != i);
         self.barrier("joined").await?;
         if self.dir.join("workspace/case0").exists() {
             self.packages(&mut model, &mut agent).await?;
-            drop(agent);
+            agent.stop().await?;
             eprintln!("stage: stopped");
             return Ok(());
         }
@@ -151,18 +163,13 @@ impl Group {
         );
         self.barrier("handoffs").await?;
         if i == 0 && self.n == 16 {
-            let extra = Session::open(
-                &home,
-                &root,
-                Mode::Local,
-                "model".into(),
-                "low".into(),
-                None,
-            )?;
-            let mut overflow = Agent::new(settings.clone(), extra, String::new());
+            let refusal = Agent::join(&home, &root, model.url()?, None)
+                .await
+                .err()
+                .context("admitted member 17")?;
             ensure!(
-                overflow.join_workspace().await.is_err(),
-                "admitted member 17"
+                refusal.to_string() == "participant refused membership",
+                "unexpected failure: {refusal:#}"
             );
         }
         self.barrier("capacity").await?;
@@ -171,25 +178,12 @@ impl Group {
         let old = view.borrow().peers.clone();
         if i % 2 == 1 {
             eprintln!("stage: restart");
-            drop(agent);
+            agent.stop().await?;
             self.barrier("retired").await?;
-            let session = Session::open(
-                &home,
-                &root,
-                Mode::Local,
-                "model".into(),
-                "low".into(),
-                Some(&session_id),
-            )?;
             model = model::Model::bind().await?;
-            settings = Settings::new(
-                home.clone(),
-                model.url()?,
-                Auth::Api,
-                Some("test-only".into()),
-            )?;
-            agent = Agent::new(settings, session, String::new());
-            agent.join_workspace().await.context("rejoin")?;
+            (agent, _) = Agent::join(&home, &root, model.url()?, Some(&session_id))
+                .await
+                .context("rejoin")?;
             view = agent.peer_view().context("no watch on rejoin")?;
         } else {
             view.wait_for(|v| v.peers.len() == self.n.div_ceil(2) - 1)
@@ -219,7 +213,7 @@ impl Group {
         self.barrier("reconciled").await?;
         let file = format!("own-{i}.txt");
         agent
-            .restore(vec![file.clone()], async |_| {
+            .restore(&file, async || {
                 fs::write(root.join(&file), "done")?;
                 self.barrier("all-editing").await
             })
@@ -230,7 +224,7 @@ impl Group {
         // same file. Waiting for the writer here would deadlock the barrier.
         if i == 0 {
             agent
-                .restore(vec![file.clone()], async |_| {
+                .restore(&file, async || {
                     self.barrier("holding").await?;
                     self.barrier("reads-complete").await
                 })
@@ -277,7 +271,7 @@ impl Group {
             ensure!(model.turn(&mut agent, None).await?.is_empty());
         }
         eprintln!("stage: shutdown");
-        drop(agent);
+        agent.stop().await?;
         eprintln!("stage: stopped");
         Ok(())
     }
@@ -333,13 +327,19 @@ async fn run(n: usize, packages: bool) -> Result<()> {
     if packages {
         packages::setup(root, n)?;
     }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
     let mut children = Vec::<Child>::new();
     for i in 0..n {
         let log = fs::File::create(root.join(format!("{i}.log")))?;
+        let mut process = Process::new(std::env::current_exe()?);
+        if option_env!("FH_BLOOD_STRESS").is_some() {
+            process.env("FH_STRESS_PARTICIPANT", host::executable());
+        }
         children.push(
-            Process::new(std::env::current_exe()?)
+            process
                 .current_dir(root)
                 .args(["--exact", "participant", "--nocapture"])
+                .env(BARRIER, listener.local_addr()?.to_string())
                 .env(CHILD, i.to_string())
                 .env("FREEHANDS_STRESS_COUNT", n.to_string())
                 .stdin(Stdio::null())
@@ -351,27 +351,10 @@ async fn run(n: usize, packages: bool) -> Result<()> {
     }
     // Observe exits in completion order. A failed participant may leave all
     // others blocked at a barrier, so never wait for children in index order.
-    let result = async {
-        let mut exits = children
-            .iter_mut()
-            .enumerate()
-            .map(|(i, child)| async move { (i, child.wait().await) })
-            .collect::<FuturesUnordered<_>>();
-        while let Some((i, status)) = exits.next().await {
-            let status = status?;
-            let log = fs::read_to_string(root.join(format!("{i}.log")))?;
-            ensure!(
-                status.success()
-                    && root.join(format!("cleared-{i}")).exists()
-                    && !log.contains("Cannot confirm peer shutdown")
-                    && log.contains("stage: stopped"),
-                "child {i}: {status}\n{}",
-                &log[log.ceil_char_boundary(log.len().saturating_sub(2400))..]
-            );
-        }
-        Ok::<_, anyhow::Error>(())
-    }
-    .await;
+    let result = tokio::select! {
+        result = rendezvous(listener, n) => result,
+        result = observe(&mut children, root) => result,
+    };
     if let Err(error) = result {
         for child in &mut children {
             let _ = child.kill().await;
@@ -380,6 +363,27 @@ async fn run(n: usize, packages: bool) -> Result<()> {
     }
     if packages {
         packages::report(root, n)?;
+    }
+    Ok(())
+}
+
+async fn observe(children: &mut [Child], root: &std::path::Path) -> Result<()> {
+    let mut exits = children
+        .iter_mut()
+        .enumerate()
+        .map(|(i, child)| async move { (i, child.wait().await) })
+        .collect::<FuturesUnordered<_>>();
+    while let Some((i, status)) = exits.next().await {
+        let status = status?;
+        let log = fs::read_to_string(root.join(format!("{i}.log")))?;
+        ensure!(
+            status.success()
+                && root.join(format!("cleared-{i}")).exists()
+                && !log.contains("Cannot confirm peer shutdown")
+                && log.contains("stage: stopped"),
+            "child {i}: {status}\n{}",
+            &log[log.ceil_char_boundary(log.len().saturating_sub(2400))..]
+        );
     }
     Ok(())
 }

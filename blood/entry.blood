@@ -1,0 +1,35 @@
+namespace freehands
+
+pub fn main() -> u8 {
+    provide {
+        freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, CensusSys,
+    } {
+        // Like the Rust multicall entry, pass byte arguments through before
+        // parsing global flags, probing the profile or initializing workers.
+        let args = std.os.args_bytes()
+        if !(std.os.target() is .Windows) && args.len() > 0 {
+            provide { JobSys, std.sys.ProcSys, std.os.KqueueSys } {
+                if internal_entry(args[0].view_of()) is .Some(status) { return status }
+            }
+        }
+        if args.len() > 0 && std.bytes.eq(args[0].view_of(), b"rg") {
+            // Identify the actual engine and the reference CLI contract it
+            // targets (the ripgrep pin in Cargo.lock), not a false rg build ID.
+            if args.len() == 2 && (std.bytes.eq(args[1].view_of(), b"--version") || std.bytes.eq(args[1].view_of(), b"-V")) {
+                let banner = "${bgrep.VERSION_TEXT} (Freehands rg; compatibility target: ripgrep 16.0.0)\n"
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(banner) ?? return 2
+                return 0
+            }
+            args[0] = std.bytes.Bytes.new()
+            args[0].push_str("--no-require-git")
+            provide { walk.DarwinBulkSys, std.tasks.PoolTasks } { return bgrep.run_cli(args) }
+        }
+        let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }
+        if options.command == .Help { let _ = std.sys.Stdio.write_out_or_broken_pipe(HELP) ?? return 1; return 0 }
+        let home = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
+        try { run(options, home)? } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
+        }
+    }
+}
