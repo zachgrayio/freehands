@@ -45,32 +45,33 @@ priv fn new_picker(home: str, s: Chat, fork: bool) -> Option<SessionPicker> need
     .Some(picker)
 }
 
-priv fn draw_picker(p: SessionPicker, startup: bool, mut v: tui.View<TurnEvent>) {
+priv fn draw_picker(p: SessionPicker, startup: bool, theme: str, mut v: tui.View<TurnEvent>) {
+    let t = appearance(theme, v.color_depth())
     let scope = if p.all { "every folder" } else { "this folder" }
     let verb = if p.fork { "Fork" } else { "Resume" }
     let page = std.num.max(1u64, v.height().to_u64().saturating_sub(7) / 2)
     let top = p.selected.saturating_sub(page - 1)
-    v.col(width: .Fill, height: .Fill) { mut v =>
-        v.text("$verb a session · $scope · ${p.hits.len()}", bold: true)
-        if p.editing { v.text_untrusted("Rename: ${p.rename.text()}") }
-        else { v.text_untrusted("Search: ${p.filter.text()}") }
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.text("$verb a session · $scope · ${p.hits.len()}", foreground: t.title.foreground, bold: true)
+        if p.editing { v.text_untrusted("Rename: ${p.rename.text()}", foreground: t.text.foreground) }
+        else { v.text_untrusted("Search: ${p.filter.text()}", foreground: t.text.foreground) }
         for i in top..std.num.min(top + page, p.hits.len()) {
             let row = p.rows[p.hits[i]]
             let mark = if i == p.selected { "› " } else { "  " }
-            v.text_untrusted("$mark${title(row)}", width: .Fill, reverse: i == p.selected)
-            v.text_untrusted("  ${row.id[0..8]} · ${row.model} · ${row.calls} calls · ${row.cwd}", dim: true)
+            v.text_untrusted("$mark${title(row)}", selection(t, i == p.selected))
+            v.text_untrusted("  ${row.id[0..8]} · ${row.model} · ${row.calls} calls · ${row.cwd}", foreground: t.quiet.foreground)
         }
-        if !p.notice.is_empty() { v.text_untrusted(p.notice) }
+        if !p.notice.is_empty() { v.text_untrusted(p.notice, foreground: t.text.foreground) }
         if p.confirm is .Some(yes) {
-            v.text("Delete session?", bold: true)
-            v.text("Moves the session to Freehands’ trash folder.")
-            v.text(if yes { " No   [Yes]" } else { "[No]   Yes" })
-        } else if p.editing { v.text("Enter save · Esc cancel") }
+            v.text("Delete session?", foreground: t.title.foreground, bold: true)
+            v.text("Moves the session to Freehands’ trash folder.", foreground: t.text.foreground)
+            v.text(if yes { " No   [Yes]" } else { "[No]   Yes" }, foreground: t.text.foreground)
+        } else if p.editing { v.text("Enter save · Esc cancel", foreground: t.text.foreground) }
         else {
             let esc = if p.fork { "cancel" } else if startup { "new session" } else { "back" }
             let open = if p.fork { "fork" } else { "open" }
             let toggle = if p.all { "this folder" } else { "all folders" }
-            v.text("Ctrl+A $toggle · Ctrl+R rename · Ctrl+D delete · Enter $open · Esc $esc")
+            v.text("Ctrl+A $toggle · Ctrl+R rename · Ctrl+D delete · Enter $open · Esc $esc", foreground: t.text.foreground)
         }
     }
 }

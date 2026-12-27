@@ -32,7 +32,7 @@ blood_build = rule(
         "crt": attr.label_list(allow_files = True),
         "driver": attr.label(default = ":driver", allow_single_file = True),
         "link_tools": attr.label_list(allow_files = True),
-        "native_libs": attr.label_list(allow_files = [".a", ".lib"]),
+        "native_libs": attr.label_list(allow_files = [".a", ".lib", ".tar"]),
         "mode": attr.string(mandatory = True, values = ["compiler", "--dev", "--release"]),
         "out": attr.string(mandatory = True),
         "srcs": attr.label_list(allow_files = [".blood", ".txt", ".json"]),

@@ -13,7 +13,7 @@ priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer
         current.notice = ""
         return
     }
-    let next = Chat { cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
+    let next = Chat { theme: configured_theme(settings), cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
     let options = e.defaults.options.clone()
     if options.tool.is_empty() && options.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
         options.tool = selected.code_mode.clone() ?? ""
@@ -51,6 +51,11 @@ priv fn setting_lines(menu: SettingPicker, mut rows: Vec<str>) {
 }
 
 priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if name == "theme" {
+        s.theme = save_theme(e.defaults.home, arg)?
+        s.feed.push("Theme · ${s.theme}")
+        return
+    }
     let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
     defer e.ready.push_linear(move lane)
     if name == "rename" {
@@ -109,6 +114,11 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { rustl
             let i = resolve(rows, arg) ?? fail provider_error("Missing or ambiguous session prefix")
             switch_chat(mut e, mut s, rows[i])?
         }
+        "theme" if arg.is_empty() => {
+            let values: Vec<str> = [s.theme.clone()]
+            for key in theme_names() { if key != s.theme { values.push(key.clone()) } }
+            s.choices = .Some(SettingPicker { name: "theme", values })
+        }
         "usage" => s.feed.push(chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
         "model" | "effort" if arg.is_empty() => {
             let current = if name == "model" { m.model.clone() } else { m.effort.clone() }
@@ -117,7 +127,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { rustl
             for value in options { if value != current { values.push(value.clone()) } }
             s.choices = .Some(SettingPicker { name: name.clone(), values })
         }
-        "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
+        "model" | "effort" | "rename" | "theme" => set_chat_option(mut e, mut s, name, arg)?
         "export" => {
             let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }
                 else if arg.starts_with("~/") {

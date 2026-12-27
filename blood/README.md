@@ -17,8 +17,18 @@ bazel run //blood:freehands -- --all        # terminal browser
 bazel run //blood:freehands -- --gui --all  # desktop browser
 ```
 
-Use `--home DIR` for a separate profile. The desktop preview requires native graphical
-support; the automated rendering tests encode a headless scene, not a live window.
+Use `--home DIR` for a separate profile. Phosphor Red (`phosphor-red`) is the
+Blood default in chat and both browsers. Existing `theme` values in `config.json`
+win; use `/theme` in chat to choose a palette or `/theme phosphor` for green.
+The reference application's default remains Midnight. Monochrome and ANSI-16
+terminals retain their native colors and reverse-video selection.
+
+On Linux, install the development packages for XCB, Wayland, xkbcommon,
+Fontconfig and FreeType, plus the HarfBuzz runtime and a Vulkan driver.
+Bazel supplies the WebGPU SDK, the static renderer and HarfBuzz headers.
+`//blood:test` checks the linked desktop symbols as well as the shared cell
+grid; CI does not need to open a graphics device.
+
 Enter opens the selected journal at its newest entry. Use ↑/↓ or Home/End to
 change entries, Page Up/Down to read longer entries, Enter to reload, and Esc
 to return. Only the current section and a byte index of valid rows are kept;

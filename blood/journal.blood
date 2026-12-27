@@ -104,11 +104,12 @@ priv fn draw_journal(mut j: Journal, name: str, mut v: tui.View<Action>) {
     if j.width != width || j.height != height { j.pages = [0]; j.width = width; j.height = height }
     let at = j.pages[j.pages.len() - 1]
     let body = j.section.body
+    let t = v.theme()
     let number = if j.offsets.is_empty() { 0u64 } else { j.selected + 1 }
     j.next = .None
     v.col(width: .Fill, height: .Fill) { mut v =>
-        v.text_untrusted("$number/${j.offsets.len()}  $name", dim: true)
-        v.text_untrusted(single(j.section.heading), bold: true)
+        v.text_untrusted("$number/${j.offsets.len()}  $name", foreground: t.quiet.foreground)
+        v.text_untrusted(single(j.section.heading), foreground: t.title.foreground, bold: true)
         for _ in 0..height.saturating_sub(3) {
             if at > body.len() { break }
             let line = ui.tokens.next_wrapped_line(body, width, mut at)
@@ -117,7 +118,7 @@ priv fn draw_journal(mut j: Journal, name: str, mut v: tui.View<Action>) {
         if at <= body.len() && height > 3 { j.next = .Some(at) }
         if height > 2 {
             let more = if j.next is .Some(_) { " ↓" } else { "" }
-            v.text("↑/↓ entries   PgUp/PgDn page ${j.pages.len()}$more   Enter reload   Esc back", dim: true)
+            v.text("↑/↓ entries   PgUp/PgDn page ${j.pages.len()}$more   Enter reload   Esc back", foreground: t.quiet.foreground)
         }
     }
 }

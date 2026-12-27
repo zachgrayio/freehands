@@ -78,9 +78,23 @@ pkg_files(
     prefix = "notices/rustls-ffi",
 )
 
+pkg_files(
+    name = "linux_gpu_notices",
+    srcs = ["@blood_wgpu_license//file", "@blood_harfbuzz//:COPYING"],
+    prefix = "notices",
+    renames = {
+        "@blood_wgpu_license//file": "wgpu-native/LICENSE.MIT",
+        "@blood_harfbuzz//:COPYING": "harfbuzz/COPYING",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 pkg_tar(
     name = "blood_preview",
-    srcs = [":preview_host", ":rustls_notices"] + _SHARED,
+    srcs = [":preview_host", ":rustls_notices"] + _SHARED + select({
+        "//bazel:linux_x86_64": [":linux_gpu_notices"],
+        "//conditions:default": [],
+    }),
     tags = ["manual"],
     visibility = ["//blood:__pkg__"],
 )

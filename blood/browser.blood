@@ -5,6 +5,7 @@ priv enum Action { Up, Down, First, Last, Open, PageUp, PageDown, Quit }
 
 priv struct Browser {
     priv home: str
+    priv theme: str = DEFAULT_THEME
     priv journal: Journal = Journal {}
     priv rows: Vec<Meta>
     priv selected: u64 = 0
@@ -41,25 +42,26 @@ priv fn draw(mut b: Browser, mut v: tui.View<Action>) {
         draw_journal(mut b.journal, label, mut v)
         return
     }
+    let t = v.theme()
     let height = v.height().to_u64()
     let page = std.num.max(height.saturating_sub(6), 1u64)
     let top = b.selected / page * page
     let end = std.num.min(top + page, b.rows.len())
     v.col(width: .Fill, height: .Fill) { mut v =>
-        v.text("Freehands   /   Sessions", bold: true)
-        if b.rows.is_empty() { v.text("No sessions yet.", dim: true) } else {
+        v.text("Freehands   /   Sessions", foreground: t.title.foreground, background: t.raised, width: .Fill, bold: true)
+        if b.rows.is_empty() { v.text("No sessions yet.", foreground: t.quiet.foreground) } else {
             for i in top..end {
                 let prefix = if i == b.selected { "› " } else { "  " }
-                v.text_untrusted("$prefix${title(b.rows[i])}", width: .Fill, reverse: i == b.selected)
+                v.text_untrusted("$prefix${title(b.rows[i])}", selection(t, i == b.selected))
             }
             if height >= 7 {
                 let m = b.rows[b.selected]
-                v.text_untrusted(m.cwd, dim: true)
+                v.text_untrusted(m.cwd, foreground: t.quiet.foreground)
                 v.text_untrusted("${m.model}   ${m.calls} calls   ${m.input} in   ${m.output} out")
-                v.text_untrusted(m.id, dim: true)
+                v.text_untrusted(m.id, foreground: t.quiet.foreground)
             }
         }
-        if height >= 3 { v.text("↑/↓ select   Enter journal   Esc quit", dim: true) }
+        if height >= 3 { v.text("↑/↓ select   Enter journal   Esc quit", foreground: t.quiet.foreground) }
     }
 }
 
@@ -80,6 +82,7 @@ priv fn handle(mut b: Browser, ev: terminal.Event) -> tui.Action needs { std.sys
 priv fn console(move b: Browser) -> u8 needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
     let config = tui.RunConfig { title: "Freehands" }
     let rt = tui.Runtime.new<Action>(80, 24, .Dark, terminal.caps_from_env(), config)
+    rt.set_theme(appearance(b.theme, rt.theme().depth))
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let inbox = std.sync.Channel.new<Action>(16)
@@ -126,6 +129,7 @@ priv fn desktop_event(mut d: Desktop, move action: Action, mut commands: ui.Cmds
 priv fn desktop(move b: Browser) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
     let d = Desktop { browser: move b, runtime: tui.Runtime.new<Action>(100, 32, .Dark, caps, tui.RunConfig {}) }
+    d.runtime.set_theme(appearance(d.browser.theme, caps.color))
     d.refresh()
     ui.app.run("Freehands", 800.0, 576.0, move d, desktop_draw,
         { mut state, move action, mut cmds => desktop_event(mut state, action, mut cmds) })

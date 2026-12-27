@@ -1,0 +1,41 @@
+namespace freehands
+
+test "Blood defaults to phosphor red but respects existing reference theme names" {
+    for json in ["{}", r#"{"theme":2}"#, r#"{"theme":"missing"}"#] {
+        assert configured_theme(std.json.Value.parse(json)?) == "phosphor-red"
+    }
+    for name in theme_names() {
+        assert configured_theme(std.json.Value.parse("{\"theme\":\"$name\"}")?) == name
+        let t = appearance(name, .Truecolor)
+        assert t.base != t.text.foreground && t.base != t.selected && t.base != t.quiet.foreground
+        let indexed = appearance(name, .C256)
+        assert indexed.base.to_term() is .Palette && indexed.base != indexed.text.foreground
+        assert selection(appearance(name, .Mono), true).reverse
+    }
+    assert appearance("phosphor", .Truecolor).text.foreground == tui.Color.hex(0x5cff8a)
+}
+
+test "changing theme preserves unrelated settings and refuses unknown colors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/config.json", r#"{"theme":"phosphor","foo":42}"#)?
+        assert save_theme("/home", "PAPER")? == "paper"
+        assert (try save_theme("/home", "missing")) is .Err
+        let cfg = config("/home")?
+        assert configured_theme(cfg) == "paper" && cfg.get("foo")?.as_u64() == .Some(42)
+    }
+}
+
+test "the shared browser grid paints red on ink including empty cells" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let b = Browser { home: "/home", rows: inventory("/home", .None)? }
+        let app = tui.TestApp.new<Action>(60, 12)
+        app.rt.set_theme(appearance(b.theme, .Truecolor))
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        let grid = app.rt.grid
+        assert terminal.unpack_fg(terminal.cell(grid, 0, 0).b) == terminal.hex_color(0xff465d)
+        assert terminal.unpack_bg(terminal.cell(grid, 0, 1).b) == terminal.hex_color(0xff465d)
+        assert terminal.unpack_bg(terminal.cell(grid, 59, 11).b) == terminal.hex_color(0x090204)
+    }
+}

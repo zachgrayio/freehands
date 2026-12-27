@@ -1,5 +1,7 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//code_modes:providers.bzl", "MODES")
 load(":build.bzl", "blood_build")
 
@@ -94,14 +96,72 @@ SOURCES = glob(["*.blood"])
     visibility = ["//tools/distribution:__pkg__"],
 ) for item in ["static", "licenses"]]
 
+# The two upstream staticlibs carry different Rust standard libraries. Rename
+# the personality definition *and its references* only inside wgpu. Do not allow
+# multiply-defined symbols or route exceptions across those runtimes.
+genrule(
+    name = "wgpu_static",
+    srcs = ["@blood_wgpu_linux//:lib/libwgpu_native.a"],
+    outs = ["libwgpu_native.a"],
+    cmd = "$(location @llvm//tools:llvm-objcopy) --redefine-sym rust_eh_personality=wgpu_rust_eh_personality $< $@",
+    tools = ["@llvm//tools:llvm-objcopy"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_files(
+    name = "webgpu_headers",
+    srcs = ["@blood_wgpu_linux//:headers"],
+    prefix = "pkg/ui/linux/webgpu",
+)
+
+pkg_files(
+    name = "text_headers",
+    srcs = ["@blood_harfbuzz//:headers"],
+    prefix = "pkg/ui/linux",
+)
+
+# Desktop systems have the runtime SONAME without the -dev symlink.
+genrule(
+    name = "harfbuzz_link",
+    outs = ["libharfbuzz.so"],
+    cmd = "echo 'INPUT ( libharfbuzz.so.0 )' >$@",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_files(
+    name = "gpu_libs",
+    srcs = [":wgpu_static", ":harfbuzz_link"],
+    prefix = "pkg/ui/linux/lib",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_tar(
+    name = "desktop_sdk",
+    srcs = [":webgpu_headers", ":text_headers", ":gpu_libs"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+NATIVE = [":rustls_static"] + select({
+    "//bazel:linux_x86_64": [":desktop_sdk"],
+    "//conditions:default": [],
+})
+
+config_setting(
+    name = "release",
+    values = {"compilation_mode": "opt"},
+)
+
 blood_build(
     name = "host",
     out = "freehands-blood.exe",
     compiler = ":compiler",
-    mode = "--dev",
+    mode = select({
+        ":release": "--release",
+        "//conditions:default": "--dev",
+    }),
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
-    native_libs = [":rustls_static"],
+    native_libs = NATIVE,
     srcs = SOURCES + ["//src:request_templates", "//src:session/models.json"],
     visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
 )
@@ -112,14 +172,36 @@ native_binary(
     src = ":host",
 )
 
+# Upstream deliberately compiles a no-window stub when headers are missing.
+# Check the actual application on agents without a display.
+genrule(
+    name = "desktop_link_check",
+    srcs = [":host"],
+    outs = ["desktop_symbols.txt"],
+    cmd = """
+        $(location @llvm//tools:llvm-nm) $< >$@
+        for symbol in wgpuCreateInstance hb_shape xcb_create_window_aux_checked; do
+            grep -w "$$symbol" $@ >/dev/null || { echo "Missing Linux desktop symbol: $$symbol" >&2; exit 1; }
+        done
+    """,
+    tools = ["@llvm//tools:llvm-nm"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 native_test(
     name = "test",
     size = "medium",
     args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", ":host"]] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
         "//conditions:default": [],
-    }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath //tests:tree_fixture)", "$(rlocationpath //code_modes/javascript:freehands_javascript)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
-    data = ["@blood_source//file", ":compiler", ":host", ":rustls_static", "//tests:tree_fixture", "//code_modes/javascript:freehands_javascript"] + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],
+    }) + ["$(rlocationpath :rustls_static)"] + select({
+        "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath //tests:tree_fixture)", "$(rlocationpath //code_modes/javascript:freehands_javascript)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
+    data = ["@blood_source//file", ":compiler", ":host", "//tests:tree_fixture", "//code_modes/javascript:freehands_javascript"] + NATIVE + select({
+        "//bazel:linux_x86_64": [":desktop_link_check"],
+        "//conditions:default": [],
+    }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],
     src = ":driver",
 )
 

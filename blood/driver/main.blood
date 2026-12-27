@@ -79,6 +79,10 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     let name = if std.os.target() is .Windows { "rustls.lib" } else { "librustls.a" }
     let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources], manifest)?)?, std.path.join(lib, name))?
     sources += 1
+    if std.os.target() is .Linux {
+        execute(tar, ["-xf", input(args[sources], manifest)?], cwd, env)?
+        sources += 1
+    }
     if operation == "test" {
         env.push("FH_TEST_HOST=${input(args[4], manifest)?}")
         env.push("FH_TEST_TREE=${input(args[sources], manifest)?}")

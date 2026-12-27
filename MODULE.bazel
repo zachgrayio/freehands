@@ -329,11 +329,11 @@ crate.annotation(
 )
 
 # Blood host preview. The release seed builds the pinned fork, not the application.
-blood_revision = "0cc9bfbe34ebe9e7b4520c7fdf7356365729e0b8"
+blood_revision = "b597311ce90da2640a93a6b370f335e0180e868d"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "b14d746b667759ebb16e2a94454b43b77ae01a85180cf2b598ad913129304b56",
+    sha256 = "6b909ac555257c73a4baadc1aa00d3e86d71785fa35e58c79e0802c47f6ff77e",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(
@@ -370,3 +370,32 @@ filegroup(
     "macos": ("arm64-macos", "46fe2e89a2f42be5b5d92025c20b3da491f125fef991a097849c896d1e4a5b0f"),
     "windows": ("x86_64-windows", "0f35d0413736b377e32ed0e7f32020fec65275518244db1f8d47fd960d3015c0"),
 }.items()]
+
+# pkg/ui's Linux host probes for the renderer and text headers at compile time.
+# Absent headers otherwise produce a successful build with a stub window.
+http_archive(
+    name = "blood_wgpu_linux",
+    urls = ["https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"],
+    sha256 = "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a",
+    build_file_content = """
+exports_files(["lib/libwgpu_native.a"])
+filegroup(name = "headers", srcs = glob(["include/webgpu/*.h"]), visibility = ["//visibility:public"])
+""",
+)
+http_file(
+    name = "blood_wgpu_license",
+    urls = ["https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.MIT"],
+    sha256 = "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4",
+    downloaded_file_path = "LICENSE.MIT",
+)
+http_archive(
+    name = "blood_harfbuzz",
+    urls = ["https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/2.7.4"],
+    type = "tar.gz",
+    strip_prefix = "harfbuzz-2.7.4",
+    sha256 = "daff8a4003ac420a8550760ed303ce33b310c8ea17b7f15b307d1969cabcebcb",
+    build_file_content = """
+exports_files(["COPYING"])
+filegroup(name = "headers", srcs = glob(["src/hb*.h"]), visibility = ["//visibility:public"])
+""",
+)

@@ -1,0 +1,75 @@
+/// Semantic colors in src/bin/freehands/ui/shared/theme.rs order. Keep RGB
+/// until the terminal depth is known; desktop uses the same truecolor grid.
+namespace freehands
+
+priv const DEFAULT_THEME: str = "phosphor-red"
+
+priv fn theme_names() -> Vec<str> {
+    ["phosphor-red", "phosphor", "light", "dark", "midnight", "dracula", "slate", "grove", "paper"]
+}
+
+priv fn configured_theme(cfg: std.json.Value) -> str {
+    let name = (cfg.get("theme") ?? return DEFAULT_THEME).as_str() ?? return DEFAULT_THEME
+    let key = name.lower()
+    if theme_names().contains(key) { key } else { DEFAULT_THEME }
+}
+
+priv fn save_theme(home: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = name.lower()
+    if !theme_names().contains(key) { fail provider_error("Unknown theme: $name") }
+    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    defer release(move lock)
+    let next = replace_key(config(home)?, "theme", .Some(.Str { value: key.clone() }))
+    std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(next))?
+    key
+}
+
+priv fn swatch(depth: terminal.ColorDepth, hex: u32) -> tui.Color {
+    if depth == .C256 {
+        return tui.Color.palette(terminal.rgb_to_ansi256_euclidean((hex >> 16).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8()))
+    }
+    tui.Color.hex(hex)
+}
+
+priv fn appearance(name: str, depth: terminal.ColorDepth) -> tui.Theme {
+    let mode: ui.tokens.Theme = if name == "light" || name == "paper" { .Light } else { .Dark }
+    let t = tui.Theme.from(mode, depth)
+    // The terminal owns the low-color palette. Keep reverse video for selection
+    // and avoid mapping both the text and its background to the same index.
+    if depth == .Mono || depth == .C16 { return t }
+    // base, panel, edge, text, muted, accent, code, good, warn, error
+    let rgb: [u32; 10] = match name {
+        "phosphor" => [0x020803, 0x04120a, 0x1d6b33, 0x5cff8a, 0x2fc45a, 0x39ff6a, 0x7dffd4, 0xa8ffc4, 0xffb000, 0xff6a4d]
+        "light" => [0xffffff, 0xf5f5f5, 0xd4d4d4, 0x0a0a0a, 0x737373, 0x262626, 0x1d4ed8, 0x15803d, 0xa16207, 0xb91c1c]
+        "dark" => [0x0a0a0a, 0x171717, 0x404040, 0xfafafa, 0xa1a1a1, 0xe5e5e5, 0x93c5fd, 0x86efac, 0xfcd34d, 0xf87171]
+        "midnight" => [0x0c0915, 0x171323, 0x403653, 0xfafafa, 0xb6afcb, 0xaa8aff, 0xd4c5ff, 0x74e5b1, 0xffd080, 0xff929e]
+        "dracula" => [0x282a36, 0x343746, 0x525570, 0xf8f8f2, 0xa3abd0, 0xbd93f9, 0x8be9fd, 0x50fa7b, 0xf1fa8c, 0xff5555]
+        "slate" => [0x14161a, 0x1f2430, 0x424c5e, 0xe2e8f0, 0x94a3b8, 0x38bdf8, 0x93d6fa, 0x5ee0ad, 0xfacc65, 0xfb818b]
+        "grove" => [0x101c1a, 0x1b302b, 0x425e56, 0xe1eee6, 0x9bbab1, 0x69e1bc, 0xc3df95, 0x94e18b, 0xf8c471, 0xff9387]
+        "paper" => [0xfaf8f2, 0xe6ebf2, 0xa0aabd, 0x242a39, 0x596579, 0x115aae, 0x6049a1, 0x087249, 0x9a5400, 0xb02c45]
+        _ => [0x090204, 0x1c080e, 0x873043, 0xff9198, 0xe56d7b, 0xff465d, 0xffbac1, 0xffd5ce, 0xffb000, 0xff7653]
+    }
+    t.base = swatch(depth, rgb[0])
+    t.raised = swatch(depth, rgb[1])
+    t.sunken = t.raised
+    t.overlay = t.raised
+    t.border = swatch(depth, rgb[2])
+    t.text.foreground = swatch(depth, rgb[3])
+    t.quiet.foreground = swatch(depth, rgb[4])
+    t.faint = t.quiet
+    t.accent.foreground = swatch(depth, rgb[5])
+    t.title.foreground = t.accent.foreground
+    t.selected = t.accent.foreground
+    t.border_focus = t.accent.foreground
+    t.link.foreground = swatch(depth, rgb[6])
+    t.ok.foreground = swatch(depth, rgb[7])
+    t.warn.foreground = swatch(depth, rgb[8])
+    t.danger.foreground = swatch(depth, rgb[9])
+    t
+}
+
+priv fn selection(t: tui.Theme, active: bool) -> tui.TextOptions {
+    if !active { return tui.TextOptions { foreground: t.text.foreground, width: .Fill } }
+    if t.depth == .Mono || t.depth == .C16 { return tui.TextOptions { width: .Fill, reverse: true } }
+    tui.TextOptions { width: .Fill, foreground: t.base, background: t.selected, bold: true }
+}

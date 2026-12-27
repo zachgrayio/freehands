@@ -59,19 +59,20 @@ priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
 }
 
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
-    if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), mut v); return }
+    if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
+    let t = appearance(s.theme, v.color_depth())
     if s.sid.is_empty() || s.pending is .Some(_) {
         let root = if s.pending is .Some(row) { row.cwd.clone() } else { s.folder.root.clone() }
-        v.col(width: .Fill, height: .Fill) { mut v =>
-            v.text("Freehands   /   Folder trust", bold: true)
-            v.text("Trust this folder?", bold: true)
-            v.text_untrusted(root, dim: true)
+        v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+            v.text("Freehands   /   Folder trust", foreground: t.title.foreground, bold: true)
+            v.text("Trust this folder?", foreground: t.title.foreground, bold: true)
+            v.text_untrusted(root, foreground: t.quiet.foreground)
             v.text("Tools run without a sandbox in either mode.")
-            v.text("Trust also loads the project's instructions, skills and commands.", dim: true)
+            v.text("Trust also loads the project's instructions, skills and commands.", foreground: t.quiet.foreground)
             v.text(" Y    Trust this folder")
             v.text(" N    Skip project instructions")
             v.text(" Esc  Exit")
-            v.text_untrusted(s.notice)
+            v.text_untrusted(s.notice, foreground: t.warn.foreground)
         }
         return
     }
@@ -103,9 +104,14 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     let count = std.num.min(height / 2, s.draft.line_count())
     let page = height.saturating_sub(count + 1)
     s.draft.sync_scroll(width.to_u16(), count.to_u16())
-    v.col(width: .Fill, height: .Fill) { mut v =>
-        for i in rows.len().saturating_sub(page)..rows.len() { v.text_untrusted(rows[i]) }
-        tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { height: .Fixed { cells: count.to_u16() } })
-        v.text_untrusted(s.context, dim: true)
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        for i in rows.len().saturating_sub(page)..rows.len() {
+            let banner = i == 0
+            let color = if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
+                else if rows[i].starts_with("› ") { t.link.foreground } else { t.text.foreground }
+            v.text_untrusted(rows[i], width: .Fill, foreground: color, background: if banner { t.raised } else { t.base }, bold: banner)
+        }
+        tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
+        v.text_untrusted(s.context, foreground: t.quiet.foreground)
     }
 }

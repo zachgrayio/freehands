@@ -259,7 +259,7 @@ priv fn run(o: Options, home: str) -> u8 needs { rustls.Native, std.sys.Dns, Cen
         let _ = std.sys.Stdio.write_out_or_broken_pipe(list(rows, o))?
         return 0
     }
-    let browser = Browser { rows, home: home.clone() }
+    let browser = Browser { rows, home: home.clone(), theme: configured_theme(config(home)?) }
     if o.command == .Gui { return desktop(move browser) }
     if !std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Expected a terminal; try sessions list"); return 2 }
     console(move browser)
