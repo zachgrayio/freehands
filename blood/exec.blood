@@ -239,7 +239,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let stored = r.meta.mode == .Api
-    let prompt = solo_prompt(modes, r.dir, jobs.env, r.meta.mode) ?? fail ModelError.Worker
+    let prompt = modes.chat_prompt.clone() ?? (solo_prompt(modes, r.dir, jobs.env, r.meta.mode) ?? fail ModelError.Worker)
     let tools: Vec<std.json.Value> = []
     while books.slots.len_linear() < modes.modes.len() { books.slots.push_linear(.None) }
     for p in modes.modes {

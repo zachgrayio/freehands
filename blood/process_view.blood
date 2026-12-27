@@ -1,0 +1,70 @@
+/// Console-only reports. The monitor owns all OS handles. Never reconstruct
+/// ownership or signal a process from a sampled PID or a worker launch hint.
+namespace freehands
+
+priv struct ProcessPage {
+    priv open: bool = false
+    priv active: bool = false
+    priv scroll: u64 = 0
+    priv height: u64 = 1
+    priv current: Option<Running> = .None
+    priv history: std.VecDeque<Running> = std.VecDeque.new()
+}
+
+priv fn observe_foreground(mut page: ProcessPage, move report: Running) {
+    if !report.finished { page.current = .Some(move report); return }
+    page.current = .None
+    if page.history.len() >= 32 { let _ = page.history.pop_back() }
+    page.history.push_front(move report)
+}
+
+priv fn process_key(mut page: ProcessPage, code: u32) {
+    if code == terminal.KEY_ESCAPE { page.open = false }
+    if code == terminal.KEY_UP { page.scroll = page.scroll.saturating_sub(1) }
+    if code == terminal.KEY_DOWN { page.scroll = page.scroll.saturating_add(1) }
+    if code == terminal.KEY_PAGE_UP { page.scroll = page.scroll.saturating_sub(page.height) }
+    if code == terminal.KEY_PAGE_DOWN { page.scroll = page.scroll.saturating_add(page.height) }
+    if code == terminal.KEY_HOME { page.scroll = 0 }
+    if code == terminal.KEY_END { page.scroll = std.u64.MAX }
+    if code == 97 { page.active = !page.active; page.scroll = 0 }
+}
+
+priv fn utilization(value: Option<f64>) -> str {
+    if value is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n, 1)}%" } else { "—" }
+}
+
+priv fn process_lines(task: Running, mut rows: Vec<str>) {
+    let state = if task.finished { "Done" } else { "Running" }
+    let cpu = utilization(task.report.cpu)
+    let ram = utilization(task.report.ram)
+    rows.push("  $state  CPU $cpu  RAM $ram  ${task.command}")
+    for p in task.report.members {
+        let memory = if p.bytes is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1048576.0, 1)} MiB" } else { "—" }
+        let parent = if p.parent is .Some(id) { " ← $id" } else { "" }
+        let status = if p.running { "live" } else { "exit" }
+        let name = p.command.clone() ?? p.image.clone()
+        rows.push("    $status  ${p.pid}$parent  ${utilization(p.cpu)}  $memory  $name")
+    }
+}
+
+priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let lines: Vec<str> = []
+    if page.current is .Some(active) { process_lines(active, mut lines) }
+    if !page.active {
+        for i in 0..page.history.len() { process_lines(page.history.get(i) ?? continue, mut lines) }
+    }
+    if lines.is_empty() { lines.push("  No sampled foreground commands") }
+    page.height = v.height().to_u64().saturating_sub(2)
+    page.scroll = std.num.min(page.scroll, lines.len().saturating_sub(page.height))
+    let filter = if page.active { "Active" } else { "All" }
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.text("  Processes · $filter · Foreground", width: .Fill, foreground: t.title.foreground, background: t.raised, bold: true)
+        v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+            for i in page.scroll..std.num.min(lines.len(), page.scroll + page.height) {
+                v.text_untrusted(lines[i], foreground: if lines[i].starts_with("    ") { t.text.foreground } else { t.link.foreground })
+            }
+        }
+        let stop = if busy { "Ctrl+C interrupt · " } else { "" }
+        v.text("  ${stop}A active/all · ↑/↓ scroll · Esc chat", foreground: t.quiet.foreground)
+    }
+}

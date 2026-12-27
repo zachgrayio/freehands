@@ -382,3 +382,11 @@ model turn the sheet is read-only; Ctrl+C interrupts the turn.
 [Chat](../docs/images/blood/chat.png) · [Starlark](../docs/images/blood/worksheet.png) ·
 [DuckDB](../docs/images/blood/sql.png) · [Desktop journal](../docs/images/blood/desktop.png).
 These Linux captures use a scripted local Responses exchange and real workers.
+
+`/context` shows the registered prompt and the saved SELF input, not the
+public journal. Use ↑/↓, Home/End and Page Up/Down. Delete then `y` removes
+an item and its paired tool record if any. Esc cancels. The original remains
+available for server rejection rollback. During turns and in API memory the
+inspector is read-only. `/processes` and `/subprocesses` show sampled
+foreground commands from this console session; `a` filters to active work.
+These reports are display data, never handles for stopping a process.

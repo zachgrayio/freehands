@@ -44,13 +44,18 @@ priv fn submit_watched(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: 
         if cancelled { 0u64 } else { std.num.min(wait, INTERRUPT_SLICE) }
     })
     live.finished = true
-    let _ = update(live)
     let samples = latest(meter.history)
     record_resources(session, command, output, start, samples)
     match move result {
-        .Err(error) => fail error
+        .Err(error) => {
+            live.report = process_report(samples, meter.commands, leader, [], true)
+            let _ = update(live)
+            fail error
+        }
         .Ok(done) => {
             let report = process_report(samples, meter.commands, leader, done.completed.launches, true)
+            live.report = report.clone()
+            let _ = update(live)
             (move done, move report)
         }
     }

@@ -23,6 +23,7 @@ priv struct ExecOptions {
 priv struct Route {
     priv modes: Vec<Plugin> = []
     priv interactive: bool = false
+    priv chat_prompt: Option<str> = .None
     priv auto: bool
 }
 
@@ -131,7 +132,8 @@ priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: b
 priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
     let child = launch_worker(p, dir, dir, env, 10, false, false)?
     defer std.sys.IoChild.abort(move child)
-    let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false })?)?
+    let end = std.sys.Clock.now().saturating_add(10_000_000_000)
+    let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", end, { => false })?)?
     if !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
     reply.instructions
 }

@@ -1687,3 +1687,47 @@ async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_ca
     term.until("Parse error").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn context_delete_is_confirmed_paired_and_reversible() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let (home, work) = (home.path(), work.path());
+    let open = |id| Session::open(home, work, Mode::Local, "model".into(), "low".into(), id);
+    let mut session = open(None)?;
+    let id = session.meta.id.clone();
+    let dir = session.dir.clone();
+    let user = freehands::session::message("user", "Only keep this question");
+    session.journal("user", "Only keep this question").await?;
+    session.push(user.clone());
+    session.push(json!({"type":"function_call","name":"bash","call_id":"old"}));
+    session.push(freehands::session::tool_output("old", "PastResult"));
+    session.save().await?;
+    drop(session);
+    let transcript = dir.join("transcript.json");
+    let original = fs::read(&transcript)?;
+    let journal = fs::read(dir.join("journal.jsonl"))?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(work, home, &["--resume", &id, "--tool", "bash"]).await?;
+    term.skip_project().await;
+    term.type_keys("/context\r");
+    term.until("PastResult").await;
+    term.type_keys("\x1b[3~");
+    term.until("Delete call AND output").await;
+    term.type_keys("\x1b");
+    term.until_gone("Delete call AND output").await;
+    assert_eq!(fs::read(&transcript)?, original);
+    term.type_keys("\x1b[3~");
+    term.until("Delete call AND output").await;
+    term.type_keys("y");
+    term.until("Saved transcript.json").await;
+    let doc: Value = serde_json::from_slice(&fs::read(&transcript)?)?;
+    assert_eq!(doc["items"], json!([user]));
+    assert_eq!(fs::read(dir.join("journal.jsonl"))?, journal);
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    assert!(open(Some(&id))?.rollback());
+    Ok(())
+}

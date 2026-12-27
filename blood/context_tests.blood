@@ -1,0 +1,50 @@
+namespace freehands
+
+test "context inspector selects newest and displays instructions and tool code separately" {
+    provide { std.sys.MemFs } {
+        let call = std.json.Value.parse(r#"{"type":"function_call","name":"javascript","call_id":"read","arguments":"{\"code\":\"1+2\",\"description\":\"compute\"}"}"#)?
+        let prefix = SavedPrefix { items: [message("user", "question"), call, std.json.Value.parse(RESULT)?] }
+        publish_history("/", mut prefix)?
+        let page = context_view("/", "original instructions")?
+        assert page.selected == 3 && page.rows.len() == 4 && page.revision == prefix.live
+        assert page.rows[0].body == "original instructions" && page.rows[1].body == "question"
+        assert page.rows[2].paired && page.rows[2].body == "compute\n\n1+2"
+        assert page.rows[3].paired && page.rows[3].body == "data"
+    }
+}
+
+test "context deletion removes either half as a pair, invalidates continuation and retains one rollback" {
+    for index in [1u64, 2u64] {
+        provide { std.sys.MemFs } {
+            let user = message("user", "question")
+            let prefix = SavedPrefix { items: [user.clone(), std.json.Value.parse(CALL)?, std.json.Value.parse(RESULT)?] }
+            publish_history("/", mut prefix)?
+            let original = prefix.items.clone()
+            let before = prefix.live ?? fail Broken.Document
+            remove_context_item("/", .Local, mut prefix, index, before)?
+            assert prefix.items == [user] && prefix.edits == 1
+            assert (try remove_context_item("/", .Local, mut prefix, 0, before)) is .Err(_)
+            remove_context_item("/", .Local, mut prefix, 0, prefix.live ?? fail Broken.Document)?
+            let reopened = resume_prefix("/")?
+            assert reopened.items.is_empty() && rollback_edit(mut reopened) && reopened.items == original
+        }
+    }
+}
+
+test "context deletion rejects API mode, pending recovery, stale bytes and mismatched in-memory items" {
+    provide { std.sys.MemFs } {
+        let prefix = SavedPrefix { items: [message("user", "first")] }
+        publish_history("/", mut prefix)?
+        let before = prefix.live ?? fail Broken.Document
+        assert (try remove_context_item("/", .Api, mut prefix, 0, before)) is .Err(_)
+        prefix.items.push(message("user", "pending"))
+        assert (try remove_context_item("/", .Local, mut prefix, 0, before)) is .Err(_)
+        prefix.items = [message("user", "different")]
+        assert (try remove_context_item("/", .Local, mut prefix, 0, before)) is .Err(_)
+        prefix.items = [message("user", "first")]
+        let edited = "${doc_bytes(prefix.items)?}\n"
+        std.sys.write_text("/transcript.json", edited)?
+        assert (try remove_context_item("/", .Local, mut prefix, 0, before)) is .Err(_)
+        assert std.sys.Fs.read_text("/transcript.json")? == edited && prefix.saved == 1 && prefix.fallback is .None
+    }
+}

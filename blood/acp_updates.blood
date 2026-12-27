@@ -11,6 +11,7 @@ priv enum TurnEvent {
     Text { text: str, thought: bool },
     Tool { title: str },
     Preview { text: str },
+    Foreground { sample: Running },
     ToolEnd { title: str, output: str, cell: CellDisplay },
     Checked { id: u64, status: str },
     Usage { used: u64, size: u64 },

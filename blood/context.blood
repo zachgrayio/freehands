@@ -1,0 +1,168 @@
+/// src/bin/freehands/ui/inspector/transcript.rs and Session::remove_context_item.
+/// Indices refer to an immutable, fingerprinted view, not the live lane.
+namespace freehands
+
+priv struct ContextRow {
+    priv label: str
+    priv body: str
+    priv paired: bool = false
+}
+
+priv struct ContextView {
+    priv title: str = "Context"
+    priv rows: Vec<ContextRow> = []
+    priv revision: Option<[u8; 32]> = .None
+    priv selected: u64 = 0
+    priv scroll: u64 = 0
+    priv page: u64 = 1
+    priv confirm: bool = false
+    priv notice: str = ""
+}
+
+priv fn item_text(item: std.json.Value) -> str {
+    if item.get_view("content") is .Some(parts) && parts.is_array() {
+        let lines: Vec<str> = []
+        for i in 0..parts.len() { lines.push(field(parts.at_view(i) ?? continue, "text")) }
+        return std.text.join(lines, "\n")
+    }
+    for key in ["content", "arguments", "output", "name"] {
+        if item.get_view(key) is .Some(value) && value.as_str() is .Some(text) { return text }
+    }
+    ""
+}
+
+priv fn context_row(item: std.json.Value, number: u64) -> ContextRow {
+    let name = field(item, "name")
+    if name.is_empty() { name = field(item, "role") }
+    if name.is_empty() { name = field(item, "type") }
+    let body = item_text(item)
+    let summary = ""
+    if (try std.json.Value.parse(field(item, "arguments"))) is .Ok(args) {
+        summary = field(args, "description")
+        let code = field(args, "code")
+        if code.is_empty() { code = field(args, "command") }
+        if !code.is_empty() { body = if summary.is_empty() { code.clone() } else { "$summary\n\n$code" } }
+        else { body = std.json.encode_pretty(args) }
+    } else if (try std.json.Value.parse(body)) is .Ok(value) && (value.is_object() || value.is_array()) {
+        body = std.json.encode_pretty(value)
+    }
+    let text = tool_title(if summary.is_empty() { body } else { summary })
+    let paired = item.get_view("call_id") is .Some(id) && id.as_str_view() is .Some(_)
+    ContextRow { label: "$number  $name  $text", body, paired }
+}
+
+priv fn context_view(dir: str, prefix: str) -> ContextView needs { std.sys.Fs } fails { std.sys.IoError } {
+    let view = ContextView {}
+    view.rows.push(ContextRow { label: "Instructions · read only", body: prefix.clone() })
+    let data = checkpoint(dir, "transcript.json") ?? fail provider_error("Expected regular transcript.json")
+    if data is .Some(bytes) {
+        let doc = document(bytes.view_of()) ?? fail provider_error("Expected transcript items")
+        view.revision = .Some(std.crypto.sha256(bytes.view_of()))
+        for i in 0..doc.items.len() { view.rows.push(context_row(doc.items[i], i + 1)) }
+        view.selected = doc.items.len()
+    }
+    view
+}
+
+priv fn remove_context_item(dir: str, mode: Mode, mut prefix: SavedPrefix, index: u64, revision: [u8; 32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if mode != .Local { fail provider_error("Server-managed context is read-only") }
+    if prefix.saved != prefix.items.len() || prefix.live != .Some(revision) { fail provider_error("Context changed. Reload before deleting.") }
+    if index >= prefix.items.len() { fail provider_error("Missing context item") }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(child_path(dir, "transcript.json"), 32 << 20)?
+    let doc = document(data.view_of()) ?? fail provider_error("Expected transcript items")
+    if doc.items != prefix.items { fail provider_error("Saved and active context differ. Finish recovery before deleting.") }
+    let pair = (try prefix.items[index].get("call_id")).ok()
+    let edited: Vec<std.json.Value> = []
+    for i in 0..prefix.items.len() {
+        if i == index { continue }
+        if pair is .Some(value) && value.as_str_view() is .Some(_) && (try prefix.items[i].get("call_id")).ok() == .Some(value.clone()) { continue }
+        edited.push(prefix.items[i].clone())
+    }
+    // Keep the original in-memory prefix until both publication guards pass.
+    let next = prefix.clone()
+    let tail = edited.len()
+    install_edit(mut next, move edited, prefix.saved, tail)
+    next.edits += 1
+    publish_history(dir, mut next)?
+    prefix = next
+}
+
+priv fn delete_selected(mut e: Dispatcher, mut view: ContextView) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if view.selected == 0 || view.selected >= view.rows.len() { return }
+    let revision = view.revision ?? return
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Read only during turn")
+    defer e.ready.push_linear(move lane)
+    remove_context_item(lane.record.dir, lane.record.meta.mode, mut lane.prefix, view.selected - 1, revision)?
+    lane.socket_state.parent = .None
+    let fresh = context_view(lane.record.dir, view.rows[0].body)?
+    fresh.selected = std.num.min(view.selected, fresh.selected)
+    fresh.notice = "Saved transcript.json · chat history unchanged"
+    view = fresh
+}
+
+priv fn inspect_context(e: Dispatcher, mut s: Chat) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = child_path(e.defaults.home, "sessions")
+    let meta = metadata(root, s.sid) ?? fail provider_error("Session unavailable")
+    let page = if meta.mode == .Api {
+        ContextView { title: "Server-managed history · ${meta.context} input tokens · no editable transcript" }
+    } else { context_view(child_path(root, s.sid), e.defaults.modes.chat_prompt ?? "")? }
+    s.transcript = .Some(page)
+}
+
+priv fn context_key(mut e: Dispatcher, mut s: Chat, code: u32) needs { std.sys.Fs } {
+    let v = s.transcript.take() ?? return
+    if v.confirm {
+        v.confirm = false
+        if code == 121 && s.started is .None {
+            delete_selected(mut e, mut v) catch { std.sys.IoError { path, .. } => v.notice = path }
+        }
+    } else if code == terminal.KEY_ESCAPE { return }
+    else if !v.rows.is_empty() {
+        let last = v.rows.len() - 1
+        let before = v.selected
+        if code == terminal.KEY_UP { v.selected = before.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { v.selected = std.num.min(last, before + 1) }
+        if code == terminal.KEY_HOME { v.selected = 0 }
+        if code == terminal.KEY_END { v.selected = last }
+        if code == terminal.KEY_PAGE_UP { v.scroll = v.scroll.saturating_sub(v.page) }
+        if code == terminal.KEY_PAGE_DOWN { v.scroll += v.page }
+        if before != v.selected { v.scroll = 0; v.notice = "" }
+        if s.started is .None && v.selected > 0 && (code == terminal.KEY_DELETE || code == terminal.KEY_ENTER) { v.confirm = true }
+    }
+    s.transcript = .Some(v)
+}
+
+priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let height = v.height().to_u64().saturating_sub(3)
+    let width = v.width().to_u64()
+    let list = if width >= 52 { width / 3 } else { 0u64 }
+    let start = page.selected.saturating_sub(height.saturating_sub(1))
+    page.page = std.num.max(1u64, height.saturating_sub(1))
+    let body: Vec<str> = []
+    if !page.rows.is_empty() {
+        chat_tail(page.rows[page.selected].body, std.num.max(1u64, width.saturating_sub(list)), mut body)
+    }
+    page.scroll = std.num.min(page.scroll, body.len().saturating_sub(height))
+    let note = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
+        else if !page.confirm { page.notice.clone() }
+        else if page.rows[page.selected].paired { "Delete call AND output from transcript.json? Esc cancels. Chat history stays." }
+        else { "Delete from transcript.json? Esc cancels. Chat history stays." }
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.text_untrusted(page.title, foreground: t.title.foreground, bold: true)
+        v.row(width: .Fill, height: .Fixed { cells: height.to_u16() }) { mut v =>
+            if list > 0 {
+                v.col(width: .Fixed { cells: list.to_u16() }, clip: true, height: .Fill, background: t.raised) { mut v =>
+                    for i in start..std.num.min(start + height, page.rows.len()) {
+                        v.text_untrusted(page.rows[i].label, selection(t, i == page.selected))
+                    }
+                }
+            }
+            v.col(width: .Fill, clip: true, height: .Fill) { mut v =>
+                for i in page.scroll..std.num.min(page.scroll + height, body.len()) { v.text_untrusted(body[i], foreground: t.text.foreground) }
+            }
+        }
+        v.text_untrusted(note, foreground: t.warn.foreground)
+        let action = if page.confirm { "Confirm delete (Y)" } else if !busy && page.selected != 0 { "Delete item…" } else { "" }
+        v.text("$action  ↑/↓ item · PgUp/Dn read · Esc chat", foreground: t.quiet.foreground)
+    }
+}

@@ -13,6 +13,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Tool { title } => { s.activity = title; s.streaming = .None }
         .Preview { text } => s.preview = text
+        .Foreground { sample } => observe_foreground(mut s.processes, move sample)
         .Checked { id, status } => {
             if s.worksheet is .Some(i) && s.sheets[i].check == .Some(id) {
                 s.sheets[i].diagnostic = status
@@ -80,6 +81,13 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
     let t = appearance(s.theme, v.color_depth())
+    if s.processes.open { draw_processes(mut s.processes, s.started is .Some(_), t, mut v); return }
+    if s.transcript.take() is .Some(page) {
+        let active = page
+        draw_context(mut active, s.started is .Some(_), t, mut v)
+        s.transcript = .Some(active)
+        return
+    }
     if s.sid.is_empty() || s.pending is .Some(_) {
         let root = if s.pending is .Some(row) { row.cwd.clone() } else { s.folder.root.clone() }
         v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>

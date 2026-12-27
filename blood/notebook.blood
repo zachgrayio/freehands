@@ -119,7 +119,20 @@ priv fn tool_title(text: str) -> str {
     title[0..end].clone()
 }
 
-priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0, fresh: bool = true) -> CellResult needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+    if jobs.editor is .Some(u) && u.console {
+        let sink = u.out.share()
+        defer std.sync.Sink.release(move sink)
+        let (done, _) = submit_watched(mut jobs, mut worker, p, cwd, session, cell, output, deadline, fresh, { sample =>
+            // Only the final sample is mandatory. Never block the supervisor
+            // while a process is alive and producing output.
+            let event = TurnEvent.Foreground { sample: sample.clone() }
+            if sample.finished { return sink.send(move event) is .Err(_) }
+            let _ = sink.try_send(move event)
+            false
+        })?
+        return done
+    }
     submit_with(mut jobs, mut worker, p, cwd, session, cell, output, deadline, { _ => INTERRUPT_SLICE })?
 }
 
@@ -187,7 +200,7 @@ priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, c
     let child = live.take() ?? open_interpreter(p, cwd, session, jobs.env)?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
     if !ready { start_interpreter(p, mut child, end, { => stopping(jobs) })? }
-    submit(mut jobs, mut child, p, cwd, session, cell, path, end)?
+    submit(mut jobs, mut child, p, cwd, session, cell, path, end, !ready)?
 }
 
 /// Keep one live interpreter per batch. Inspection always gets its own process.
