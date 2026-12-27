@@ -70,12 +70,15 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     defer std.sync.Sink.release(move output)
     if prompt.direct is .Some(request) {
         jobs.next = lane.books.next_job
-        let result: Option<()> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
+        let result: Option<i32> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
         lane.books.next_job = jobs.next
         finish_notebooks(mut lane.books, defaults.modes)
         let stopped = stopping(jobs)
         close_jobs(move jobs)
-        let error = if stopped || result is .Some(_) { "" } else { "Cell failed. Check the worker and session logs." }
+        let error = if stopped || result == .Some(0) { "" }
+            else if result is .None { "Cell failed. Check the worker and session logs." }
+            else if request.pop { "Could not pop cell" }
+            else { "Evaluation failed · draft retained" }
         let _ = done.send(())
         let _ = output.send(.Finished { error, stopped, final_text: "" })
         return lane

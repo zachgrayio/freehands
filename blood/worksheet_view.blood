@@ -49,7 +49,7 @@ priv fn table_lines(t: Table, width: u64, mut rows: Vec<str>) {
     rows.push("  $range   1–$end/${t.total_columns} cols")
 }
 
-priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, theme: str, mut v: tui.View<TurnEvent>) {
+priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
     b.cols = v.width().to_u64()
     b.rows = v.height().to_u64()
@@ -80,7 +80,8 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, theme: str, mut v: tui.V
     let last = lines.len() - b.offset
     let status = if b.history { "History" } else if !p.capabilities.persistent { "Stateless" } else if b.depth == 0 { "Ready" } else { "Live" }
     let cells = if b.depth == 1 { "1 cell" } else { "${b.depth} cells" }
-    let hint = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
+    let hint = if pending { "Running…" }
+        else if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if b.confirm { "Pop last cell? Y confirms · files and mutations stay changed" }
         else if b.history { "F6 worksheet · PgUp/Dn read" }
         else if !b.diagnostic.is_empty() { b.diagnostic.clone() }
@@ -91,7 +92,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, theme: str, mut v: tui.V
         v.row(width: .Fill, background: t.raised) { mut v =>
             v.text_untrusted("  ${provider_label(p)}  ·  $status  ·  $cells", width: .Fill, foreground: t.title.foreground, bold: true)
             if env > 0 { v.text("Environment    ", foreground: t.accent.foreground) }
-            if p.capabilities.pop && b.cols >= 32 { v.text(" Pop ", foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground }) }
+            if p.capabilities.pop && b.cols >= 32 { v.text(if b.confirm { " Confirm pop " } else { " Pop " }, foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground }) }
         }
         v.row(width: .Fill, height: .Fixed { cells: b.page.to_u16() }) { mut v =>
             v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
@@ -115,7 +116,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, theme: str, mut v: tui.V
             width: .Fill, height: .Fixed { cells: (h + 2).to_u16() }, border: .Single, border_color: t.border,
             foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, disabled: busy || b.history,
         })
-        if busy || b.history { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
+        if busy && !pending || b.history { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
         else {
             v.row(width: .Fill) { mut v =>
                 v.text(if p.capabilities.persistent { " Run cell " } else { " Run cmd  " }, foreground: t.accent.foreground, bold: true)

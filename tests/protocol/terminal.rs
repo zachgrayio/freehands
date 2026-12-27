@@ -1731,3 +1731,40 @@ async fn context_delete_is_confirmed_paired_and_reversible() -> anyhow::Result<(
     assert!(open(Some(&id))?.rollback());
     Ok(())
 }
+
+#[tokio::test]
+async fn worksheet_retry_and_pop_keep_the_correct_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("retry_value = 42 // 0");
+    term.until("42 // 0").await;
+    term.click_label("Run cell");
+    term.until("Evaluation failed · draft retained").await;
+    // Repair just the denominator. The binding proves the failed source was retained.
+    term.type_keys("\x7f1");
+    term.until("42 // 1").await;
+    term.click_label("Run cell");
+    term.until("int = 42").await;
+    term.until_gone("Running…").await;
+    term.type_keys("after_pop = ");
+    term.until("after_pop").await;
+    term.click_label("Pop");
+    term.until("Pop last cell?").await;
+    term.type_keys("n");
+    term.until_gone("Pop last cell?").await;
+    term.click_label("Pop");
+    term.until("Pop last cell?").await;
+    term.type_keys("y");
+    term.until("Bindings restored · file and process effects remain").await;
+    term.until_gone("int = 42").await;
+    term.type_keys("73");
+    term.until("after_pop = 73").await;
+    term.click_label("Run cell");
+    term.until("int = 73").await;
+    Ok(())
+}

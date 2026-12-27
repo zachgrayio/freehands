@@ -54,3 +54,17 @@ test "grid fits graphemes, right-aligns numbers, and bounds untrusted hints" {
     assert rows[2] == "  東…"
     assert grid_fit("東京", 2, true) == " …"
 }
+
+test "only a committed evaluation clears the editor; pop and cancellation preserve it" {
+    let sheet = Sheet { confirm: true, offset: 9, check: .Some(18) }
+    sheet.editor.set_text("retry_value = 42 // 0")
+    finish_user_cell(mut sheet, false, "Could not write journal", false)
+    assert sheet.editor.text() == "retry_value = 42 // 0" && sheet.diagnostic == "Could not write journal"
+    assert !sheet.confirm && sheet.offset == 0 && sheet.check is .None
+    finish_user_cell(mut sheet, false, "", true)
+    assert sheet.diagnostic == "Interrupted" && !sheet.editor.is_empty()
+    finish_user_cell(mut sheet, true, "", false)
+    assert sheet.diagnostic == "Bindings restored · file and process effects remain" && !sheet.editor.is_empty()
+    finish_user_cell(mut sheet, false, "", false)
+    assert sheet.diagnostic.is_empty() && sheet.editor.is_empty()
+}

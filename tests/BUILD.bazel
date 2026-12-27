@@ -100,6 +100,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::busy_inspector_ctrl_c_interrupts_instead_of_copying",
         "terminal::context_delete_is_confirmed_paired_and_reversible",
         "terminal::default_auto_view_shows_inspections_without_replacing_live_bindings",
+        "terminal::worksheet_retry_and_pop_keep_the_correct_draft",
         "terminal::worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call",
         "terminal::switch_session_code_mode",
         "terminal::triple_ctrl_c_prints_resume_command_for_interrupted_session",

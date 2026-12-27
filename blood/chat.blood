@@ -17,7 +17,7 @@ priv struct Chat {
     priv transcript: Option<ContextView> = .None
     priv processes: ProcessPage = ProcessPage {}
     priv worksheet: Option<u64> = .None
-    priv direct: bool = false
+    priv direct: Option<PendingCell> = .None
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()

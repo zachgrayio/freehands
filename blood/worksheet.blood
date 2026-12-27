@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
+priv struct PendingCell { priv index: u64, priv pop: bool }
 priv struct CellDisplay {
     priv index: u64
     priv code: str
@@ -78,7 +79,7 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
 
 /// src/agent/mod.rs::user_notebook: no assistant call ID, transcript reply,
 /// model request, token charge or model snapshot for a user-authored cell.
-priv fn run_user_cell(mut lane: Lane, mut jobs: Jobs, modes: Route, request: UserCell) needs {
+priv fn run_user_cell(mut lane: Lane, mut jobs: Jobs, modes: Route, request: UserCell) -> i32 needs {
     CensusSys, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) || request.index >= modes.modes.len() { fail ModelError.Interrupted }
@@ -94,8 +95,21 @@ priv fn run_user_cell(mut lane: Lane, mut jobs: Jobs, modes: Route, request: Use
     let notes: Vec<str> = []
     let noun = if p.capabilities.persistent { "cell. Notebook bindings or workspace files" } else { "command. Workspace files" }
     lane.books.notes.push("[harness] The user ran a ${p.name} $noun may have changed.")
-    let _ = dispatch(mut jobs, mut lane.books, lane.record, modes, invocation, plan, .None, 0, 0, mut notes, mut calls, true)?
+    let (_, exit) = dispatch(mut jobs, mut lane.books, lane.record, modes, invocation, plan, .None, 0, 0, mut notes, mut calls, true)?
     if lane.record.meta.mode == .Local { for note in notes { lane.books.notes.push(note.clone()) } }
+    exit
+}
+
+/// Inspector::complete_code. A tool preview is not a commit: wait for the
+/// journal write and lane handoff before clearing the originating editor.
+priv fn finish_user_cell(mut b: Sheet, pop: bool, error: str, stopped: bool) {
+    b.offset = 0
+    b.confirm = false
+    b.check = .None
+    b.diagnostic = if stopped { "Interrupted" }
+        else if !error.is_empty() { error.clone() }
+        else if pop { "Bindings restored · file and process effects remain" }
+        else { b.editor.clear(); "" }
 }
 
 priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool) needs { rustls.Native, std.sys.Dns,
@@ -111,10 +125,9 @@ priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool) needs
     }
     let prompt = EditorPrompt { text: "", images: [], direct: .Some(UserCell { index: i, code, pop }) }
     launch_turn(mut e, 0, "null", prompt) ?? { s.sheets[i].diagnostic = "Cannot start cell"; return }
-    s.direct = true
+    s.direct = .Some(PendingCell { index: i, pop })
     s.started = .Some(std.sys.Clock.now())
     s.activity = "User REPL"
-    if !pop { s.sheets[i].editor.clear() }
     check_sheet(mut e, mut s.sheets[i], p, false)
 }
 
@@ -165,6 +178,13 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
         if ctrl && code == 113 { return .Quit }
+        if s.direct is .Some(_) {
+            if code == terminal.KEY_ESCAPE || ctrl && code == 99 {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+            }
+            return .None
+        }
         if ctrl && code == 99 && busy {
             for task in e.busy.view_linear() { task.cancel.close() }
             s.stopping = true
@@ -196,6 +216,12 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let _ = s.sheets[i].editor.insert(suffix)
         } else if code == terminal.KEY_ENTER { let _ = s.sheets[i].editor.insert("\n") }
         else { let _ = s.sheets[i].editor.handle_key(tui.KeyEvent { code, kind, mods }) }
+    } else if s.sheets[i].confirm {
+        if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+            s.sheets[i].confirm = false
+            if !busy && row == 0 && col.to_u64() >= s.sheets[i].cols.saturating_sub(13) { start_user_cell(mut e, mut s, i, true) }
+        } else if ev is .Paste { .. } { s.sheets[i].confirm = false }
+        return .Redraw
     } else if !busy && !s.sheets[i].history && ev is .Paste { span } {
         let at = span.off.to_u64()
         let size = span.len.to_u64()
@@ -205,8 +231,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         }
     } else if !busy && !s.sheets[i].history && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
         if row == 0 && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
-            if s.sheets[i].confirm { start_user_cell(mut e, mut s, i, true) }
-            s.sheets[i].confirm = !s.sheets[i].confirm
+            s.sheets[i].confirm = true
         } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }
     }
     if before != s.sheets[i].editor.rev() { check_sheet(mut e, mut s.sheets[i], p, true) }

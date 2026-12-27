@@ -119,7 +119,7 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> str needs { CensusSys, std.sys.Net, std.sys.Poll,
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> (str, i32) needs { CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = if user {
@@ -130,7 +130,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
     let patch = InlineDiff {}
     match planned {
-        .Invalid { text } => return text.clone()
+        .Invalid { text } => return (text.clone(), -1)
         .Help { index } => {
             let p = modes.modes[index]
             let instructions = provider_instructions(p, r.dir, jobs.env) ?? fail ModelError.Worker
@@ -199,7 +199,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
     append_row(r, row)?
     if !patch.text.is_empty() { save_inline(r, patch)? }
     calls += 1
-    row.output
+    (row.output, row.exit)
 }
 
 priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, edits: u64, answer: str) -> str {
@@ -353,7 +353,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             }
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
-                let output = dispatch(mut jobs, mut books, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
+                let (output, _) = dispatch(mut jobs, mut books, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
                 if modes.interactive && !stored {
                     for j in 0..output.len() { if boundary(output, j) { chars += 1 } }
                 }

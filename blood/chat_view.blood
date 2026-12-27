@@ -38,8 +38,11 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if !final_text.is_empty() { s.feed.push(final_text) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
-            if failed || !s.direct { s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" }) }
-            s.direct = false
+            if s.direct.take() is .Some(request) {
+                finish_user_cell(mut s.sheets[request.index], request.pop, error, stopped)
+            } else {
+                s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
+            }
             s.started = .None
             s.stopping = false
             s.preview = ""
@@ -76,7 +79,7 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     s.width = v.width().to_u64()
     if s.worksheet is .Some(i) {
-        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.started is .Some(_), s.theme, mut v)
+        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
         return
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
