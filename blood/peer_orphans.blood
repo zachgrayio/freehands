@@ -1,26 +1,27 @@
 /// src/peer/roster/{open_roster,gate/recovery::recover_last_owner}.
-/// No stale service is removed without holding both lifecycle locks and
+/// No stale service is removed without holding the workspace ports lock and
 /// excluding every possible owner. A service is not stale merely because
 /// opening it failed: its dynamic details must actually be missing.
 namespace freehands.peer
 
+priv const EVENT: i32 = 1
 priv const BLACKBOARD: i32 = 3
 @derive(Copy, Eq)
 priv enum Backing { Absent, StaticOnly, Live }
 
-priv fn backing(node: Node, name: str) -> Backing needs { Iox } fails { IpcError } {
+priv fn backing(node: Node, name: str, pattern: i32 = BLACKBOARD) -> Backing needs { Iox } fails { IpcError } {
     let label = Handle {}
     if Iox.name(0, name, mut label) != 0 { fail .Name }
     defer Iox.drop_service_name(label.raw)
     let exists = false
     let dynamic = false
-    let rc = Iox.availability(IPC, Iox.name_ptr(label.raw), Iox.node_config(node.handle), BLACKBOARD, mut exists, mut dynamic)
+    let rc = Iox.availability(IPC, Iox.name_ptr(label.raw), Iox.node_config(node.handle), pattern, mut exists, mut dynamic)
     if rc != 0 { fail IpcError.Details(rc) }
     if !exists { .Absent } else if dynamic { .Live } else { .StaticOnly }
 }
 
-priv fn remove_orphan(node: Node, name: str) needs { Iox } fails { IpcError } {
-    match backing(node, name)? {
+priv fn remove_orphan(node: Node, name: str, pattern: i32 = BLACKBOARD) needs { Iox } fails { IpcError } {
+    match backing(node, name, pattern)? {
         .Absent => return
         .Live => fail IpcError.Unavailable
         .StaticOnly => ()
@@ -29,7 +30,7 @@ priv fn remove_orphan(node: Node, name: str) needs { Iox } fails { IpcError } {
     if Iox.name(0, name, mut label) != 0 { fail .Name }
     defer Iox.drop_service_name(label.raw)
     let removed = false
-    let rc = Iox.remove_service(node.handle, Iox.name_ptr(label.raw), BLACKBOARD, mut removed)
+    let rc = Iox.remove_service(node.handle, Iox.name_ptr(label.raw), pattern, mut removed)
     if rc != 0 { fail IpcError.Cleanup(rc) }
 }
 
