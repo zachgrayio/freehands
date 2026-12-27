@@ -93,7 +93,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let metrics = w.metrics()
     let cols = window_extent(w.width, metrics.width)
     let rows = window_extent(w.height, metrics.height)
-    w.rail = if w.sidebar.folded && !desk.nav.browsing { 0u16 } else { rail_width(cols, desk.nav.browsing, w.sidebar.width, metrics.width) }
+    w.rail = if desk.nav.cleanup is .Some(_) { cols } else if w.sidebar.folded && !desk.nav.browsing { 0u16 } else { rail_width(cols, desk.nav.browsing, w.sidebar.width, metrics.width) }
     let right = cols - w.rail
     if w.rail != 0 && (w.rail != rail.cols || rows != rail.rows) { rail.resize(w.rail, rows) }
     if right != 0 && (right != rt.cols || rows != rt.rows) { rt.resize(right, rows) }
@@ -162,6 +162,21 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
                 for i in 0..d.nav.rows.len() { if !d.nav.rows[i].folder { d.nav.cursor = i; break } }
                 nav_reveal(mut d.nav)
             }
+            .Request { op, target, value } => {
+                d.nav.error = ""
+                if op == .New || op == .Worktree {
+                    let path = if op == .New { target.cwd.clone() } else { add_checkout(d.defaults.home, target.cwd, value, .None)? }
+                    desk_open(mut d, path, .None, false, false, false, wake, window)?
+                } else if op == .RemoveTree || op == .Clear || op == .Erase {
+                    review_window_cleanup(mut d, target.cwd, op)?
+                } else if op == .Fork || op == .Start {
+                    let row = reviewed_session(d.defaults.home, target)?
+                    desk_open(mut d, row.cwd, .Some(row.clone()), false, op == .Fork, false, wake, window)?
+                } else {
+                    edit_window_session(mut d, target, op, value)?
+                    desk_rebuild(mut d, true)
+                }
+            }
             .Refresh => { d.nav.error = ""; desk_rebuild(mut d, true) }
             .Focus { id } => desk_focus(mut d, id)
             .Stop { id } => desk_stop(mut d, id)
@@ -181,6 +196,19 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
     ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if d.nav.cleanup is .Some(_) {
+        if (try window_cleanup_input(mut d, event)) is .Err(error) { d.nav.error = single(error.path) }
+        return .Redraw
+    }
+    if d.nav.menu is .Some(_) {
+        if event is .Mouse { col, kind, .. } && col >= offset.to_u32() {
+            if kind != terminal.MOUSE_PRESS { return .None }
+            d.nav.menu = .None
+            return .Redraw
+        }
+        let effect = window_menu_input(mut d.nav, event, rx)
+        return desk_action(mut d, move effect, wake, sh.waker())
+    }
     if event is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
         let cmd = (mods & terminal.MOD_CTRL) != 0
         if cmd && (code == 113 || code == 81) { return .Quit }
@@ -264,7 +292,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
     let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
     if event is .Key { code, .. } && code == terminal.KEY_F1 + 7 { w.sidebar.folded = false }
     if event is .Mouse { kind, button, .. } && d.selected is .Some(_) &&
-        rail_drag(mut w.sidebar, w.rail.to_f32() * w.metrics().width, w.pointer.x, kind, button) {
+        d.nav.cleanup is .None && d.nav.menu is .None && rail_drag(mut w.sidebar, w.rail.to_f32() * w.metrics().width, w.pointer.x, kind, button) {
         if w.sidebar.folded { d.nav.browsing = false }
         return .Redraw
     }

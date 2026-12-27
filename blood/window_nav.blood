@@ -1,9 +1,12 @@
 namespace freehands
 
 priv struct WindowNav {
+    priv cleanup: Option<Cleanup> = .None
+    priv menu: Option<WindowMenu> = .None
     priv catalog: WindowCatalog
     priv rows: Vec<WindowRow> = []
     priv browsing: bool = true
+    priv leftovers: bool = false
     priv filter: tui.TextInputState = tui.TextInputState.single_line()
     priv cursor: u64 = 0
     priv top: u64 = 0
@@ -19,6 +22,16 @@ priv fn nav_reveal(mut nav: WindowNav) {
 
 priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
+    if nav.cleanup.take() is .Some(p) {
+        draw_cleanup(mut p, t, mut v)
+        nav.cleanup = .Some(p)
+        return
+    }
+    if nav.menu.take() is .Some(m) {
+        draw_window_menu(mut m, t, mut v)
+        nav.menu = .Some(m)
+        return
+    }
     let width = v.width().to_u64()
     nav.page = std.num.max(1u64, v.height().to_u64().saturating_sub(5))
     nav_reveal(mut nav)
@@ -41,8 +54,11 @@ priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: t
         v.spacer(.Fill, .Fill)
         if !nav.error.is_empty() { v.text_untrusted(ui.tokens.fit(nav.error, width.saturating_sub(1), .Right), foreground: t.warn.foreground) }
         else if nav.cursor < nav.rows.len() { v.text_untrusted(ui.tokens.fit(nav.rows[nav.cursor].detail, width.saturating_sub(1), .Left), foreground: t.quiet.foreground) }
-        v.text("  F8 Workspaces · F9 Refresh", foreground: t.quiet.foreground)
-        v.text("  Ctrl+N New · Ctrl+W Stop", foreground: t.quiet.foreground)
+        let keys = if nav.browsing && !nav.catalog.leftovers.is_empty() {
+            if nav.leftovers { "  F7 Hide leftover folders" } else { "  F7 Show leftover folders" }
+        } else { "  F8 Workspaces · F9 Refresh" }
+        v.text(keys, foreground: t.quiet.foreground)
+        v.text("  F10 Actions · Ctrl+N New", foreground: t.quiet.foreground)
     }
 }
 
@@ -64,6 +80,7 @@ priv fn draw_welcome(error: str, theme: str, mut v: tui.View<TurnEvent>) {
 }
 
 priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: Option<u64>) -> WindowAction {
+    if nav.menu is .Some(_) { return window_menu_input(mut nav, ev, rx) }
     if ev is .Mouse { row, kind, button, .. } {
         if kind == terminal.MOUSE_SCROLL_DOWN || kind == terminal.MOUSE_SCROLL_UP {
             let end = nav.rows.len().saturating_sub(nav.page)
@@ -71,11 +88,12 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
             nav.cursor = std.num.max(nav.top, std.num.min(nav.top + nav.page - 1, nav.cursor))
             return .Stay
         }
-        if kind != terminal.MOUSE_PRESS || button != 0 { return .Stay }
+        if kind != terminal.MOUSE_PRESS || button != 0 && button != 2 { return .Stay }
         if row == 1 { nav.browsing = true; return .Stay }
         let index = row.to_u64().saturating_sub(2) + nav.top
         if row < 2 || index >= nav.rows.len() || index >= nav.top + nav.page { return .Stay }
         nav.cursor = index
+        if button == 2 { open_window_menu(mut nav); return .Stay }
         return nav.rows[index].action.clone()
     }
     if ev is .Paste { span } {
@@ -84,6 +102,11 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
         if at <= rx.len() && size <= rx.len() - at && nav.filter.paste(single(std.text.from_utf8_lossy(rx[at..at+size]))) { return .Filter }
     }
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_F1 + 9 && kind == terminal.KEY_PRESS { open_window_menu(mut nav); return .Stay }
+        if code == terminal.KEY_F1 + 6 && kind == terminal.KEY_PRESS {
+            nav.leftovers = !nav.leftovers
+            return .Filter
+        }
         if code == terminal.KEY_ESCAPE {
             if !nav.filter.is_empty() { nav.filter.clear(); return .Filter }
             if selected is .None { return .Close }

@@ -82,6 +82,7 @@ priv fn draw_cleanup(mut p: Cleanup, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let lines: Vec<str> = []
     let width = std.num.max(1u64, v.width().to_u64().saturating_sub(4))
     chat_tail(p.root, width, mut lines)
+    if p.reviewed is .Some(c) { chat_tail(checkout_summary(c), width, mut lines) }
     let count = if p.rows.len() == 1 { "1 session" } else { "${p.rows.len()} sessions" }
     let text = if p.folder {
         let files = if p.linked is .Some(_) { "Permanently remove the checkout and ignored files. Git keeps the branch and commits." }
@@ -90,6 +91,7 @@ priv fn draw_cleanup(mut p: Cleanup, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     } else { "Move $count in this folder to session trash, including hidden sessions? Files, trust and sessions in subfolders will be kept." }
     lines.push("")
     chat_tail(text, width, mut lines)
+    p.button_row = lines.len() + 2
     p.visible = width >= 26 && lines.len() + 3 <= v.height().to_u64()
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         if !p.visible { v.text("Resize to confirm · Esc cancels", foreground: t.warn.foreground); return }

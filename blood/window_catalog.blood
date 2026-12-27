@@ -15,6 +15,8 @@ priv struct WindowEntry {
 priv struct WindowCatalog {
     priv roots: Vec<str> = []
     priv saved: Vec<WindowEntry> = []
+    priv managed: Vec<str> = []
+    priv leftovers: Vec<str> = []
 }
 
 /// Advisory display only. Never create a lock file while browsing. Opening
@@ -29,13 +31,40 @@ priv fn in_other_window(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn scan_catalog(home: str, launch: str) -> WindowCatalog needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Trust outlives a checkout. Only the exact home/worktrees/<repo>/<name>
+/// layout is special. Compare home itself, not a redirected worktrees folder.
+priv fn store_entry(path: str, home: str) -> bool needs { std.sys.Fs } {
+    let style = std.path.host_flavor()
+    let parent = std.path.parent_in(style, path) ?? return false
+    let store = std.path.parent_in(style, parent) ?? return false
+    if (std.path.file_name_in(style, store) ?? "") != "worktrees" { return false }
+    let base = std.path.parent_in(style, store) ?? return false
+    if base == home { return true }
+    let id = (std.sys.Fs.stat(base) ?? return false).file_id() ?? return false
+    (std.sys.Fs.stat(home) ?? return false).file_id() == .Some(id)
+}
+
+priv fn registered_folder(path: str, home: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let layout = checkout_layout(path) ?? return false
+    if layout.current != path || layout.main == path { return false }
+    let root = std.os.physical_path(home) ?? return false
+    let parent = managed_parent(layout, root) ?? return false
+    if (std.path.parent_in(std.path.host_flavor(), path) ?? "") != parent { return false }
+    (try verify_checkout(layout.main, path)) is .Ok
+}
+
+priv fn scan_catalog(home: str, launch: str) -> WindowCatalog needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let c = WindowCatalog { roots: [launch.clone()] }
     let cfg = config(home)?
     if cfg.get_view("projects") is .Some(projects) && projects is .Object { keys, .. } {
         for i in 0..keys.len() {
             let path = keys[i]
-            if absolute_dir(path) && (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .Dir && !c.roots.contains(path) { c.roots.push(path.clone()) }
+            if !absolute_dir(path) || (std.sys.Fs.stat(path) ?? continue).kind != .Dir { continue }
+            if store_entry(path, home) {
+                if !registered_folder(path, home) { c.leftovers.push(path.clone()); continue }
+                if !under_root(path, launch) { c.managed.push(path.clone()) }
+            }
+            if !c.roots.contains(path) { c.roots.push(path.clone()) }
         }
     }
     let saved = inventory(home, .None)?
@@ -51,13 +80,16 @@ priv fn scan_catalog(home: str, launch: str) -> WindowCatalog needs { std.sys.Fs
 
 priv enum WindowAction {
     New { cwd: str }, Resume { sid: str }, Focus { id: u64 }, Stop { id: u64 },
-    Refresh, Filter, Close, Stay,
+    Request { op: WindowOp, target: WindowEntry, value: str }, Refresh, Filter, Close, Stay,
 }
 
 priv struct WindowRow {
+    priv entry: WindowEntry
     priv label: str
     priv detail: str
     priv folder: bool = false
+    priv has_sessions: bool = false
+    priv removable: bool = false
     priv working: bool = false
     priv action: WindowAction
 }
@@ -66,7 +98,7 @@ priv fn folder_label(path: str) -> str {
     short_tab_title(std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone())
 }
 
-priv fn catalog_rows(c: WindowCatalog, live: Vec<WindowEntry>, filter: str = "") -> Vec<WindowRow> {
+priv fn catalog_rows(c: WindowCatalog, live: Vec<WindowEntry>, filter: str = "", leftovers: bool = false) -> Vec<WindowRow> {
     // Filtering never reads a file or starts an agent.
     let query = filter.trim().lower()
     let roots = c.roots.clone()
@@ -89,14 +121,26 @@ priv fn catalog_rows(c: WindowCatalog, live: Vec<WindowEntry>, filter: str = "")
         if left != right { return left.cmp(right) }
         a.cmp(b)
     })
+    // Resolve eligibility before filtering. A session in a nested folder
+    // still counts even if the sidebar search hides it.
+    let empty = c.managed.clone()
+    for (path, entries) in groups.entries() {
+        if !entries.is_empty() { empty.retain(|root| !under_root(root, path)) }
+    }
+    if leftovers {
+        for root in c.leftovers { if !roots.contains(root) { roots.push(root.clone()) } }
+    }
     let rows: Vec<WindowRow> = []
     for root in roots {
         let entries = groups.remove(root) ?? []
+        let has_sessions = !entries.is_empty()
         if !query.is_empty() && !root.lower().contains(query) {
             entries.retain(|e| e.title.lower().contains(query))
             if entries.is_empty() { continue }
         }
-        rows.push(WindowRow { folder: true, label: folder_label(root), detail: single(root), action: .New { cwd: root.clone() } })
+        let removable = empty.contains(root)
+        let status = if removable { "Empty worktree · " } else if c.leftovers.contains(root) { "Leftover folder · " } else { "" }
+        rows.push(WindowRow { entry: WindowEntry { cwd: root.clone(), title: folder_label(root), sid: "" }, folder: true, has_sessions, removable, label: folder_label(root), detail: "$status${single(root)}", action: .New { cwd: root.clone() } })
         entries.sort_by(|a,b| {
             let left = a.title.lower()
             let right = b.title.lower()
@@ -109,7 +153,7 @@ priv fn catalog_rows(c: WindowCatalog, live: Vec<WindowEntry>, filter: str = "")
             let label = if !e.title.is_empty() { e.title.clone() } else if !short.is_empty() { short.clone() } else { "New session" }
             let mark = if e.busy { "◆" } else if e.live is .Some(_) { "●" } else if e.elsewhere { "Elsewhere" } else { "·" }
             let action: WindowAction = if e.live is .Some(id) { .Focus { id } } else { .Resume { sid: e.sid.clone() } }
-            rows.push(WindowRow { label: "$mark $label", working: e.busy, detail: "$root  $short", action })
+            rows.push(WindowRow { entry: e.clone(), label: "$mark $label", working: e.busy, detail: "$root  $short", action })
         }
     }
     rows

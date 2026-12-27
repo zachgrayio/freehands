@@ -1,0 +1,178 @@
+/// gui/src/navigation/sidebar.rs. Menus keep the entry they were opened
+/// for, never the current row index: a background turn can re-sort the list.
+namespace freehands
+
+@derive(Eq, Copy)
+priv enum WindowOp { Rename, Fork, Start, Stop, Delete, New, Worktree, RemoveTree, Clear, Erase }
+
+priv struct WindowMenu {
+    priv target: WindowEntry
+    priv choices: Vec<WindowOp> = []
+    priv cursor: u64 = 0
+    priv form: Option<WindowOp> = .None
+    priv text: tui.TextInputState = tui.TextInputState.single_line()
+    priv yes: bool = false
+    priv visible: bool = false
+}
+
+priv fn operation_name(op: WindowOp, elsewhere: bool) -> str {
+    match op {
+        .Rename => "Rename session…"
+        .Fork => "Fork session"
+        .Start => if elsewhere { "Try to open here" } else { "Start session" }
+        .Stop => "End session"
+        .Delete => "Delete session…"
+        .New => "New session"
+        .Worktree => "New worktree…"
+        .RemoveTree => "Remove worktree…"
+        .Clear => "Delete sessions…"
+        .Erase => "Delete folder…"
+    }
+}
+
+priv fn open_window_menu(mut nav: WindowNav) {
+    if nav.cursor >= nav.rows.len() { return }
+    let row = nav.rows[nav.cursor]
+    let m = WindowMenu { target: row.entry.clone() }
+    if row.folder {
+        m.choices = [.New, .Worktree]
+        if row.removable { m.choices.push(.RemoveTree) }
+        else {
+            if row.has_sessions { m.choices.push(.Clear) }
+            m.choices.push(.Erase)
+        }
+    }
+    else {
+        if !m.target.sid.is_empty() {
+            if !m.target.elsewhere { m.choices.push(.Rename) }
+            m.choices.push(.Fork)
+        }
+        m.choices.push(if m.target.live is .Some(_) { .Stop } else { .Start })
+        if !m.target.sid.is_empty() && !m.target.elsewhere { m.choices.push(.Delete) }
+    }
+    nav.browsing = true
+    nav.error = ""
+    nav.menu = .Some(m)
+}
+
+priv fn draw_window_menu(mut m: WindowMenu, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = v.width().to_u64().saturating_sub(3)
+    let shown = ui.tokens.fit(m.target.title, width, .Right)
+    let path = ui.tokens.fit(m.target.cwd, width, .Left)
+    let short = preview_chars(m.target.sid, 8)
+    m.visible = width >= 14 && v.height().to_u64() >= 10
+    v.col(width: .Fill, height: .Fill, background: t.raised) { mut v =>
+        if !m.visible { v.text("Resize · Esc cancels", foreground: t.warn.foreground); return }
+        v.text_untrusted("  $shown", foreground: t.title.foreground, bold: true)
+        v.text_untrusted("  $path", foreground: t.quiet.foreground)
+        v.text_untrusted("  $short", foreground: t.quiet.foreground)
+        if m.form is .Some(op) {
+            if op == .Delete {
+                v.text("  Move to trash?", foreground: t.warn.foreground, bold: true)
+                v.text(if m.target.live is .Some(_) { "  Stops this session." } else { "  Files are kept." })
+                // The previous menu’s Delete item is on row 6. A double
+                // click there must hit No, not confirm deletion.
+                v.text("")
+                v.text("  No", selection(t, !m.yes))
+                v.text("  Yes, delete", selection(t, m.yes))
+            } else {
+                v.text(if op == .Rename { "  Session title" } else { "  New branch" }, foreground: t.accent.foreground)
+                v.text_untrusted("  ${ui.tokens.fit(m.text.text(), width, .Left)}", selection(t, true))
+                v.text("  Enter to save", foreground: t.quiet.foreground)
+            }
+        } else {
+            for i in 0..m.choices.len() {
+                v.text("  ${operation_name(m.choices[i], m.target.elsewhere)}", selection(t, m.cursor == i))
+            }
+        }
+        v.spacer(.Fill, .Fill)
+        v.text("  Esc Cancel", foreground: t.quiet.foreground)
+    }
+}
+
+priv fn window_menu_input(mut nav: WindowNav, ev: terminal.Event, rx: [u8]) -> WindowAction {
+    let m = nav.menu.take() ?? return .Stay
+    let enter = false
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_ESCAPE { return .Stay }
+        enter = code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS
+        if m.form == .Some(.Delete) {
+            if code == terminal.KEY_UP || code == terminal.KEY_LEFT { m.yes = false }
+            if code == terminal.KEY_DOWN || code == terminal.KEY_RIGHT { m.yes = true }
+        } else if m.form is .Some(_) {
+            if !enter { let _ = m.text.handle_key(tui.KeyEvent { code, mods, kind }) }
+        } else {
+            if code == terminal.KEY_UP { m.cursor = m.cursor.saturating_sub(1) }
+            if code == terminal.KEY_DOWN { m.cursor = std.num.min(m.cursor + 1, m.choices.len() - 1) }
+        }
+    }
+    if ev is .Paste { span } && m.form is .Some(op) && op != .Delete {
+        let at = span.off.to_u64()
+        let n = span.len.to_u64()
+        if at <= rx.len() && n <= rx.len()-at { let _ = m.text.paste(single(std.text.from_utf8_lossy(rx[at..at+n]))) }
+    }
+    if ev is .Mouse { row, button: 0, kind: terminal.MOUSE_PRESS, .. } {
+        let y = row.to_u64()
+        if m.form is .None && y >= 3 && y-3 < m.choices.len() { m.cursor = y-3; enter = true }
+        else if m.form == .Some(.Delete) && (row == 6 || row == 7) { m.yes = row == 7; enter = true }
+        else if m.form is .Some(op) && op != .Delete && row == 5 { enter = true }
+        else if row != 4 { return .Stay }
+    }
+    if enter && m.visible {
+        let op = m.choices[m.cursor]
+        if m.form is .None && (op == .Rename || op == .Worktree || op == .Delete) {
+            m.form = .Some(op)
+            if op == .Rename { m.text.set_text(m.target.title.clone()) }
+            // Require a new paint before accepting any confirmation.
+            m.visible = false
+        } else {
+            if op == .Delete && !m.yes { return .Stay }
+            let value = m.text.text().trim()
+            if !value.is_empty() || op != .Rename && op != .Worktree {
+                return .Request { op, target: m.target.clone(), value }
+            }
+        }
+    }
+    nav.menu = .Some(m)
+    .Stay
+}
+
+priv fn review_window_cleanup(mut d: WindowDesk, root: str, op: WindowOp) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let home = d.defaults.home
+    let plan = inspect_cleanup(home, mut d.deletion, root, op != .Clear, "", "")?
+    errdefer close_pin(d.deletion.take())
+    for tab in d.tabs.view_linear() {
+        let e = window_entry(tab)
+        if in_cleanup(plan, e.cwd) || plan.rows.contains_str(e.sid) { fail provider_error("End sessions in this workspace first") }
+    }
+    if op == .RemoveTree {
+        if plan.linked is .None || under_root(root, d.launch) { fail provider_error("Worktree no longer available for removal") }
+        plan.reviewed = .Some(inspect_empty(home, root)?)
+    }
+    d.nav.browsing = true
+    d.nav.cleanup = .Some(plan)
+}
+
+priv fn window_cleanup_input(mut d: WindowDesk, ev: terminal.Event) needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let plan = d.nav.cleanup.take() ?? return
+    let done = false
+    if ev is .Key { code, kind: terminal.KEY_PRESS, .. } {
+        if code == terminal.KEY_ESCAPE || code == 110 || code == 78 { close_pin(d.deletion.take()); return }
+        if code == terminal.KEY_LEFT || code == terminal.KEY_UP { plan.yes = false }
+        if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { plan.yes = true }
+        if code == terminal.KEY_TAB { plan.yes = !plan.yes }
+        done = code == terminal.KEY_ENTER
+    }
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } && row.to_u64() == plan.button_row && col < 13 {
+        plan.yes = col >= 6
+        done = true
+    }
+    if !done || !plan.visible { d.nav.cleanup = .Some(plan); return }
+    if !plan.yes { close_pin(d.deletion.take()); return }
+    defer desk_rebuild(mut d, true)
+    execute_cleanup(d.defaults.home, plan, d.deletion.take())?
+}

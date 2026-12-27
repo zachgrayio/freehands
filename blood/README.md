@@ -113,10 +113,17 @@ session, ● an idle local one and Elsewhere an external lock. Ctrl+N creates a 
 closes just the current session. Ctrl+Q or closing the window stops all
 sessions, including turns running in the background.
 
+Right-click a session or press F10 in the sidebar to rename, fork, start or
+end it, or move it to session trash. An external owner prevents renaming and
+deletion. Right-click a folder to start a new session or create a worktree.
+Folder cleanup previews the affected histories before asking for confirmation.
+Removing an empty managed checkout keeps its branch and commits. F7 shows
+or hides leftover folders that no longer have a registered worktree.
+
 Both interfaces use the same dispatcher, session, worksheets,
 rendered grid and keyboard handlers; the window does not run a PTY. Use
 Ctrl (Command on macOS) with `+`, `-`, or `0` to zoom or reset; use the same
-modifier with `V` to paste. `/copy` uses the native clipboard. Worker messages
+modifier with `V` to paste. Drag to copy visible text, or use `/copy`. Worker messages
 wake the event loop even when there is no input. Each open session retains
 its own draft and live interpreters; only the selected session receives input.
 
@@ -370,8 +377,9 @@ command action with the Rust restore engine. The console supports guarded
 whole-turn undo and put-back. Click **Undo** on a command or turn file to
 reverse that edit only. **Undo ours** is available for mixed text when the
 verified intervals can be separated. Neither action can force an overwrite.
-Revised patches are replayed from the journal after restart. Mixed project
-Git transitions still need parity testing.
+Revised patches are replayed from the journal after restart. A mixed Git
+operation can retain incoming files while reverting separately verified
+local changes.
 Use a separate profile and workspace, not concurrent agents on a real project.
 
 ## Interactive worksheets

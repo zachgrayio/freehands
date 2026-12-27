@@ -33,7 +33,7 @@ priv fn validate_checkout(layout: Layout, name: str, base: Option<str>) -> str n
     id.to_hex()
 }
 
-priv fn checkout_destination(layout: Layout, home: str, name: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn managed_parent(layout: Layout, home: str) -> str fails { std.sys.IoError } {
     let base = std.path.file_name_in(std.path.host_flavor(), layout.main) ?? fail provider_error("Missing repository name")
     let repo = ""
     for (_, c) in preview_chars(base, 32).char_indices() {
@@ -41,7 +41,11 @@ priv fn checkout_destination(layout: Layout, home: str, name: str) -> str needs 
         else { repo.push("-") }
     }
     let hash = std.enc.hex_32(std.crypto.sha256(layout.main))
-    let dir = child_path(child_path(home, "worktrees"), "$repo-${hash[0..8]}")
+    child_path(child_path(home, "worktrees"), "$repo-${hash[0..8]}")
+}
+
+priv fn checkout_destination(layout: Layout, home: str, name: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = managed_parent(layout, home)?
     std.sys.Fs.make_dir_all(dir)?
     let parent = std.os.physical_path(dir) ?? fail provider_error("Missing worktree parent")
     if under_root(layout.main, parent) || under_root(layout.current, parent) { fail provider_error("Worktree directory would be nested inside a checkout") }

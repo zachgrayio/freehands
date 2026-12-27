@@ -8,6 +8,8 @@ priv struct Cleanup {
     priv rows: Map<str,str> = Map.new()
     priv folder: bool
     priv linked: Option<str> = .None
+    priv reviewed: Option<EmptyCheckout> = .None
+    priv button_row: u64 = 0
     priv yes: bool = false
     priv visible: bool = false
 }
@@ -66,13 +68,18 @@ priv fn close_pin(move pin: Option<std.os.Fd>) needs { std.sys.Fs } {
 priv fn plan_cleanup(mut e: Dispatcher, s: Chat, root: str, folder: bool) -> Cleanup needs {
     std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
+    inspect_cleanup(e.defaults.home, mut e.deletion, root, folder, s.sid, s.cwd)?
+}
+
+priv fn inspect_cleanup(home: str, mut deletion: Option<std.os.Fd>, root: str, folder: bool, sid: str, cwd: str) -> Cleanup needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
     if !absolute_dir(root) || terminal.sanitize(root) != root || single(root) != root { fail provider_error("Cannot safely display this path for confirmation") }
-    let home = e.defaults.home
     let p = Cleanup { root: root.clone(), folder }
     for m in inventory(home, .None)? {
         if in_cleanup(p, m.cwd) { p.rows.put(m.id.clone(), m.cwd.clone()) }
     }
-    if !s.sid.is_empty() && (in_cleanup(p, s.cwd) || p.rows.get_cloned_str(s.sid) is .Some(_)) {
+    if !sid.is_empty() && (in_cleanup(p, cwd) || p.rows.get_cloned_str(sid) is .Some(_)) {
         fail provider_error("Switch out of this workspace before deleting it")
     }
     if !folder && p.rows.len() == 0 { fail provider_error("No sessions in this folder") }
@@ -82,7 +89,7 @@ priv fn plan_cleanup(mut e: Dispatcher, s: Chat, root: str, folder: bool) -> Cle
         errdefer std.sys.Fs.close_quiet(move pin)
         p.linked = check_deletion(home, root)?
         verify_pinned(pin, root)?
-        close_pin(std.mem.replace(mut e.deletion, .Some(move pin)))
+        close_pin(std.mem.replace(mut deletion, .Some(move pin)))
     }
     p
 }
@@ -157,6 +164,9 @@ priv fn execute_cleanup(home: str, p: Cleanup, move pin: Option<std.os.Fd>) need
         {
             errdefer release_batch(move batch)
             if check_deletion(home, p.root)? != p.linked { fail provider_error("Folder changed; confirm again") }
+            if p.reviewed is .Some(c) && (p.linked != .Some(c.main.clone()) || !p.rows.is_empty() || inspect_empty(home, p.root)? != c) {
+                fail provider_error("Worktree changed; confirm again")
+            }
             if pin is .Some(fd) { verify_pinned(fd, p.root)? } else { fail provider_error("Missing directory identity") }
             close_pin(pin.take())
             if p.linked is .Some(main) {
