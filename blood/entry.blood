@@ -28,6 +28,7 @@ pub fn main() -> u8 {
         let options = parse(std.os.args()) ?? { std.sys.Stdio.eprintln(HELP); return 2 }
         if options.command == .Help { let _ = std.sys.Stdio.write_out_or_broken_pipe(HELP) ?? return 1; return 0 }
         let home = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
+        on_start(options, home)
         try { run(options, home)? } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
         }

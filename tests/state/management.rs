@@ -352,3 +352,82 @@ async fn worktree_cli_fences_nested_sessions_and_aborts_conflicting_merges() -> 
     assert_eq!(workspace::trust(&home, &main)?, Some(true));
     Ok(())
 }
+
+// Only a default-home launch performs this one-time import. Isolate the
+// user's profile (Windows' std::env::home_dir may use a known-folder API).
+#[cfg(unix)]
+fn default_home(user: &Path) -> Command {
+    let mut cmd = Command::new(crate::host::executable());
+    cmd.current_dir(user)
+        .env("HOME", user)
+        .env_remove("FREEHANDS_HOME")
+        .env_remove("OPENAI_API_KEY");
+    cmd
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_import_defers_the_whole_busy_checkout_and_never_reimports() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let user = tmp.path().canonicalize()?;
+    let old = user.join(".freehand");
+    let new = user.join(".freehands");
+    let other = user.join("elsewhere");
+    fs::create_dir(&other)?;
+    let saved = async |cwd: &Path| -> anyhow::Result<Session> {
+        let mut s = Session::open(&old, cwd, Mode::Local, "model".into(), "low".into(), None)?;
+        s.meta.title = "Original".into();
+        s.begin("original transcript");
+        s.save().await?;
+        Ok(s)
+    };
+    let held = saved(&user).await?;
+    let sibling = saved(&user).await?.meta.id.clone();
+    let closed = saved(&other).await?.meta.id.clone();
+    for name in ["auth.json", "config.json"] {
+        fs::write(old.join(name), "never copy")?;
+    }
+    let legacy = old.join("sessions");
+    let bogus = legacy.join("00000000-0000-0000-0000-000000000000");
+    fs::create_dir(&bogus)?;
+    fs::write(
+        bogus.join("session.json"),
+        r#"{"id":"00000000-0000-0000-0000-000000000000","cwd":"/","interactive":true}"#,
+    )?;
+    std::os::unix::fs::symlink(&old, legacy.join(&closed).join("link"))?;
+    success(
+        default_home(&user)
+            .arg("--home")
+            .arg(&new)
+            .arg("sessions")
+            .output()?,
+    );
+    success(cli(&new, &user, &[]));
+    let dest = new.join("sessions");
+    assert!(!dest.join(&closed).exists());
+    let list = || default_home(&user).args(["sessions", "--all"]).output();
+    let first = success(list()?);
+    assert!(first.contains(&closed) && !first.contains(&sibling));
+    assert!(!dest.join(&held.meta.id).exists() && !dest.join(&sibling).exists());
+    assert!(!dest.join(&closed).join("link").exists());
+    assert!(!new.join("auth.json").exists() && !new.join("config.json").exists());
+    assert!(!new.join(".imported-rust-v1").exists());
+    let existing = dest.join(&closed).join("transcript.json");
+    fs::write(&existing, "newer")?;
+    drop(held);
+    std::thread::scope(|scope| -> anyhow::Result<()> {
+        let other = scope.spawn(list);
+        success(list()?);
+        success(other.join().expect("first importer")?);
+        Ok(())
+    })?;
+    assert!(new.join(".imported-rust-v1").is_file());
+    assert_eq!(fs::read_to_string(existing)?, "newer");
+    assert_eq!(fs::read_dir(&dest)?.count(), 3);
+    let path = Path::new(&sibling).join("transcript.json");
+    assert_eq!(fs::read(dest.join(&path))?, fs::read(legacy.join(path))?);
+    fs::remove_dir_all(dest.join(&sibling))?;
+    success(list()?);
+    assert!(!dest.join(&sibling).exists() && legacy.join(&sibling).exists());
+    Ok(())
+}

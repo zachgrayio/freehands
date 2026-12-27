@@ -46,11 +46,16 @@ priv fn snapshots(r: Recording, vars: Vec<(str, str)>) -> Option<Snapshots> need
     workspace_snapshots(root, session, vars)
 }
 
+priv fn shared_store(home: str, root: str) -> Option<str> {
+    let name = std.path.file_name_in(std.path.host_flavor(), root) ?? return .None
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    .Some(child_path(child_path(home, "snapshots"), "$name-${hash[0..16]}"))
+}
+
 priv fn workspace_snapshots(root: str, session: str, vars: Vec<(str, str)>) -> Option<Snapshots> needs { std.sys.Fs, std.os.Libc } {
     let flavor = std.path.host_flavor()
     let sessions = std.path.parent_in(flavor, session) ?? return .None
     let home = std.path.parent_in(flavor, sessions) ?? return .None
-    let name = std.path.file_name_in(flavor, root) ?? return .None
     if home == root || home.starts_with("$root/") || home.starts_with("$root\\") { return .None }
     let env: Vec<str> = []
     let force = false
@@ -65,9 +70,8 @@ priv fn workspace_snapshots(root: str, session: str, vars: Vec<(str, str)>) -> O
     }
     if !force && windows_mount(root) { return .None }
     let own = std.path.join(session, "snapshots.git")
-    let hash = std.enc.hex_32(std.crypto.sha256(root))
     let dir = if (std.sys.Fs.exists(std.path.join(own, "HEAD")) ?? return .None) { own }
-        else { std.path.join(home, "snapshots/$name-${hash[0..16]}") }
+        else { shared_store(home, root) ?? return .None }
     .Some(Snapshots { root: root.clone(), sessions, dir, env, mode: snapshot_case(root) })
 }
 
@@ -118,8 +122,18 @@ priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str 
 
 priv fn snapshot_init(s: Snapshots) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     if std.sys.Fs.exists(std.path.join(s.dir, "HEAD"))? {
-        // Never write through a legacy shared object store before migration.
-        if std.sys.Fs.exists(std.path.join(s.dir, "objects/info/alternates"))? { fail std.sys.io(.Invalid, s.dir) }
+        // The caller holds freehand.lock. Only the checkout's own object
+        // database is a valid dependency. Never detach a failed repack.
+        let alt = child_path(s.dir, "objects/info/alternates")
+        if regular_len(alt)? is .Some(_) {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(alt, 65536)?
+            let value = bytes.into_str() ?? fail std.sys.io(.Invalid, alt)
+            let path = project_objects(s.root)?
+            let actual = if std.os.target() is .Windows { value.replace("\\", "/") } else { value }
+            if actual != "$path\n" && actual != path { fail std.sys.io(.Invalid, alt) }
+            let _ = snapshot_git(s, ["repack", "-a", "-d"])?
+            std.sys.Fs.remove(alt)?
+        }
         return
     }
     let args: Vec<str> = ["init", "-q"]
