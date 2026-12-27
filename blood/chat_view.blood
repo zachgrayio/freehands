@@ -233,12 +233,6 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         s.picker = .Some(page)
         return
     }
-    if s.undo.take() is .Some(dialog) {
-        let page = dialog
-        draw_undo(mut page, s.theme, mut v)
-        s.undo = .Some(move page)
-        return
-    }
     if s.worktree is .Some(picker) && picker.page != .Actions && (picker.page != .Create || s.width < 48 || s.frame.input < 7) && s.worktree.take() is .Some(menu) {
         let p = menu
         draw_checkout(mut p, s.theme, mut v)
@@ -317,6 +311,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     if !s.notice.is_empty() && s.notice != "Press Ctrl+C again to quit" { chat_tail(s.notice, width, mut rows) }
     let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
         else { feed_viewport(mut s.feed, rows.len(), height) }
+    show_patch_rows(mut s.feed,width,first,last,mut rows)
     let range = s.feed.highlight ?? (first,last)
     let before = std.num.min(height,range.0.saturating_sub(first))
     let after = std.num.min(height,range.1.saturating_sub(first))
@@ -326,10 +321,8 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         v.col(width: .Fixed { cells: frame.width.to_u16() }, height: .Fixed { cells: (body-page).to_u16() }, clip: true) { mut v => draw_drawer(mut s.drawer, t, mut v) }
         v.row(width: .Fixed { cells: span.to_u16() }, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
             v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
-                let marker = 0u64
                 let styled = visible_style(s.feed.styles, first)
                 let styles = s.feed.styles
-                let patches = s.feed.patch_rows
                 for y in 0..page {
                     // As in feed/render, displace neighbors around the two
                     // border rows, without mutating the cached line content.
@@ -340,7 +333,6 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                     }
                     let skip = if !copying || y < before { 0u64 } else if y <= after { 1u64 } else { 2u64 }
                     let i = first+y-skip
-                    while marker < patches.len() && patches[marker].1 <= i { marker += 1 }
                     if paint_thumbnail(s.feed.gallery, i, t, mut v) { continue }
                     let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
                     if !searching && s.feed.cache.start == 0 && i < 3 && i < last {
@@ -356,9 +348,6 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                     while styled < styles.len() && styles[styled].row < i { styled += 1 }
                     let rich = styled < styles.len() && styles[styled].row == i
                     let color = if searching { t.text.foreground } else if selected { t.accent.foreground }
-                        else if marker < patches.len() && patches[marker].0 <= i {
-                            if patches[marker].2 { t.ok.foreground } else { t.warn.foreground }
-                        }
                         else if text == " │" { t.border }
                         else if text.starts_with("› ") { t.link.foreground }
                         else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
@@ -375,7 +364,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                         }
                     } else if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1) / 2 {
                         v.row(width: .Fill) { mut v =>
-                            if rich { paint_body(text, styles[styled], t, mut v) }
+                            if rich { paint_body(text, styles[styled], t, mut v,document.saturating_sub(3)) }
                             else { v.text_untrusted(cell_prefix(text,document.saturating_sub(3)), width: .Fill, foreground: color) }
                             v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
                         }
@@ -405,6 +394,12 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         }
     }
     if !searching { keep_flow(mut s.feed, move rows, retained) }
+    if s.undo.take() is .Some(dialog) {
+        let page = dialog
+        draw_undo(mut page, s.theme, mut v)
+        s.undo = .Some(move page)
+        return
+    }
     if s.worktree.take() is .Some(picker) {
         let dialog = picker
         draw_actions(mut dialog, s.frame, t, mut v)

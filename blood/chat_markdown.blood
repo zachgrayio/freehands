@@ -5,6 +5,8 @@ namespace freehands
 
 @derive(Copy)
 priv struct Ink {
+    priv button: bool = false
+    priv tinted: bool = false
     priv frozen: bool = false
     priv gutter: bool = false
     priv tone: syntax.Tone = .Plain
@@ -341,6 +343,16 @@ priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Styl
     }
 }
 
+/// Ratatui floors each channel after blending exactly one eighth of the
+/// foreground. Color.tint rounds to nearest, visibly changing whole rows.
+priv fn patch_tint(base: tui.Color,fg: tui.Color) -> tui.Color {
+    if base.raw >> 24 != ui.tokens.COLOR_TAG_RGB || fg.raw >> 24 != ui.tokens.COLOR_TAG_RGB { return base }
+    let a = base.raw
+    let b = fg.raw
+    tui.Color.rgb((((a >> 16 & 255)*7+(b >> 16 & 255))/8).to_u8(),
+        (((a >> 8 & 255)*7+(b >> 8 & 255))/8).to_u8(),(((a & 255)*7+(b & 255))/8).to_u8())
+}
+
 priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
     let fg = match ink.tone {
         .Info => t.title.foreground
@@ -359,18 +371,20 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
     }
     tui.Style {
         foreground: color,
-        background: if ink.found { t.warn.foreground } else { tui.Color {} },
-        bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link > 0, strike: ink.strike,
+        background: if ink.found { t.warn.foreground } else if ink.tinted { patch_tint(t.base,fg) } else { tui.Color {} },
+        bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.button || ink.link > 0, strike: ink.strike,
     }
 }
 
-priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>, clip: u64 = 0xffff) {
+    let end = if clip == 0xffff { text.len() } else { cell_prefix(text,clip).len() }
     v.cached_rich(row.row, width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
         let offset = 0u64
         for part in row.spans {
             let style = ink_style(part.ink,t)
             if row.prompt && !part.ink.found { style.background = t.raised }
-            v.span(text[offset..part.end], style)
+            v.span(text[offset..std.num.min(end,part.end)], style)
+            if part.end >= end { break }
             offset = part.end
         }
     }

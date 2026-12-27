@@ -26,7 +26,7 @@ priv struct FeedCell {
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Processes, Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Processes, Grid(GridHit), Patch, DiffButton { length: u64, collapse: bool }, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv stream: MarkdownStream = MarkdownStream {}
@@ -34,8 +34,9 @@ priv struct ChatFeed {
     priv cache: FeedCache = FeedCache {}
     priv gallery: Gallery = Gallery {}
     priv diffs: Vec<FeedDiff> = []
+    priv patches: PatchWindow = PatchWindow {}
+    priv reveal_patch: Option<(u64,u64)> = .None
     priv load: Option<u64> = .None
-    priv patch_rows: Vec<(u64, u64, bool)> = []
     priv styles: Vec<StyledRow> = []
     priv project: ProjectLinks = ProjectLinks {}
     priv dirty_messages: Vec<u64> = []
@@ -274,7 +275,12 @@ priv fn cell_header(c: FeedCell, mark: str, width: u64) -> Body {
     let number = if c.number is .Some(n) { "[$n]" } else { "" }
     ink_text(mut line," ${grid_fit(number,5,false)}   ",Ink { tone: .Type })
     let prefix = std.text.str_width(line.text)
-    let remaining = width.saturating_sub(prefix)
+    if prefix > width {
+        let short = Body {}
+        ink_text(mut short, ui.tokens.fit(line.text,width,.Right), muted)
+        return short
+    }
+    let remaining = width - prefix
     let end = Body {}
     let time = process_number(c.status,7)
     let room = remaining.saturating_sub(time.len()+if c.description.is_empty() { 3u64 } else { 14u64 })
@@ -371,14 +377,16 @@ priv fn prepare_messages(mut f: ChatFeed, from: u64 = 0) {
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
     reset_flow(mut f)
     append_layout(mut f, notebook, width, 0, mut rows)
+    let n = rows.len()
+    show_patch_rows(mut f,width,0,n,mut rows)
 }
 
 priv fn reset_flow(mut f: ChatFeed) {
+    f.patches = PatchWindow {}
     f.styles.clear()
     f.gallery.areas.clear()
     f.hits.clear()
     f.turns.clear()
-    f.patch_rows.clear()
     f.highlight = .None
 }
 
@@ -390,11 +398,7 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
         let start_row = rows.len()
         let line = f.lines[i]
         match line {
-            .Patch { index } => {
-                let start = rows.len()
-                diff_lines(f.diffs[index], index, width, mut rows, mut f.hits)
-                f.patch_rows.push((start, rows.len(), f.diffs[index].peer))
-            }
+            .Patch { index } => diff_lines(f.diffs[index], index, width, mut rows, mut f.hits, mut f.styles,mut f.patches)
             .Command { text } => {
                 if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
                 rows.push(" ▸ ${single(text)}")
@@ -447,6 +451,15 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
 priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
     let tail = total.saturating_sub(page)
     if f.jump.take() is .Some(n) && n > 0 && n <= f.turns.len() { f.scroll = tail.saturating_sub(f.turns[n-1]) }
+    if f.reveal_patch.take() is .Some((index,file)) {
+        for hit in f.hits {
+            if hit.index != index || !(hit.action is .File { file: k }) || file != k { continue }
+            // Keep the disclosure visible even when a long patch pushes
+            // the rest of the turn below the viewport.
+            f.scroll = std.num.max(f.scroll,tail.saturating_sub(hit.row))
+            break
+        }
+    }
     if f.reveal.take() is .Some(index) {
         for hit in f.hits {
             if hit.index != index || !(hit.action is .Cell) { continue }
@@ -501,11 +514,20 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                     for h in f.hits { if h.index == i && h.action is .Cell { f.reveal_offset = hit.row.saturating_sub(h.row); break } }
                 }
                 .Restore { .. } => continue
+                .DiffButton { length,collapse } => {
+                    if col < 7 || col.to_u64() >= 7+length { continue }
+                    if collapse {
+                        for k in 0..f.diffs[i].files.len() { f.diffs[i].files[k].expanded = false }
+                    } else { f.diffs[i].expanded = !f.diffs[i].expanded }
+                }
                 .Patch => {
                     f.diffs[i].expanded = !f.diffs[i].expanded
                     if f.diffs[i].expanded && f.diffs[i].update is .Some(_) && f.diffs[i].loading is .None { f.load = .Some(i) }
                 }
-                .File { file } => f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
+                .File { file } => {
+                    f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
+                    if f.diffs[i].files[file].expanded { f.reveal_patch = .Some((i,file)) }
+                }
                 .Tasks => f.groups[i].open = !f.groups[i].open
                 .Cell => { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
                 .Classic => f.cells[i].classic = !f.cells[i].classic

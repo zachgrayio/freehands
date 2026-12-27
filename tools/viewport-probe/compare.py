@@ -133,12 +133,20 @@ CASES.update(
         "dock_cells": [*CELL, "\x1b", ("Cells", "")],
     }
 )
+ORIGINAL = "region,p50\neast,39\nwest,45\n"
+CHANGED = "region,p50,p95\neast,39,62\nwest,45,74\n"
 LIVE = {
     "waiting": [],
     "streaming": [],
     "queued": ["compare by hour\r", "keep this draft"],
     "busy_context": ["/context\r"],
     "timings": [("ws ", "First WS event")],
+    "patch_turn": [],
+    "patch_edits": ["/edits\r"],
+    "patch_diff": ["/diff\r"],
+    "patch_undo": ["/undo\r"],
+    "patch_declined": ["/undo\r", "\r"],
+    "patch_undone": ["/undo\r", DOWN, "\r"],
     "tool_tree": [],
     "tool_expanded": [("Calculate latency", "")],
     "tool_group": ["/notebook\r"],
@@ -170,12 +178,18 @@ def fixture(name):
             )
 
         ws.recv()
-        if name.startswith("tool_"):
+        if name.startswith(("tool_", "patch_")):
             args = dict(
                 action="eval",
                 description="Calculate latency",
                 code="latency_ms = 6 * 7\nprint(latency_ms)",
             )
+            if name.startswith("patch_"):
+                args.update(
+                    description="Add the p95 column",
+                    editing=["latency.csv"],
+                    code=f'write("latency.csv", {json.dumps(CHANGED)})',
+                )
             complete(
                 "cell",
                 dict(
@@ -190,7 +204,7 @@ def fixture(name):
             text = "The median remains 42 ms.\n\nMore detail follows.\n"
             emit("response.created", response=dict(id="result", output=[]))
             emit("response.output_text.delta", delta=text)
-            if name == "timings" or name.startswith("tool_"):
+            if name == "timings" or name.startswith(("tool_", "patch_")):
                 complete(
                     "result",
                     dict(
@@ -437,13 +451,21 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
                     os.write(master, click("‹").encode())
                     record("Cells")
                 key = click(label)
+            if key == "/undo\r" and name.startswith("patch_"):
+                expected = "Undo these changes?"
+            if key == "\r" and name in ("patch_declined", "patch_undone"):
+                expected = "Kept." if name == "patch_declined" else "Undone:"
             if name in LIVE and i == 0:
-                if name.startswith("tool_") or name == "timings":
+                if name.startswith(("tool_", "patch_")) or name == "timings":
                     expected = "Worked for"
                 elif name != "waiting":
                     expected = "median remains"
             os.write(master, key.encode())
             record(expected)
+        if name.startswith("patch_"):
+            state = (cwd / "latency.csv").read_text()
+            if state != (ORIGINAL if name == "patch_undone" else CHANGED):
+                raise RuntimeError(f"{binary} {name}: unexpected file state: {state!r}")
         if name.startswith("recorded_") and "not-for-display" in "\n".join(
             screen.display
         ):
@@ -488,7 +510,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fh-ui-") as root:
         cwd = Path(root) / "air_quality"
         cwd.mkdir()
-        (cwd / "latency.csv").write_text("region,p50\neast,39\nwest,45\n")
         subprocess.run(["git", "init", "-qb", "main"], cwd=cwd, check=True)
         for size in opts.sizes.split(","):
             w, h = map(int, size.split("x"))
@@ -498,6 +519,7 @@ def main():
                     # Replay both hosts at the same path so the displayed config
                     # path is comparable. Never let one inherit the other's files.
                     home = Path(root) / "profile"
+                    (cwd / "latency.csv").write_text(ORIGINAL)
                     home.mkdir()
                     try:
                         seed(home, cwd, name)

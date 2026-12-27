@@ -7,6 +7,7 @@ priv struct FileFold {
     priv path: str = ""
     priv notice: str = ""
     priv action: Option<Restore> = .None
+    priv tabs: bool = false
     priv rejected: bool = false
     priv body: str = ""
     priv expanded: bool = false
@@ -66,10 +67,11 @@ priv fn parse_diff(title: str, text: str, peer: bool, inline: bool, actions: Map
             !line.starts_with("Shared: ") && !line.starts_with("External: ") && !line.starts_with("Unknown: ") {
             let i = diff.files.len() - 1
             if !diff.files[i].body.is_empty() { diff.files[i].body.push("\n") }
-            diff.files[i].body.push(line)
+            if line.contains("\t") { diff.files[i].tabs = true; diff.files[i].body.push(line.replace("\t","    ")) }
+            else { diff.files[i].body.push(line) }
         } else { diff.files.push(FileFold { heading: line.clone() }) }
     }
-    diff.expanded = inline || diff.files.len() <= 3
+    diff.expanded = diff.files.len() <= 3
     diff
 }
 
@@ -127,44 +129,259 @@ priv fn feed_rejection(mut feed: ChatFeed, event: Rejection, patch: InlineDiff) 
     if next is .Some(_) { feed_diff(mut feed, "Turn edits", patch.text, false, false, patch.actions) }
 }
 
-priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>) {
-    let n = diff.files.len()
-    let edge = if diff.inline { "┃" } else { "│" }
-    if !diff.inline {
-        let count = if n == 1 { "1 file" } else { "$n files" }
-        let stats = "$count · +${diff.plus} −${diff.minus}"
-        let title = diff.title.clone()
-        if n > 3 || diff.git {
-            hits.push(FeedHit { row: rows.len(), index, action: .Patch })
-            let arrow = if diff.expanded { "▾" } else { "▸" }
-            title = "$arrow $title"
-        }
-        if diff.update is .None && std.text.str_width(title) + std.text.str_width(stats) + 8 <= width { title.push(" · $stats") }
-        rows.push(" ╭─ $title")
+/// The same layout produces paint, copy text and hit regions. A preview is a
+/// bounded prefix of *edits*: hunk headers and context never consume its slots.
+priv fn patch_rail(edge: Ink, inline: bool) -> Body {
+    let b = Body {}
+    ink_text(mut b," │  ",Ink { gutter: true })
+    ink_text(mut b,if inline { "┃ " } else { "│ " },edge)
+    b
+}
+
+priv fn patch_row(move b: Body, width: u64, edge: Ink, inline: bool, mut rows: Vec<str>, mut styles: Vec<StyledRow>) {
+    if !inline {
+        let gap = width.saturating_sub(1+std.text.str_width(b.text))
+        ink_text(mut b,"${" ".repeat(gap)}│",edge)
     }
-    if diff.expanded {
-        for i in 0..n {
-            let file = diff.files[i]
-            let arrow = if file.body.is_empty() { " " } else if file.expanded { "▾" } else { "▸" }
-            if !file.body.is_empty() { hits.push(FeedHit { row: rows.len(), index, action: .File { file: i } }) }
-            let prefix = if file.notice.is_empty() { "" } else { "${file.notice}: " }
-            let line = " $edge $arrow $prefix${file.heading}"
-            let label = if file.rejected { "Rejected" } else if file.action is .Some(a) {
-                if a.local_only && width > 26 { "Undo ours" } else { "Undo" }
-            } else { "" }
-            if !label.is_empty() && width >= label.len() + 12 {
-                let col = width - label.len() - 2
-                hits.push(FeedHit { row: rows.len(), index, action: .Restore { file: i, col, length: label.len() } })
-                rows.push("${grid_fit(line, col - 1, false)} $label")
-            } else { rows.push(line) }
-            if file.expanded {
-                let start = rows.len()
-                chat_tail(file.body, std.num.max(1u64, width.saturating_sub(5)), mut rows)
-                for j in start..rows.len() { rows[j] = " $edge   ${rows[j]}" }
+    styles.push(StyledRow { row: rows.len(), spans: b.spans })
+    rows.push(b.text)
+}
+
+priv fn patch_counts(mut b: Body, plus: u64, minus: u64) {
+    ink_text(mut b,"+$plus",Ink { tone: .Addition })
+    ink_text(mut b," −$minus",Ink { tone: .Deletion })
+}
+
+priv fn patch_label(file: FileFold) -> str {
+    if file.rejected { "Rejected" } else if file.action is .Some(a) { if a.local_only { "Undo ours" } else { "Undo" } } else { "" }
+}
+
+/// Expanded files can contain tens of thousands of physical rows. Keep byte
+/// offsets into the immutable patch. Only the visible range owns formatted
+/// strings and spans; scrolling one line builds at most one new painted row.
+priv struct PatchSlice {
+    priv style: u64
+    priv index: u64
+    priv file: u64
+    priv start: u64
+    priv end: u64
+    priv tone: syntax.Tone
+}
+priv struct PatchWindow {
+    priv slices: Vec<PatchSlice> = []
+    priv first: u64 = 0
+    priv end: u64 = 0
+    priv painted: u64 = 0
+}
+
+priv fn patch_position(parts: Vec<PatchSlice>, styles: Vec<StyledRow>, row: u64) -> u64 {
+    let lo = 0u64
+    let hi = parts.len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if styles[parts[mid].style].row < row { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn show_patch_rows(mut f: ChatFeed,width: u64,first: u64,end: u64,mut rows: Vec<str>) {
+    f.patches.painted = 0
+    if f.patches.slices.is_empty() { return }
+    let a = patch_position(f.patches.slices,f.styles,first)
+    let b = patch_position(f.patches.slices,f.styles,end)
+    if a == f.patches.first && b == f.patches.end { return }
+    for i in f.patches.first..f.patches.end {
+        if i >= a && i < b { continue }
+        let style = f.patches.slices[i].style
+        rows[f.styles[style].row] = ""
+        f.styles[style].spans = []
+    }
+    for i in a..b {
+        if i >= f.patches.first && i < f.patches.end { continue }
+        let part = f.patches.slices[i]
+        let diff = f.diffs[part.index]
+        let file = diff.files[part.file]
+        let edge = patch_edge(diff.peer,file.rejected)
+        let out = patch_rail(edge,diff.inline)
+        let text = file.body[part.start..part.end]
+        let ink = Ink { tone: part.tone,tinted: part.tone == .Addition || part.tone == .Deletion }
+        ink_text(mut out,"  ${grid_fit(text,width-10,false)}",ink)
+        if !diff.inline { ink_text(mut out," │",edge) }
+        rows[f.styles[part.style].row] = out.text
+        f.styles[part.style].spans = out.spans
+        f.patches.painted += 1
+    }
+    f.patches.first = a
+    f.patches.end = b
+}
+
+priv fn patch_edge(peer: bool,rejected: bool) -> Ink {
+    Ink { tone: if peer { .Addition } else if rejected { .Comment } else { .Number } }
+}
+
+priv fn patch_body(file: FileFold, preview: bool, hit: FeedHit, width: u64, edge: Ink, inline: bool,
+    mut rows: Vec<str>, mut styles: Vec<StyledRow>, mut hits: Vec<FeedHit>, mut window: PatchWindow) {
+    if file.body.is_empty() || (!file.expanded && !preview) { return }
+    let room = width-10
+    let start = 0u64
+    let shown = 0u64
+    let more = false
+    while start < file.body.len() {
+        if !file.expanded && shown == 3 { more = true; break }
+        let end = std.bytes.find_byte(file.body,start,file.body.len(),'\n')
+        let text = file.body[start..end]
+        let edit = text.starts_with("+") || text.starts_with("-")
+        let tone: syntax.Tone = if text.starts_with("+") { .Addition } else if text.starts_with("-") { .Deletion }
+            else if text.starts_with("@") { .Type } else { .Comment }
+        if file.expanded && hit.action is .File { file: k } {
+            let at = 0u64
+            while at <= text.len() {
+                let line = ui.tokens.next_wrapped_line(text,room,mut at)
+                window.slices.push(PatchSlice { style: styles.len(),index: hit.index,file: k,start: start+line.start,end: start+line.end,tone })
+                styles.push(StyledRow { row: rows.len() })
+                rows.push("")
+            }
+        } else if edit {
+            more = more || text.len() > room || file.tabs
+            let b = patch_rail(edge,inline)
+            ink_text(mut b,"  ${grid_fit(text,room,false)}",Ink { tone,tinted: true })
+            patch_row(move b,width,edge,inline,mut rows,mut styles)
+            shown += 1
+        } else { more = true }
+        start = end+1
+    }
+    if file.expanded || more {
+        let b = patch_rail(edge,inline)
+        let label = if file.expanded { "   ▴ Collapse" } else { "   ▸ Show more" }
+        ink_text(mut b,ui.tokens.fit(label,width-8,.Right),Ink { tone: .Type, button: true })
+        hits.push(FeedHit { row: rows.len(), index: hit.index, action: hit.action.clone() })
+        patch_row(move b,width,edge,inline,mut rows,mut styles)
+    }
+}
+
+priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>, mut styles: Vec<StyledRow>, mut window: PatchWindow) {
+    if width < 12 { rows.push(cell_prefix(" │",width)); return }
+    let n = diff.files.len()
+    let notices = 0u64
+    let rejected = 0u64
+    let reserve = 0u64
+    let any_open = false
+    for file in diff.files {
+        if file.path.is_empty() && file.body.is_empty() { notices += 1 }
+        if file.rejected { rejected += 1 }
+        reserve = std.num.max(reserve,patch_label(file).len())
+        any_open = any_open || file.expanded
+    }
+    let files = n-notices
+    let extra = (if files > 0 { files } else { notices }).saturating_sub(3)
+    let grouped = diff.git || (!diff.inline && n > 3)
+    let toggle = extra > 0 || diff.git
+    let count = if diff.inline { files } else { files.saturating_sub(rejected) }
+    let number = "${file_count(count)} · "
+    let totals = "+${diff.plus} −${diff.minus}"
+    let used = std.text.str_width(number)+std.text.str_width(totals)
+    let inner = width-8
+    let edge = patch_edge(diff.peer,rejected == n)
+    let muted = Ink { tone: .Comment }
+    let accent = Ink { tone: .Type }
+    let title = Ink { bold: true }
+    if diff.inline { rows.push(" │") }
+    else {
+        rows.push(" │")
+        let head = Body {}
+        ink_text(mut head," │  ",Ink { gutter: true })
+        ink_text(mut head,"╭─",edge)
+        if grouped {
+            if toggle { hits.push(FeedHit { row: rows.len(),index,action: .Patch }) }
+            let arrow = if !toggle { "" } else if diff.expanded { " ▾" } else { " ▸" }
+            ink_text(mut head,arrow,accent)
+            let label = " ${diff.title} ·"
+            if std.text.str_width(arrow)+std.text.str_width(label)+1+used <= inner && files > 0 {
+                ink_text(mut head,label,title)
+                ink_text(mut head," $number",muted)
+                patch_counts(mut head,diff.plus,diff.minus)
+            } else { ink_text(mut head,ui.tokens.fit(" ${diff.title} ",inner.saturating_sub(std.text.str_width(arrow)),.Right),title) }
+        } else {
+            let label = ui.tokens.fit(" ${diff.title} ",inner,.Right)
+            let room = inner.saturating_sub(std.text.str_width(label))
+            ink_text(mut head,label,title)
+            if files > 0 && room >= used+2 {
+                ink_text(mut head,"─".repeat(room-used-2),edge)
+                ink_text(mut head," $number",muted)
+                patch_counts(mut head,diff.plus,diff.minus)
+                ink_text(mut head," ",muted)
             }
         }
+        ink_text(mut head,"${"─".repeat(width.saturating_sub(1+std.text.str_width(head.text)))}╮",edge)
+        patch_row(move head,width,edge,true,mut rows,mut styles)
     }
-    if !diff.inline { let line = "─".repeat(width.saturating_sub(3)); rows.push(" ╰$line╯") }
+    let gap = patch_rail(edge,diff.inline)
+    if diff.inline {
+        if extra > 0 { hits.push(FeedHit { row: rows.len(),index,action: .Patch }); ink_text(mut gap,if diff.expanded { " ▾" } else { " ▸" },accent) }
+        if files > 0 && used+1 <= inner {
+            ink_text(mut gap," $number",muted)
+            patch_counts(mut gap,diff.plus,diff.minus)
+        }
+    }
+    patch_row(move gap,width,edge,diff.inline,mut rows,mut styles)
+    let seen = 0u64
+    for i in 0..n {
+        if diff.git && !diff.expanded { break }
+        let file = diff.files[i]
+        let edge = patch_edge(diff.peer,file.rejected)
+        let b = patch_rail(edge,diff.inline)
+        let notice = file.path.is_empty() && file.body.is_empty()
+        if !notice || files == 0 { seen += 1 }
+        if !diff.expanded && seen > 3 { break }
+        if notice {
+            ink_text(mut b,ui.tokens.fit(file.heading,inner,.Right),edge)
+            patch_row(move b,width,edge,diff.inline,mut rows,mut styles)
+            continue
+        }
+        let hit = FeedHit { row: rows.len(),index,action: .File { file: i } }
+        if !file.body.is_empty() { hits.push(hit.clone()) }
+        let label = patch_label(file)
+        let room = if inner >= 18 && reserve > 0 { inner-reserve-2 } else { inner }
+        let name = file.heading.clone()
+        let counts = diff_stats(file.heading)
+        if counts is .Some(_) { name = file.heading[0..(file.heading.rfind(" +") ?? file.heading.len())].clone() }
+        if !file.notice.is_empty() { name = "${file.notice}: $name" }
+        ink_text(mut b,if file.expanded { " ▾ " } else { " ▸ " },accent)
+        let size = 0u64
+        if !file.rejected && counts is .Some((plus,minus)) {
+            let cells = std.text.str_width("+$plus −$minus ")
+            if room >= cells+std.num.min(name.len(),20u64)+5 { size = cells }
+        }
+        ink_text(mut b,grid_fit(name,room-3-size,false))
+        if size > 0 && counts is .Some((plus,minus)) { patch_counts(mut b,plus,minus); ink_text(mut b," ") }
+        if !label.is_empty() && inner >= 18 {
+            let col = width-1-label.len()
+            hits.push(FeedHit { row: rows.len(),index,action: .Restore { file: i,col,length: label.len() } })
+            ink_text(mut b," ".repeat(reserve+3-label.len()))
+            ink_text(mut b,label,if file.rejected { Ink { tone: .Comment,bold: true } } else { Ink { tone: .Type,button: true } })
+        }
+        patch_row(move b,width,edge,diff.inline,mut rows,mut styles)
+        patch_body(file,diff.inline && files == 1,hit,width,edge,diff.inline,mut rows,mut styles,mut hits,mut window)
+    }
+    if diff.inline && extra == 0 { rows.push(" │"); return }
+    let foot = patch_rail(edge,diff.inline)
+    if extra > 0 || (!diff.inline && files > 1 && any_open) {
+        let label = if extra == 0 { "▴ Collapse all" } else if diff.expanded {
+            if inner > 18 { "▴ Show fewer files" } else { "▴ Less" }
+        } else if std.text.str_width("▸ Show $extra more") < inner { "▸ Show $extra more" } else { "+$extra" }
+        let length = std.text.str_width(label)
+        if length < inner {
+            hits.push(FeedHit { row: rows.len(),index,action: .DiffButton { length,collapse: extra == 0 } })
+            ink_text(mut foot," $label",Ink { tone: .Type,button: true })
+        }
+    }
+    patch_row(move foot,width,edge,diff.inline,mut rows,mut styles)
+    if !diff.inline {
+        let base = Body {}
+        ink_text(mut base," │  ",Ink { gutter: true })
+        ink_text(mut base,"╰${"─".repeat(width-6)}╯",edge)
+        patch_row(move base,width,edge,true,mut rows,mut styles)
+    }
 }
 
 /// Never borrow a live turn's recording or split a streamed assistant row.

@@ -117,7 +117,6 @@ priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>
     rows.clear()
     f.hits.clear()
     f.highlight = .None
-    f.patch_rows.clear()
     if q.through > f.lines.len() { q.through = 0; q.cached.clear() }
     let start = q.through.saturating_sub(1)
     if !q.cached.is_empty() && q.cached[q.cached.len()-1].0 >= start { let _ = try q.cached.pop() }
