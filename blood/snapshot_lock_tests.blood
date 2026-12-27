@@ -1,0 +1,41 @@
+/// src/session/undo/tests/repository.rs: private index.lock recovery.
+namespace freehands
+
+test "snapshot lock recovers abandoned indexes and preserves legacy Windows writers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let file = child_path(p.repo.root, "a")
+        std.sys.write_text(file, "before")?
+        let stale = child_path(p.repo.dir, "index.lock")
+        {
+            let lock = snapshot_lock(p.repo)?
+            defer release(move lock)
+            std.sys.write_text(stale, "pending")?
+            // Check contention without waiting for the production deadline.
+            let path = child_path(p.repo.dir, "freehand.lock")
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(e) && e.kind == .WouldBlock
+            assert std.sys.Fs.exists(stale)?
+        }
+        if std.os.target() is .Windows {
+            release(snapshot_lock(p.repo)?)
+            assert std.sys.Fs.exists(stale)?
+            let writer = std.sys.Fs.open(stale, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move writer)
+            std.sys.Fs.set_times_fd(writer, .Omit, .At { value: std.time.Timestamp { ns: 1_000_000_000 } })?
+            release(snapshot_lock(p.repo)?)
+            assert std.sys.Fs.exists(stale)?
+        }
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        assert !std.sys.Fs.exists(stale)?
+        assert turn.row.commit == snapshot_git(p.repo, ["rev-parse", "HEAD"])?.trim()
+        std.sys.write_text(file, "after")?
+        let _ = finish_edit(move turn, ["a"])?
+        if !(std.os.target() is .Windows) { std.sys.write_text(stale, "interrupted")? }
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert std.sys.Fs.read_text(file)? == "before"
+    }
+}

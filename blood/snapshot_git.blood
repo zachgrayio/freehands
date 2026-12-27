@@ -75,26 +75,6 @@ priv fn workspace_snapshots(root: str, session: str, vars: Vec<(str, str)>) -> O
     .Some(Snapshots { root: root.clone(), sessions, dir, env, mode: snapshot_case(root) })
 }
 
-priv fn snapshot_lock(s: Snapshots) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(s.dir)?
-    if std.sys.Fs.lstat(s.dir)?.kind != .Dir { fail std.sys.io(.Invalid, s.dir) }
-    let path = std.path.join(s.dir, "freehand.lock")
-    let until = std.sys.Clock.now().saturating_add(30_000_000_000)
-    loop {
-        match acquire_result(path) {
-            .Ok(fd) => return fd
-            .Err(e) => {
-                if e.kind != .WouldBlock || std.sys.Clock.now() >= until { fail e }
-                std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
-            }
-        }
-    }
-}
-
-priv fn acquire_result(path: str) -> Result<std.os.Fd, std.sys.IoError> needs { std.sys.Fs } {
-    try acquire(path, .ExclusiveNonBlocking)
-}
-
 priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = s.root.clone()
@@ -212,6 +192,11 @@ priv fn snapshot_commit(s: Snapshots, label: str) -> str needs { std.sys.Process
     if !big.is_empty() { s.exclude(big)? }
     let _ = snapshot_git(s, args)?
     let _ = snapshot_git(s, ["commit", "-q", "--allow-empty", "--no-verify", "-m", label.clone()])?
+    // Read the private ref while still serialized. Fall back to Git for
+    // unsupported ref backends (such as reftable).
+    if (try git.open_bare(s.dir)).ok() is .Some(repo) && (git.refs.resolve_head(repo) ?? .None) is .Some(head) {
+        return head.to_hex()
+    }
     let id = snapshot_git(s, ["rev-parse", "HEAD"])?.trim()
     let _ = git.Oid.parse(id) ?? fail std.sys.io(.Invalid, "Git HEAD")
     id
