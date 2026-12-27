@@ -1,0 +1,53 @@
+namespace freehands
+
+test "rendered search crosses emphasis and inline code, repeated wide marks survive wrapping" {
+    let b = markdown_body("x **猫**É `猫é` y")
+    assert b.text == "x 猫É 猫é y"
+    assert b.spans[1].ink.bold
+    for width in [3u64, 5, 80] {
+        let rows: Vec<str> = []
+        let styles: Vec<StyledRow> = []
+        wrap_body(b, width, mut rows, mut styles, "猫é")
+        let marked = ""
+        for row in styles {
+            let start = 0u64
+            for span in row.spans {
+                if span.ink.found { marked.push(rows[row.row][start..span.end]) }
+                start = span.end
+            }
+        }
+        assert marked == "猫É猫é"
+    }
+    assert mark_matches("x👨‍👦Y", "👦")[0] == (1u64, "x👨‍👦".len())
+}
+
+test "Markdown keeps headings, tasks, fenced syntax, escaped table cells and Unicode, but not terminal controls" {
+    let body = markdown_body("# Ready\n\n- [x] go\n- [ ] wait\n\n```rust\nlet answer = 42;\n```\n\n> *quote*\n\n|K|V|\n|--|--|\n|A\\|B|**42**|\n\n&#27;[31mred\u{1b}[0m")
+    assert body.text.starts_with("Ready\n\n• ☑ go\n• ☐ wait")
+    assert body.text.contains("let answer = 42;") && body.text.contains("│ quote")
+    assert body.text.contains("K │ V\nA|B │ 42")
+    assert !body.text.contains("\u{1b}")
+    let keyword = false
+    for span in body.spans { if span.ink.tone == .Keyword { keyword = true } }
+    assert keyword
+}
+
+test "search filters displayed text across styles but copy retains exact Markdown through a streamed answer" {
+    let f = ChatFeed { search: .Some(FeedSearch {}) }
+    feed_answer(mut f, "Intro\n\n")
+    let filter = f.search.take() ?? fail std.NotFound {}
+    filter.query.set_text("cargo.toml")
+    f.search = .Some(filter)
+    let rows: Vec<str> = []
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows.is_empty()
+    feed_append(mut f, "**Cargo**.")
+    feed_append(mut f, "`toml`")
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows == ["Intro", "", "Cargo.toml"]
+    assert message_text(f.lines[0]) == .Some("Intro\n\n**Cargo**.`toml`")
+    f.search = .None
+    rows.clear()
+    feed_layout(mut f, false, 14, mut rows)
+    for row in f.styles { for run in row.spans { assert !run.ink.found } }
+}

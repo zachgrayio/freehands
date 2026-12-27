@@ -2,7 +2,7 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Help, Answer { text: str }, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Answer { text: str, body: Body }, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv group: Option<u64>
@@ -26,6 +26,8 @@ priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
     priv patch_rows: Vec<(u64, u64, bool)> = []
+    priv styles: Vec<StyledRow> = []
+    priv dirty_answers: Vec<u64> = []
     priv description: str = ""
     priv selected: Option<u64> = .None
     priv highlight: Option<(u64, u64)> = .None
@@ -64,13 +66,18 @@ priv fn feed_push(mut f: ChatFeed, text: str) {
 
 priv fn feed_answer(mut f: ChatFeed, text: str) {
     feed_finish(mut f)
-    f.lines.push(.Answer { text: text.clone() })
+    f.dirty_answers.push(f.lines.len())
+    f.lines.push(.Answer { text: text.clone(), body: Body {} })
 }
 
 priv fn feed_append(mut f: ChatFeed, delta: str) {
     let last = f.lines.pop() ?? return
     match move last {
-        .Answer { text } => { text.push(delta); f.lines.push(.Answer { text }) }
+        .Answer { text, .. } => {
+            text.push(delta)
+            if f.dirty_answers.is_empty() || f.dirty_answers[f.dirty_answers.len()-1] != f.lines.len() { f.dirty_answers.push(f.lines.len()) }
+            f.lines.push(.Answer { text, body: Body {} })
+        }
         other => f.lines.push(other)
     }
 }
@@ -193,7 +200,22 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
     if notebook { rows.push("") }
 }
 
+/// A batch of streamed deltas gets one parse per rendered frame. Resizing,
+/// repainting and changing the theme do not invalidate parsed answers.
+priv fn prepare_messages(mut f: ChatFeed) {
+    for index in f.dirty_answers {
+        let old = std.mem.replace(mut f.lines[index], .Help)
+        if move old is .Answer { text, .. } {
+            let body = markdown_body(text)
+            f.lines[index] = .Answer { text, body }
+        }
+    }
+    f.dirty_answers.clear()
+    f.styles.clear()
+}
+
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
+    prepare_messages(mut f)
     f.hits.clear()
     f.turns.clear()
     f.patch_rows.clear()
@@ -209,7 +231,8 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
             }
             .Help => chat_tail(command_sheet(width), width, mut rows)
             .Prompt { text } => { f.turns.push(rows.len()); chat_tail("› $text", width, mut rows) }
-            .Text { text } | .Answer { text } => chat_tail(text, width, mut rows)
+            .Text { text } => chat_tail(text, width, mut rows)
+            .Answer { body, .. } => wrap_body(body, width, mut rows, mut f.styles)
             .Tasks { index } => {
                 if notebook { continue }
                 let g = f.groups[index]

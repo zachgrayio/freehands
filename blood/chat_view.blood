@@ -184,7 +184,8 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, s.sheets) } else { [] }
     let rows: Vec<str> = ["Freehands  v0.1.0", s.model.clone(), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
-    feed_layout(mut s.feed, s.notebook, width, mut rows)
+    let searching = s.feed.search is .Some(_)
+    if !searching { feed_layout(mut s.feed, s.notebook, width, mut rows) }
     if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
     if !s.activity.is_empty() { rows.push("${spinner(elapsed ?? 0, false)} ${s.activity}") }
     if !s.notice.is_empty() { chat_tail(s.notice, width, mut rows) }
@@ -205,7 +206,6 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
         let key = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
         rows.push(if s.live { "↗ Steer      $key" } else { "↗ Next step  $key" })
     }
-    let searching = s.feed.search is .Some(_)
     let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
         else { feed_viewport(mut s.feed, rows.len(), page) }
     s.draft.sync_scroll(std.num.max(1u64, s.width.saturating_sub(1)).to_u16(), count.to_u16())
@@ -214,6 +214,8 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
         v.row(width: .Fill, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
             v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
                 let marker = 0u64
+                let styled = 0u64
+                let styles = s.feed.styles
                 let patches = s.feed.patch_rows
                 for y in 0..page {
                     let i = first + y
@@ -221,6 +223,8 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
                     let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
                     let banner = !searching && i == 0
                     let text = if i < last { rows[i].clone() } else { "" }
+                    while styled < styles.len() && styles[styled].row < i { styled += 1 }
+                    let rich = !selected && styled < styles.len() && styles[styled].row == i
                     let color = if searching { t.text.foreground } else if selected { t.accent.foreground }
                         else if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
                         else if marker < patches.len() && patches[marker].0 <= i {
@@ -231,10 +235,11 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
                         else { t.text.foreground }
                     if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1) / 2 {
                         v.row(width: .Fill) { mut v =>
-                            v.text_untrusted(text, width: .Fill, foreground: color)
+                            if rich { paint_body(text, styles[styled], t, mut v) }
+                            else { v.text_untrusted(text, width: .Fill, foreground: color) }
                             v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
                         }
-                    } else {
+                    } else if rich { paint_body(text, styles[styled], t, mut v) } else {
                         v.text_untrusted(text, width: .Fill, foreground: color, background: if banner || selected { t.raised } else { t.base }, bold: banner)
                     }
                 }

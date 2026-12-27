@@ -1,0 +1,221 @@
+/// Parse assistant answers as data, never ANSI. Store byte offsets into one
+/// sanitized display string; the original Markdown remains the copy source.
+/// Neither the parse nor the syntax lexer depends on theme or terminal width.
+namespace freehands
+
+@derive(Copy)
+priv struct Ink {
+    priv tone: syntax.Tone = .Plain
+    priv bold: bool = false
+    priv italic: bool = false
+    priv strike: bool = false
+    priv link: bool = false
+    priv found: bool = false
+}
+
+@derive(Copy)
+priv struct InkRange { priv end: u64, priv ink: Ink }
+priv struct Body { priv text: str = "", priv spans: Vec<InkRange> = [] }
+priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [] }
+
+priv fn ink_text(mut b: Body, value: str, ink: Ink = Ink {}) {
+    if value.is_empty() { return }
+    b.text.push(value)
+    b.spans.push(InkRange { end: b.text.len(), ink })
+}
+
+priv fn md_clean(bytes: [u8]) -> str {
+    terminal.sanitize(std.text.from_utf8_lossy(bytes)).replace("\t", "    ")
+}
+
+priv fn inline_markdown(mut b: Body, mut parser: md.Inlines, text: [u8], heading: bool, cell: bool = false) {
+    let stack: Vec<Ink> = []
+    let style = Ink { bold: heading, tone: if heading { .Info } else { .Plain } }
+    parse_inline(mut parser, text, cell) { ev =>
+        match ev {
+            .Open { tag } => {
+                stack.push(style)
+                match tag { .Em => style.italic = true, .Strong => style.bold = true, .Del => style.strike = true }
+            }
+            .Link { .. } | .Image { .. } => { stack.push(style); style.link = true }
+            .Close { .. } | .EndImage | .EndLink => style = stack.pop() ?? Ink {}
+            .Break { kind } => ink_text(mut b, if kind == .Soft { " " } else { "\n" }, style)
+            .Text { text: data } | .Html { text: data } => ink_text(mut b, md_clean(data), style)
+            .Code { text: data } => ink_text(mut b, md_clean(data), Ink { tone: .StringLit, bold: style.bold })
+            .Autolink { text: data, .. } => ink_text(mut b, md_clean(data), Ink { link: true })
+        }
+    }
+}
+
+priv fn parse_inline(mut parser: md.Inlines, text: [u8], cell: bool, emit: md.Inline -> ()) {
+    if cell { parser.parse_cell(text, emit) } else { parser.parse(text, emit) }
+}
+
+priv fn syntax_label(label: str) -> str {
+    let hint = label.trim().lower()
+    match hint {
+        "starlark" => "python"
+        "ocaml" | "clojure" | "" => "generic"
+        "c++" | "cpp" => "c"
+        _ => hint
+    }
+}
+
+priv fn code_markdown(mut b: Body, code: str, label: str) {
+    let lexer = syntax.start(syntax_label(label))
+    let tokens: Vec<syntax.Span> = []
+    let first = true
+    for line in code.split("\n") {
+        if !first { ink_text(mut b, "\n") }
+        first = false
+        syntax.lex_line(mut lexer, line, mut tokens)
+        for token in tokens { ink_text(mut b, line[token.start..token.end], Ink { tone: token.tone }) }
+    }
+}
+
+priv fn markdown_table(mut b: Body, mut parser: md.Inlines, text: [u8], columns: [md.TableColumn], layout: md.TableLayout) {
+    for j in layout.start..layout.end {
+        if j > layout.start { ink_text(mut b, " │ ", Ink { tone: .Comment }) }
+        inline_markdown(mut b, mut parser, columns[j].cell.slice(text), true, true)
+    }
+    let cells: Vec<md.Span> = []
+    let pos = layout.body
+    while pos < text.len {
+        let end = std.bytes.find_byte(text, pos, text.len, '\n')
+        let line = text[pos..end]
+        cells.clear()
+        md.split_table_row(line, mut cells)
+        ink_text(mut b, "\n")
+        for j in 0..std.num.min(cells.len(), layout.end - layout.start) {
+            if j > 0 { ink_text(mut b, " │ ", Ink { tone: .Comment }) }
+            inline_markdown(mut b, mut parser, cells[j].slice(line), false, true)
+        }
+        pos = end + 1
+    }
+}
+
+priv fn markdown_body(source: str) -> Body {
+    let b = Body {}
+    let lists: Vec<u64> = []
+    let prefix = ""
+    let quote = 0u64
+    let list_start = false
+    md.parse_events(terminal.sanitize(source), .Gfm) { batch, mut parser =>
+        for block in batch.events {
+            match block {
+                .Quote { count } => { quote += count; continue }
+                .EndQuote { count } => { quote = quote.saturating_sub(count); continue }
+                .EndItem => continue
+                .EndList { count, .. } => { lists.truncate(lists.len().saturating_sub(count)); continue }
+                .Item { kind, position, task } => {
+                    if position is .First { .. } { list_start = lists.is_empty(); lists.push(if kind is .Ordered { start } { start } else { 0 }) }
+                    let marker = "• "
+                    if kind is .Ordered { .. } && !lists.is_empty() {
+                        let i = lists.len() - 1
+                        marker = "${lists[i]}. "
+                        lists[i] += 1
+                    }
+                    let box = match task { .Checked => "☑ ", .Unchecked => "☐ ", .None => "" }
+                    prefix = "$marker$box"
+                    continue
+                }
+                _ => ()
+            }
+            if !b.text.is_empty() { ink_text(mut b, if (list_start || lists.is_empty()) && quote == 0 { "\n\n" } else { "\n" }) }
+            list_start = false
+            let pad = "  ".repeat(std.num.min(12u64, lists.len().saturating_sub(1)))
+            let bar = "│ ".repeat(std.num.min(12u64, quote))
+            ink_text(mut b, "$pad$bar$prefix", Ink { tone: .Info })
+            prefix = ""
+            match block {
+                .Heading { text, .. } => inline_markdown(mut b, mut parser, text.slice(batch.text), true)
+                .Para { text, .. } => inline_markdown(mut b, mut parser, text.slice(batch.text), false)
+                .Rule => ink_text(mut b, "────────", Ink { tone: .Comment })
+                .Code { info, text } => code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), md_clean(info.slice(batch.text)))
+                .Raw { text } => ink_text(mut b, md_clean(text.slice(batch.text)))
+                .Table { text, layout } => markdown_table(mut b, mut parser, text.slice(batch.text), batch.columns, layout)
+                _ => ()
+            }
+        }
+    }
+    b
+}
+
+/// Search rendered text, not markup. A display grapheme can occupy multiple
+/// cells and case folding can change its byte length. Map only the matches
+/// back to byte offsets; never treat a folded offset as a string boundary.
+priv fn mark_matches(text: str, needle: str) -> Vec<(u64,u64)> {
+    let spans: Vec<(u64,u64)> = []
+    if needle.is_empty() { return spans }
+    let folded = text.lower()
+    let i = 0u64
+    let end = 0u64
+    let next = std.text.find_sub_in(folded, 0, folded.len(), needle) ?? return spans
+    let start = 0u64
+    while i < text.len() {
+        let j = std.text.next_grapheme(text, i)
+        let size = if j == i + 1 { 1u64 } else { text[i..j].lower().len() }
+        if end <= next && end + size > next { start = i }
+        end += size
+        if end >= next + needle.len() {
+            spans.push((start,j))
+            next = std.text.find_sub_in(folded, end, folded.len(), needle) ?? break
+        }
+        i = j
+    }
+    spans
+}
+
+priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str = "") {
+    let marks = mark_matches(b.text, needle)
+    let m = 0u64
+    let k = 0u64
+    let at = 0u64
+    while at <= b.text.len() {
+        let line = ui.tokens.next_wrapped_line(b.text, width, mut at)
+        let row = StyledRow { row: rows.len() }
+        let pos = line.start
+        while pos < line.end {
+            while m < marks.len() && marks[m].1 <= pos { m += 1 }
+            while k < b.spans.len() && b.spans[k].end <= pos { k += 1 }
+            let ink = if k < b.spans.len() { b.spans[k].ink } else { Ink {} }
+            let end = if k < b.spans.len() { std.num.min(line.end, b.spans[k].end) } else { line.end }
+            if m < marks.len() {
+                ink.found = pos >= marks[m].0
+                end = std.num.min(end, if ink.found { marks[m].1 } else { marks[m].0 })
+            }
+            row.spans.push(InkRange { end: end - line.start, ink })
+            pos = end
+        }
+        if !row.spans.is_empty() { styles.push(row) }
+        rows.push(b.text[line.start..line.end].clone())
+    }
+}
+
+priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
+    let fg = match ink.tone {
+        .Info => t.title.foreground
+        .Comment => t.quiet.foreground
+        .Keyword | .Type | .Function => t.accent.foreground
+        .StringLit | .Addition => t.ok.foreground
+        .Number | .Constant => t.warn.foreground
+        .Deletion => t.danger.foreground
+        .Property | .Parameter | .Variable => t.link.foreground
+        _ => t.text.foreground
+    }
+    tui.Style {
+        foreground: if ink.found { t.base } else if ink.link { t.link.foreground } else { fg },
+        background: if ink.found { t.warn.foreground } else { tui.Color {} },
+        bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link, strike: ink.strike,
+    }
+}
+
+priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    v.rich(width: .Fill) { mut v =>
+        let offset = 0u64
+        for part in row.spans {
+            v.span(text[offset..part.end], ink_style(part.ink, t))
+            offset = part.end
+        }
+    }
+}

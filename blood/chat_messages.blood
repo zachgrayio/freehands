@@ -12,7 +12,7 @@ priv struct FeedSearch {
 
 priv fn message_text(line: FeedRow) -> Option<str> {
     match line {
-        .Prompt { text } | .Answer { text } if !text.is_empty() => .Some(terminal.sanitize(text))
+        .Prompt { text } | .Answer { text, .. } if !text.is_empty() => .Some(terminal.sanitize(text))
         _ => .None
     }
 }
@@ -111,6 +111,7 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
 /// final answer can still be growing. Re-index it before appending new rows.
 priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>) -> (u64,u64) {
     let q = f.search.take() ?? return (0,0)
+    prepare_messages(mut f)
     rows.clear()
     f.hits.clear()
     f.highlight = .None
@@ -119,17 +120,23 @@ priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>
     let start = q.through.saturating_sub(1)
     if !q.cached.is_empty() && q.cached[q.cached.len()-1].0 >= start { let _ = try q.cached.pop() }
     for i in start..f.lines.len() {
-        if message_text(f.lines[i]) is .Some(text) { q.cached.push((i, text.lower())) }
+        match f.lines[i] {
+            .Prompt { text } => q.cached.push((i, terminal.sanitize(text).lower()))
+            .Answer { body, .. } if !body.text.is_empty() => q.cached.push((i, body.text.lower()))
+            _ => ()
+        }
     }
     q.through = f.lines.len()
     let needle = q.query.text().lower()
     q.count = 0
     for (i, key) in q.cached {
         if !needle.is_empty() && !key.contains(needle) { continue }
-        let text = message_text(f.lines[i]) ?? continue
         q.count += 1
-        if f.lines[i] is .Prompt { .. } { chat_tail("› $text", width, mut rows) }
-        else { chat_tail(text, width, mut rows) }
+        match f.lines[i] {
+            .Prompt { text } => wrap_body(Body { text: "› ${terminal.sanitize(text)}" }, width, mut rows, mut f.styles, needle)
+            .Answer { body, .. } => wrap_body(body, width, mut rows, mut f.styles, needle)
+            _ => ()
+        }
     }
     q.scroll = std.num.min(q.scroll, rows.len().saturating_sub(page))
     let end = rows.len() - q.scroll
