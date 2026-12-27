@@ -440,3 +440,25 @@ async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() {
     }
     peer.close().await;
 }
+
+#[tokio::test]
+async fn mock_answers_binary_probe_before_reading_next_model_request() -> anyhow::Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = server.local_addr()?;
+    let client = async {
+        let stream = TcpStream::connect(addr).await?;
+        let (mut ws, _) = tokio_tungstenite::client_async(format!("ws://{addr}/"), stream).await?;
+        let nonce = vec![0xff; 16];
+        ws.send(Message::Pong(vec![1].into())).await?;
+        ws.send(Message::Ping(nonce.clone().into())).await?;
+        assert_eq!(ws.next().await.expect("pong")?, Message::Pong(nonce.into()));
+        send(&mut ws, json!({"type":"response.create"})).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let mock = async {
+        let mut ws = accept(&server).await;
+        assert_eq!(request(&mut ws).await, json!({"type":"response.create"}));
+    };
+    let (result, ()) = tokio::join!(client, mock);
+    result
+}
