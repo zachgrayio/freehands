@@ -39,12 +39,12 @@ priv fn member_label(m: ProcessInfo) -> str {
 }
 
 priv fn member_metrics(m: ProcessInfo, room: u64) -> str {
-    let duration = if m.duration_s is .Some(n) { " ${std.text.fmt_f64_fixed_ties_even(n, 1)}s" } else { "" }
+    let duration = if m.duration_s is .Some(n) { process_elapsed(n) } else { "" }
     if room >= 30 && (m.cpu is .Some(_) || m.bytes is .Some(_)) {
-        let ram = if m.bytes is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1048576.0, 1)} MiB" } else { "—" }
-        return "  CPU ${utilization(m.cpu)}  RAM $ram$duration"
+        let ram = if m.bytes is .Some(n) { process_memory(n) } else { "—" }
+        return "CPU ${process_number(utilization(m.cpu),5)}  RAM ${process_number(ram,6)}  ${process_number(duration,7)}"
     }
-    if room >= 7 { duration } else { "" }
+    if room >= 7 && !duration.is_empty() { process_number(duration,7) } else { "" }
 }
 
 priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str>) {
@@ -62,7 +62,7 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
         let start = "  │  $indent$edge $state ${m.pid}  "
         let space = width.saturating_sub(std.text.str_width(start))
         let metrics = member_metrics(m, space.saturating_sub(12))
-        let label = ui.tokens.fit(member_label(m), space.saturating_sub(std.text.str_width(metrics)), .Right)
+        let label = grid_fit(member_label(m),space.saturating_sub(std.text.str_width(metrics)),false)
         rows.push("$start$label$metrics")
     }
 }

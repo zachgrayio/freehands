@@ -53,6 +53,10 @@ CASES = {
     "slash_next": ["/", DOWN],
     "shortcuts": ["?"],
     "commands": ["/help\r"],
+    "viewer_document": [("Guide", "NextPage")],
+    "viewer_end": [("Guide", "NextPage"), "\x1b[F"],
+    "viewer_link": [("Guide", "NextPage"), ("NextPage", "Followed link")],
+    "viewer_back": ["unsent draft", ("Guide", "NextPage"), "\x1b"],
     "settings": ["/settings\r"],
     "settings_tool": ["/settings\r", "\r"],
     "settings_auto": ["/settings\r", DOWN + "\r"],
@@ -80,6 +84,9 @@ CASES = {
     "context_json": ["/context\r", "\x1bOQ"],
     "processes_active": ["/subprocesses\r", "a"],
     "recorded_processes": ["/subprocesses\r"],
+    "recorded_open": ["/subprocesses\r", DOWN, "\x1b[C"],
+    "recorded_cpu": ["/subprocesses\r", "c", DOWN, "\x1b[C"],
+    "recorded_active": ["/subprocesses\r", "a"],
     "recorded_children": [
         ("Collect samples", "Processes (2)"),
         ("Processes (2)", "aggregate"),
@@ -233,6 +240,14 @@ def seed(home, cwd, name):
     (session / "session.json").write_text(json.dumps(meta))
     prompt = "How do the latency samples compare?"
     answer = "The median response is **42 ms**. The peak is 74 ms.\n\n| Region | p50 | p95 |\n|---|---:|---:|\n| East | 39 | 62 |\n| West | 45 | 74 |\n\n- West is slower at both percentiles.\n- Check the cache hit rate next."
+    if name.startswith("viewer_"):
+        docs = cwd / "docs"
+        docs.mkdir(exist_ok=True)
+        (docs / "my guide.md").write_text(
+            "# Heading\n\n[NextPage](next.md)\n\n" + "Text\n\n" * 80 + "Last line"
+        )
+        (docs / "next.md").write_text("**Followed link**")
+        answer = "See [Guide](docs/my%20guide.md#heading)"
     items = []
     with (session / "journal.jsonl").open("w") as file:
         for role, text in [("user", prompt), ("assistant", answer)]:
@@ -331,7 +346,7 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
     decode = codecs.getincrementaldecoder("utf8")()
     raw = bytearray()
 
-    def record(expected=""):
+    def record(expected="", *, probe_reply=False):
         # A quiet period samples the view; the CI test, not this recorder,
         # synchronizes on specific rendered cells.
         start = len(raw)
@@ -342,7 +357,9 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         while monotonic() < deadline:
             if first is not None and monotonic() - first > 0.3:
                 break
-            if not select.select([master], [], [], 0.15 if first else 2)[0]:
+            if not select.select([master], [], [], 0.15 if first or probe_reply else 2)[
+                0
+            ]:
                 if expected and first is None:
                     continue
                 break
@@ -388,9 +405,20 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         record()
         if b"\x1b[c" in raw:
             os.write(master, b"\x1b[?1;2c")
-            record()
+            # The first read can already contain the complete frame.
+            record(probe_reply=True)
         for i, key in enumerate(CASES[name]):
             expected = ""
+            if name == "viewer_end" and key == "\x1b[F":
+                expected = "Last line"
+            if name == "viewer_back" and key == "\x1b":
+                expected = "unsent draft"
+            if i == 0 and key == "/subprocesses\r":
+                expected = (
+                    "1 jobs" if name.startswith("recorded_") else "No recorded commands"
+                )
+            if key == "\x1b[C" and name.startswith("recorded_"):
+                expected = "last seen"
             if i == 0 and key == "/settings\r":
                 expected = "Fields ·"
             if i == 0 and key == "/code\r":

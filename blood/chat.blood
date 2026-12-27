@@ -452,8 +452,31 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if s.worktree is .Some(_) { return checkout_keys(mut e, mut s, ev, rx) }
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
-    if s.processes.open && process_mouse(mut s.processes,ev) { return .Redraw }
-    if s.transcript is .Some(_) || s.processes.open {
+    if s.processes.open {
+        if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            if ctrl && code == 113 { return .Quit }
+            if ctrl && code == 99 && s.started is .Some(_) { s.processes.open = false }
+            else if ctrl && code == 99 {
+                if s.processes.scroll < s.processes.visible.len() { s.copy = .Some(s.processes.visible[s.processes.scroll].detail.clone()) }
+            } else if code == terminal.KEY_F1+4 {
+                refresh_processes(mut e,mut s) catch { std.sys.IoError { path,.. } => s.processes.notice = path }
+            } else { process_key(mut s.processes,code) }
+        } else { let _ = process_mouse(mut s.processes,ev) }
+        if s.processes.follow.take() is .Some(id) {
+            if id == s.sid { s.processes.open = false }
+            else if s.started is .Some(_) || s.direct is .Some(_) { s.processes.notice = "Finish the current turn before switching sessions" }
+            else if metadata(child_path(e.defaults.home,"sessions"),id) is .Some(m) {
+                match try switch_chat(mut e,mut s,m) {
+                    .Ok => s.processes.open = false
+                    .Err(error) => s.processes.notice = single(error.path)
+                }
+            } else { s.processes.notice = "Session unavailable" }
+        }
+        if s.processes.open { return .Redraw }
+        if !(ev is .Key { code: 99, mods, .. } && (mods & terminal.MOD_CTRL) != 0) { return .Redraw }
+    }
+    if s.transcript is .Some(_) {
         if s.transcript is .Some(page) && page.back is .Some(i) {
             if tab_event(s.tabs,i,s.sheets.len(),ev) is .Some(next) && next < s.sheets.len() {
                 if next != i { code_history(mut e,mut s,next,true) catch { std.sys.IoError { path,.. } => s.notice = path } }
@@ -475,7 +498,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             let ctrl = (mods & terminal.MOD_CTRL) != 0
             if ctrl && code == 113 { return .Quit }
             if ctrl && code == 99 && s.started is .Some(_) { s.transcript = .None; s.processes.open = false }
-            else if !s.processes.open && s.transcript is .Some(view) && !view.confirm && view.loading is .None && code == terminal.KEY_F1 + 4 {
+            else if s.transcript is .Some(view) && !view.confirm && view.loading is .None && code == terminal.KEY_F1 + 4 {
                 let page = view.tab
                 let back = view.back
                 if page == .Context { inspect_context(e,mut s) catch { std.sys.IoError { path, .. } => s.notice = path } }
@@ -492,7 +515,6 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 s.transcript = .Some(move pane)
                 return .Redraw
             }
-            else if s.processes.open { process_key(mut s.processes, code); return .Redraw }
             else { context_key(mut e, mut s, code); return .Redraw }
         } else { return .None }
     }

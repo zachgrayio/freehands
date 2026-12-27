@@ -32,7 +32,7 @@ test "cell process tree: parallel calls update independently and retain the last
     feed_complete(mut f, "2", "Second · exit 0 · 0.1s", "same", .None)
     feed_sample(mut f, "2", ProcessReport { cpu: .None, ram: .None })
     let summary = feed_snapshot(mut f, true)
-    assert summary.contains("CPU 2.5%  RAM 1.0%") && !summary.contains("Processes")
+    assert summary.contains("CPU  2.5%  RAM  1.0%") && !summary.contains("Processes")
     let second = f.hits[1].row
     assert feed_click(mut f, second)
     assert feed_snapshot(mut f, true).contains("Processes (1)")
@@ -69,4 +69,67 @@ test "cell process tree: join by output file, never by PID, recover names only" 
             assert !m.running && m.command is .None && m.image == (if i == 0 { "a" } else { "b" })
         }
     }
+}
+
+test "process tree: cache unchanged sessions, open and fold by stable key, never revive a saved PID" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST,"/repo",2)?
+        fixture(SECOND,"/repo2",3)?
+        let path = "/home/sessions/$FIRST/events.jsonl"
+        let records = """
+        {"ts":5,"kind":"tool_call","data":{"output_file":"out/a","command":"echo samples","exit_code":0,"duration_s":0.3}}
+        {"ts":5,"kind":"resources","data":{"output_file":"out/a","cpu":0.5,"ram":2,"members":[{"pid":77,"parent":1,"created":3,"running":true,"image":"/bin/collect","command":"never-display","bytes":512}]}}
+        """
+        std.sys.write_text(path,records)?
+        let first = process_catalog("/home",ProcessCatalog {})
+        assert first.groups.len() == 1 && first.scanned == 1
+        let cached = process_catalog("/home",move first)
+        assert cached.scanned == 0 && cached.groups.len() == 1
+        let page = ProcessPage { sid: FIRST,loading: .Some(2) }
+        receive_processes(mut page,1,ProcessCatalog {})
+        assert page.loading == .Some(2)
+        receive_processes(mut page,2,move cached)
+        rebuild_processes(mut page)
+        assert page.total == 1 && page.visible.len() == 2
+        assert page.visible[0].cpu == "0.5%" && page.visible[0].ram == "2.0%"
+        assert page.visible[1].name == "└─▸ echo samples" && page.visible[1].state == "exit 0"
+        process_key(mut page,terminal.KEY_RIGHT)
+        process_key(mut page,terminal.KEY_RIGHT)
+        rebuild_processes(mut page)
+        assert page.visible.len() == 3 && page.scroll == 1 && !page.visible[2].live
+        assert page.visible[2].name == "  └─  77 collect" && page.visible[2].detail == "collect"
+        process_key(mut page,terminal.KEY_DOWN)
+        process_key(mut page,terminal.KEY_LEFT)
+        assert page.scroll == 1
+        process_key(mut page,terminal.KEY_ENTER)
+        assert page.follow == .Some(FIRST)
+        process_key(mut page,97)
+        rebuild_processes(mut page)
+        assert page.visible.is_empty() && page.total == 1
+        let extra = """
+        {"ts":6,"kind":"notebook_job","data":{"output_file":"b","command":"work","reason":"cancelled"}}
+        """
+        std.sys.write_text(path,"$records\n$extra")?
+        let previous = std.mem.replace(mut page.catalog,ProcessCatalog {})
+        let next = process_catalog("/home",move previous)
+        assert next.scanned == 1 && next.groups[0].jobs.len() == 2 && next.groups[0].jobs[0].status == "cancelled"
+    }
+}
+
+test "process tree: completed samples never inflate live usage and history stays folded" {
+    let page = ProcessPage { sid: FIRST, cwd: "/repo" }
+    let old = Running { id: "saved", command: "old", finished: true }
+    old.report.cpu = .Some(90.0)
+    observe_foreground(mut page,move old)
+    let current = Running { id: "active", command: "new" }
+    current.report.cpu = .Some(1.0)
+    observe_foreground(mut page,move current)
+    rebuild_processes(mut page)
+    assert page.visible.len() == 3 && page.visible[0].cpu == "1.0%" && page.total == 2
+    assert page.visible[2].name.contains("History · 1 commands")
+    page.scroll = 2
+    process_key(mut page,32)
+    rebuild_processes(mut page)
+    assert page.visible.len() == 4 && page.visible[3].name.contains("old")
+    assert process_elapsed(302.0) == "5:02" && process_elapsed(3661.0) == "1h01m"
 }

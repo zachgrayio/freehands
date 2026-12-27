@@ -4,6 +4,7 @@
 namespace freehands
 
 priv enum ReadPage {
+    Processes { home: str, previous: ProcessCatalog },
     History { root: str, sid: str, tab: Inspect },
     Compare { basis: Comparison },
     Rows { request: GridRead },
@@ -35,6 +36,7 @@ priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.s
         let req = task.input.recv() ?? return
         if task.input.is_closed() { return }
         let response: TurnEvent = match req.read {
+            .Processes { home, previous } => .ProcessHistory { id: req.id, catalog: process_catalog(home,move previous) }
             .History { root, sid, tab } => {
                 let page = if metadata(root, sid) is .Some(m) {
                     session_page(child_path(root, sid), m, tab) ?? ContextView { title: "Cannot load session records" }

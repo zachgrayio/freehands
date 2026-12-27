@@ -1,0 +1,150 @@
+/// Inspector tree (distinct from the parent-PID tree inside a notebook
+/// cell). A session owns jobs; each job owns the flat list of sampled PIDs.
+/// Build on disclosure, filtering or a new sample, not every rendered frame.
+namespace freehands
+
+priv struct ProcessLine {
+    priv task: str
+    priv sid: str = ""
+    priv name: str
+    priv state: str = ""
+    priv elapsed: str = ""
+    priv cpu: str = ""
+    priv ram: str = ""
+    priv saved_at: Option<u64> = .None
+    priv detail: str = ""
+    priv info: str = ""
+    priv parent: Option<u64> = .None
+    priv branch: bool = false
+    priv expanded: bool = false
+    priv prefix: u64 = 0
+    priv live: bool = false
+}
+
+priv struct JobOrder {
+    priv index: u64
+    priv cpu: Option<f64> = .None
+    priv ram: Option<f64> = .None
+    priv recent: u64 = 0
+    priv live: bool = false
+}
+
+priv fn peak(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    if (a ?? -1.0) > (b ?? -1.0) { a } else { b }
+}
+
+priv fn rank_jobs(mut order: Vec<JobOrder>, sort: u64) {
+    order.sort_by(|a,b| {
+        if a.live != b.live { return if a.live { std.Ordering.Less } else { std.Ordering.Greater } }
+        let x = if sort == 1 { a.cpu } else { a.ram }
+        let y = if sort == 1 { b.cpu } else { b.ram }
+        if sort != 0 && x != y { return if (x ?? -1.0) > (y ?? -1.0) { std.Ordering.Less } else { std.Ordering.Greater } }
+        if a.recent != b.recent { return b.recent.cmp(a.recent) }
+        a.index.cmp(b.index)
+    })
+}
+
+priv fn process_elapsed(n: f64) -> str {
+    let seconds = n.to_u64()
+    if seconds < 60 { return "${std.text.fmt_f64_fixed_ties_even(n,1)}s" }
+    let rem = if seconds < 3600 { seconds%60 } else { seconds/60%60 }
+    let two = if rem < 10 { "0$rem" } else { "$rem" }
+    if seconds < 3600 { "${seconds/60}:$two" } else { "${seconds/3600}h${two}m" }
+}
+
+priv fn process_memory(bytes: u64) -> str {
+    let mib = bytes.to_f64()/1048576.0
+    if mib >= 1024.0 { "${std.text.fmt_f64_fixed_ties_even(mib/1024.0,1)}G" }
+    else { "${std.text.fmt_f64_fixed_ties_even(mib,1)}M" }
+}
+
+priv fn process_mark(branch: bool, expanded: bool) -> str {
+    if !branch { "  " } else if expanded { "▾ " } else { "▸ " }
+}
+
+priv fn append_job(mut rows: Vec<ProcessLine>, task: Running, sid: str, parent: u64, prefix: str, last: bool,
+    toggles: Map<str,bool>, active: bool, order: u64) {
+    let members = task.report.members
+    let branch = false
+    for m in members { if !active || m.running { branch = true; break } }
+    let expanded = branch && (toggles.get(task.id) ?? !task.finished)
+    let edge = if last { "└─" } else { "├─" }
+    let name = "$prefix$edge${process_mark(branch,expanded)}${tool_title(task.command)}"
+    let index = rows.len()
+    let state = if !task.finished { "running" } else if task.status.is_empty() { "done" } else { task.status.clone() }
+    rows.push(ProcessLine { task: task.id.clone(), sid: sid.clone(), name, state, elapsed: process_elapsed(task.elapsed),
+        parent: .Some(parent), branch, expanded, prefix: std.text.str_width(prefix)+4, live: !task.finished,
+        detail: single(task.command), saved_at: if task.finished { .Some(task.recent) } else { .None },
+        info: if task.finished { "last sample · CPU and RAM % of system" } else { "Running · latest sample · CPU and RAM % of system" },
+        cpu: utilization(task.report.cpu), ram: utilization(task.report.ram) })
+    if !expanded { return }
+    let keys: Vec<JobOrder> = []
+    for i in 0..members.len() {
+        let m = members[i]
+        if active && !m.running { continue }
+        keys.push(JobOrder { index: i, recent: m.created, live: m.running, cpu: m.cpu, ram: if m.bytes is .Some(n) { .Some(n.to_f64()) } else { .None } })
+    }
+    rank_jobs(mut keys,order)
+    let indent = if last { "  " } else { "│ " }
+    for i in 0..keys.len() {
+        let m = members[keys[i].index]
+        let stem = if i+1 == keys.len() { "└─" } else { "├─" }
+        rows.push(ProcessLine { task: "${task.id}/pid/${m.pid}/${m.created}", sid: sid.clone(), parent: .Some(index),
+            name: "$prefix$indent$stem  ${m.pid} ${member_name(m.image)}", live: m.running, state: if m.running { "running" } else { "last seen" },
+            cpu: utilization(m.cpu), ram: if m.bytes is .Some(n) { process_memory(n) } else { "—" },
+            elapsed: if m.duration_s is .Some(s) { process_elapsed(s) } else { "" }, detail: single(m.image),
+            info: "Member · CPU average per core · RAM working set (MiB/GiB)" })
+    }
+}
+
+priv fn ranked_group(g: ProcessGroup, index: u64) -> JobOrder {
+    let key = JobOrder { index }
+    for job in g.jobs {
+        key.cpu = peak(key.cpu,job.report.cpu)
+        key.ram = peak(key.ram,job.report.ram)
+        key.recent = std.num.max(key.recent,job.recent)
+    }
+    key
+}
+
+priv fn append_group(mut lines: Vec<ProcessLine>, group: ProcessGroup, key: JobOrder, current: Vec<Running>,
+    toggles: Map<str,bool>, active: bool, order: u64) {
+    let root = lines.len()
+    let id = group.sid.clone()
+    let expanded = toggles.get(id) ?? (key.live || root == 0)
+    let title = if group.title.is_empty() { group.cwd.clone() } else { group.title.clone() }
+    let dot = if key.live { "● " } else { "" }
+    let mark = process_mark(true,expanded)
+    lines.push(ProcessLine { task: id.clone(), sid: id.clone(), name: "$mark$dot${preview_chars(id,8)}  $title", branch: true,
+        live: key.live, expanded, prefix: 2, detail: "${group.cwd}  ·  $id", info: "Session · highest matching job per metric",
+        state: if key.live { "${current.len()} live" } else { "${group.jobs.len()} jobs" },
+        cpu: utilization(key.cpu), ram: utilization(key.ram) })
+    if !expanded { return }
+    let history = key.live && !active && !group.jobs.is_empty()
+    let parent = root
+    if key.live {
+        let keys: Vec<JobOrder> = []
+        for i in 0..current.len() {
+            let item = current[i]
+            keys.push(JobOrder { index: i, cpu: item.report.cpu, ram: item.report.ram })
+        }
+        rank_jobs(mut keys,order)
+        for i in 0..keys.len() { append_job(mut lines,current[keys[i].index],id,root,"",!history && i+1==keys.len(),toggles,active,order) }
+        if !history { return }
+        parent = lines.len()
+        let branch = "$id/history"
+        let opened = toggles.get(branch) ?? false
+        lines.push(ProcessLine { task: branch, sid: id.clone(), name: "└─${process_mark(true,opened)}History · ${group.jobs.len()} commands",
+            parent: .Some(root), branch: true, expanded: opened, prefix: 4, detail: title, info: "Saved commands · Space to expand or collapse" })
+        if !opened { return }
+    }
+    let jobs: Vec<JobOrder> = []
+    for i in 0..group.jobs.len() {
+        let job = group.jobs[i]
+        jobs.push(JobOrder { index: i, recent: job.recent, cpu: job.report.cpu, ram: job.report.ram })
+    }
+    rank_jobs(mut jobs,order)
+    for i in 0..jobs.len() {
+        append_job(mut lines, group.jobs[jobs[i].index], id, parent, if history { "  " } else { "" }, i+1==jobs.len(),toggles,active,order)
+    }
+}

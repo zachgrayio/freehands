@@ -82,6 +82,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             observe_foreground(mut s.processes, move sample)
         }
         .Rows { id, reply } => show_grid(mut s, id, move reply)
+        .ProcessHistory { id, catalog } => receive_processes(mut s.processes, id, move catalog)
         .Page { id, page } => show_page(mut s, id, move page)
         .BrowserError => s.notice = "Cannot open browser"
         .Thumbnail { id, bitmap } => {

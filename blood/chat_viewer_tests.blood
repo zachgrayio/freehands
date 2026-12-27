@@ -60,9 +60,10 @@ test "viewer hits account for wide wrapping and late pages cannot overwrite a ne
     show_document(mut s, 2, .Some(markdown_body("[Next](next.md)")))
     let doc = s.viewer.take() ?? fail std.NotFound {}
     document_layout(mut doc, 50, 10)
-    assert doc.rows == ["Next"]
+    assert doc.rows == ["Next (next.md)"]
     s.viewer = .Some(doc)
-    assert link_at(s, 0, 0) is .None && link_at(s, 0, 1) == .Some("next.md")
+    assert link_at(s, 0, 0) is .None && link_at(s, 0, 1) is .None && link_at(s, 1, 1) is .None
+    assert link_at(s, 2, 1) == .Some("next.md") && link_at(s, 10, 1) == .Some("next.md")
     s.viewer = .None
     show_document(mut s, 2, .None)
     assert s.viewer is .None

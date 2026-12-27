@@ -3,11 +3,14 @@
 namespace freehands
 
 @derive(std.Json)
-priv struct ResourceEvent { priv kind: str, priv data: ResourceData }
+priv struct ResourceEvent { priv ts: u64 = 0, priv kind: str, priv data: ResourceData }
 
 @derive(std.Json)
 priv struct ResourceData {
-    priv output_file: str
+    priv output_file: str = ""
+    priv exit_code: Option<i32> = .None
+    priv reason: str = ""
+    priv duration_s: Option<f64> = .None
     priv command: Option<str> = .None
     priv cpu: Option<f64> = .None
     priv ram: Option<f64> = .None

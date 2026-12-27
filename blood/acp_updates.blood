@@ -19,6 +19,7 @@ priv enum TurnEvent {
     Tool { id: str, mode: str, title: str, code: str },
     Preview { text: str },
     Foreground { sample: Running },
+    ProcessHistory { id: u64, catalog: ProcessCatalog },
     ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
     Page { id: u64, page: ContextView },
     Rows { id: u64, reply: Result<GridReply, std.sys.IoError> },

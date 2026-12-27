@@ -4,20 +4,42 @@
 
 `compare.py` opens both real binaries on controlling PTYs. It creates disposable
 profiles at the **same path** for each pair, seeds one SELF conversation and a
-Git workspace, selects Midnight and the same two providers, and points the model
-client at an unused loopback endpoint. No account or personal session is needed.
+Git workspace, selects Midnight and the same providers, and confines requests to
+loopback. Most cases don't need a model. The `LIVE` cases use a local WebSocket
+fixture; worksheets run the real packaged workers. No account or personal
+session is needed.
 
 On Linux, from the repository root:
 
 ```sh
 bazel build //src/bin:freehands //:freehands
 python3 -m venv /tmp/fh-vt
-/tmp/fh-vt/bin/pip install pyte==0.8.2
+/tmp/fh-vt/bin/pip install pyte==0.8.2 websockets==15.0.1
 /tmp/fh-vt/bin/python tools/viewport-probe/compare.py \
   bazel-bin/src/bin/freehands bazel-bin/src/bin/freehands-blood.exe \
   /tmp/fh-frames > /tmp/fh-screens.csv
+python3 tools/viewport-probe/atlas.py /tmp/fh-frames
+xdg-open /tmp/fh-frames/index.html
+# Or compare text without a browser:
 diff -u /tmp/fh-frames/{rust,blood}/100x30/slash.txt
 ```
+
+The offline atlas renders each saved grid next to the other host, or vertically
+with **Stack**. The state selector sets a bookmarkable URL fragment, e.g.
+`#100x30/recorded_open`. **Highlight** marks different characters in red and
+remaining paint differences in yellow. The browser approximates your terminal
+font; the per-cell JSON, not the HTML, is the source of truth. Use a fresh
+output directory for each run: the atlas includes all pairs in the directory.
+Do not serve or publish captures of private sessions.
+
+Useful subsets (`--states` accepts a comma-separated list):
+
+- `trust,new,resume,chat,slash,slash_next,search,multiline,picker,cell`
+- `settings,settings_tool,settings_auto,settings_map,settings_json,settings_discard`
+- `sheet_draft,sheet_error,sheet_table,sheet_binding,sheet_fold,sheet_pop,sheet_history`
+- `recorded_processes,recorded_open,recorded_cpu,recorded_active,recorded_children`
+- `viewer_document,viewer_end,viewer_link,viewer_back`
+- `waiting,streaming,queued,busy_context,timings,tool_tree,tool_expanded,tool_group`
 
 Use `--sizes 100x30 --states chat,slash,settings,sheet` for a short pass. The
 full matrix uses 80×24, 100×30 and 140×42. See `CASES` for the input sequence
@@ -34,7 +56,7 @@ FPS, platform labels, or Blood's extra Phosphor Red theme. Inspect both grids:
 matching text doesn't imply matching colors, hit targets or transitions. Use
 `//tests:protocol` and `//tests:blood_protocol` for synchronized interactions,
 including selecting Settings, submitting via the physical Send label, and
-changing pages in a running worksheet. The capture dependency is not part of
+changing pages in a running worksheet. The capture dependencies are not part of
 the release or test runtime.
 
 ### Blood layout checks
@@ -49,6 +71,16 @@ layout; a change to the final assistant message invalidates its tail. Jumping
 into history, expanding cells or changing width can rebuild the window. These
 checks do not measure allocations or establish equivalent performance to the
 Ratatui benchmarks below.
+
+The process inspector reads logs off the render thread. It reuses unchanged
+sessions by file length and modification stamp. Only a sample, filter, sort or
+disclosure invalidates the flattened tree. The row renderer visits the visible
+range. The inline tree is separate: it follows the most recent parent born
+before each child. Neither tree trusts a persisted PID as live ownership or
+reconstructs arguments from saved child telemetry. See
+[`cell_processes_tests.blood`](../../blood/cell_processes_tests.blood) and
+`replay_joins_reversed_samples_by_output_file_without_process_arguments` in
+[`terminal.rs`](../../tests/protocol/terminal.rs).
 
 ## Rust reference renderer
 

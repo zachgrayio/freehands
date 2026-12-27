@@ -80,7 +80,7 @@ priv fn scan_catalog(home: str, launch: str) -> WindowCatalog needs { std.sys.Fs
 
 priv enum WindowAction {
     New { cwd: str }, Resume { sid: str }, Focus { id: u64 }, Stop { id: u64 },
-    View { id: u64, page: ChatPage },
+    View { id: u64, page: ChatPage }, Processes,
     Request { op: WindowOp, target: WindowEntry, value: str }, Refresh, Filter, Close, Stay,
 }
 

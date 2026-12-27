@@ -24,7 +24,14 @@ priv fn take_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, move b
     // calls can consume zero rows: widen the slice if it underfills.
     let limit = std.num.max(64u64, std.num.min(2048u64, page*4))
     let need = page.saturating_add(f.scroll)
-    let focus = f.selected is .Some(_) || f.jump is .Some(_) || f.reveal is .Some(_)
+    // A mouse disclosure already has coordinates in the retained window.
+    // Only a dock jump to an offscreen cell needs earlier history.
+    let outside = false
+    if f.reveal is .Some(index) {
+        outside = true
+        for h in f.hits { if h.index == index && h.action is .Cell { outside = false; break } }
+    }
+    let focus = f.selected is .Some(_) || f.jump is .Some(_) || outside
     let start = f.cache.start
     if focus { start = 0 }
     else if f.scroll == 0 && (width != f.cache.width || start > f.lines.len() || f.lines.len()-start > limit*2 || from == 0) {

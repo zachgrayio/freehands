@@ -21,8 +21,8 @@ priv struct Body { priv branches: Vec<u64> = [], priv diagrams: Vec<DiagramBlock
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
 priv struct StyledRow { priv branch: bool = false, priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
-/// A destination is stored once, not once per wrapped line. Never embed it
-/// in the cell text or hand it to the terminal as a control sequence.
+/// Validate the destination before using it as a link or displaying it.
+/// Never hand a raw destination to the terminal as a control sequence.
 priv fn keep_link(mut b: Body, dest: [u8]) -> u64 {
     let value = std.bytes.to_str(dest) ?? return 0
     if !link_text(value) { return 0 }
@@ -56,7 +56,16 @@ priv fn inline_markdown(mut b: Body, mut parser: md.Inlines, text: [u8], heading
                 ink_text(mut b, "[img] ", style)
                 if style.link != 0 { b.media.push(Media { link: style.link }) }
             }
-            .Close { .. } | .EndImage | .EndLink => style = stack.pop() ?? Ink {}
+            .EndLink => {
+                // tui-markdown renders the destination with the label’s link
+                // ID. Both the label and the URL remain clickable after wrap.
+                if style.link != 0 {
+                    let dest = b.links[style.link-1].clone()
+                    ink_text(mut b," ($dest)",style)
+                }
+                style = stack.pop() ?? Ink {}
+            }
+            .Close { .. } | .EndImage => style = stack.pop() ?? Ink {}
             .Break { kind } => ink_text(mut b, if kind == .Soft { " " } else { "\n" }, style)
             .Text { text: data } | .Html { text: data } => ink_text(mut b, md_clean(data), style)
             .Code { text: data } => ink_text(mut b, md_clean(data), Ink { tone: .StringLit, bold: style.bold, link: style.link })

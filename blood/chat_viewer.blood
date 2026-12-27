@@ -42,7 +42,7 @@ priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>) {
 priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
     doc.page = height.saturating_sub(2)
     if doc.loading { return }
-    let cols = std.num.max(1u64, width.saturating_sub(1))
+    let cols = std.num.max(1u64, width.saturating_sub(4))
     if cols != doc.width {
         doc.width = cols
         doc.rows.clear()
@@ -60,18 +60,22 @@ priv fn draw_document(mut e: Dispatcher, mut doc: DocumentView, root: str, t: tu
         doc.picture = .Some(move p)
         return
     }
-    if gallery_layout(mut doc.gallery, root, v.width().to_u64().saturating_sub(1), metrics) { doc.width = 0 }
+    doc.gallery.left = 2
+    if gallery_layout(mut doc.gallery, root, v.width().to_u64().saturating_sub(4), metrics) { doc.width = 0 }
     document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
     request_images(mut e, mut doc.gallery, doc.top, doc.top+doc.page, 1)
     v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
         v.text_untrusted(" ${doc.name}", width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
-        let k = 0u64
-        for i in doc.top..doc.top+doc.page {
-            while k < doc.styles.len() && doc.styles[k].row < i { k += 1 }
-            if paint_thumbnail(doc.gallery, i, t, mut v) { continue }
-            if doc.loading && i == 0 { v.text(if picture_kind(doc.name) { "  Loading image…" } else { "  Loading…" }, foreground: t.quiet.foreground) }
-            else if k < doc.styles.len() && doc.styles[k].row == i { paint_body(doc.rows[i], doc.styles[k], t, mut v) }
-            else { v.text(" ") }
+        v.col(width: .Fill,height: .Fill,clip: true,padding: tui.Insets { left: 2,right: 2 }) { mut v =>
+            let k = visible_style(doc.styles,doc.top)
+            for i in doc.top..doc.top+doc.page {
+                while k < doc.styles.len() && doc.styles[k].row < i { k += 1 }
+                if paint_thumbnail(doc.gallery,i,t,mut v) { continue }
+                if doc.loading && i == 0 { v.text(if picture_kind(doc.name) { "Loading image…" } else { "Loading…" },foreground: t.quiet.foreground) }
+                else if k < doc.styles.len() && doc.styles[k].row == i { paint_body(doc.rows[i],doc.styles[k],t,mut v) }
+                else if i < doc.rows.len() { v.text_untrusted(doc.rows[i],foreground: t.text.foreground) }
+                else { v.text(" ") }
+            }
         }
         v.text(" Esc close  ·  ↑↓ scroll  ·  PgUp/PgDn  ·  Home/End", foreground: t.quiet.foreground)
     }
@@ -86,8 +90,10 @@ priv fn hit_link(row: StyledRow, body: Body, x: u64) -> Option<str> {
 
 priv fn link_at(s: Chat, x: u64, y: u64) -> Option<str> {
     if s.viewer is .Some(doc) {
-        if y == 0 || y > doc.page { return .None }
-        for row in doc.styles { if row.row == doc.top+y-1 { return hit_link(row, doc.body, x) } }
+        if x < 2 || y == 0 || y > doc.page { return .None }
+        let target = doc.top+y-1
+        let k = visible_style(doc.styles,target)
+        if k < doc.styles.len() && doc.styles[k].row == target { return hit_link(doc.styles[k],doc.body,x-2) }
         return .None
     }
     if y >= s.feed.visible || s.feed.selected is .Some(_) || s.feed.search is .Some(_) { return .None }

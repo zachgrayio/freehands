@@ -97,3 +97,24 @@ test "process tree drops columns at Rust breakpoints and retains the PID label" 
         assert row.contains("15%") == (width >= 37)
     }
 }
+
+test "viewport: revealing a visible task stays local and fits the whole fold before scrolling" {
+    let f = ChatFeed {}
+    for _ in 0..1000 { feed_answer(mut f,"paragraph") }
+    feed_start(mut f,"one","Bash","Collect","echo samples")
+    feed_complete(mut f,"one","Collect · exit 0 · 0.3s","samples",.None)
+    for _ in 0..4 { feed_answer(mut f,"after") }
+    let rows = take_flow(mut f,true,80,20,[])
+    let n = rows.len()
+    let _ = feed_viewport(mut f,n,20)
+    let start = f.cache.start
+    keep_flow(mut f,move rows,n)
+    assert start > 0 && f.hits.len() > 0
+    let index = f.hits[0].row-f.first
+    assert feed_input(mut f,.Mouse { kind: terminal.MOUSE_PRESS,button: 0,mods: 0,col: 0,row: index.to_u32() })
+    rows = take_flow(mut f,true,80,20,[])
+    let (top,end) = feed_viewport(mut f,rows.len(),20)
+    assert f.cache.start == start && f.cache.measured <= 80
+    assert f.hits[0].row-top == index && top+20 == end
+    assert f.scroll == 3 && end+3 == rows.len()
+}

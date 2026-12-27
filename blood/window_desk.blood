@@ -16,10 +16,12 @@ priv linear struct WindowDesk {
     priv tabs: Vec<WindowTab>
     priv deletion: Option<std.os.Fd> = .None
     priv nav: WindowNav
+    priv scan: Option<DeskScan> = .None
 }
 
 priv fn close_desk(move desk: WindowDesk) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let WindowDesk { tabs, deletion, .. } = move desk
+    let WindowDesk { tabs, deletion, scan, .. } = move desk
+    if move scan is .Some(reader) { close_scan(move reader) }
     close_pin(move deletion)
     // Signal every running turn before waiting on the first worker.
     for tab in tabs.view_linear() {
@@ -132,6 +134,11 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let dirty = false
+    if d.scan is .Some(reader) && reader.result.try_recv() is .Ok(catalog) {
+        receive_processes(mut d.nav.processes,1,move catalog)
+        if move d.scan.take() is .Some(done) { close_scan(move done) }
+        dirty = true
+    }
     let more = false
     let refresh = false
     let scan = false
@@ -228,5 +235,55 @@ priv fn desk_theme(mut d: WindowDesk, name: str) {
         tab.panel.app.chat.theme = name.clone()
         d.tabs.push_linear(move tab)
         d.tabs.swap(i, d.tabs.len_linear() - 1)
+    }
+}
+
+/// The empty chooser has no ChatPanel or agent. A single-shot request uses
+/// the same catalog decoder as PageReader and wakes the window after send.
+priv linear struct DeskScan {
+    priv thread: std.sys.Thread<()>
+    priv result: std.sync.Channel<ProcessCatalog>
+}
+priv linear struct ScanRequest {
+    priv home: str
+    priv old: ProcessCatalog
+    priv reply: std.sync.Sink<ProcessCatalog>
+    priv window: ui.WindowWaker
+}
+
+priv fn scan_desk(move task: ScanRequest) needs { std.sys.Fs, ui.WindowWakeSys } {
+    let ScanRequest { home, old, reply, window } = move task
+    defer std.sync.Sink.release(move reply)
+    if reply.send(process_catalog(home,move old)) is .Ok { let _ = window.wake() }
+}
+
+priv fn close_scan(move req: DeskScan) {
+    let DeskScan { thread, result } = move req
+    result.close()
+    std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move result)
+}
+
+priv fn start_desk_scan(mut d: WindowDesk, window: ui.WindowWaker) needs { std.sys.Fs, std.sys.Threads, ui.WindowWakeSys } {
+    d.nav.processes.open = true
+    d.nav.browsing = false
+    if d.scan is .Some(_) { return }
+    let result = std.sync.Channel.new<ProcessCatalog>(1)
+    let task = ScanRequest { home: d.defaults.home.clone(), window, reply: result.sink(),
+        old: std.mem.replace(mut d.nav.processes.catalog,ProcessCatalog {}) }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, scan_desk) {
+        .Ok(thread) => {
+            d.nav.processes.loading = .Some(1)
+            let req = DeskScan { thread: move thread, result: move result }
+            if move std.mem.replace(mut d.scan,.Some(move req)) is .Some(old) { close_scan(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let ScanRequest { reply,old,.. } = move arg
+            std.sync.Sink.release(move reply)
+            std.sync.Channel.release(move result)
+            d.nav.processes.catalog = move old
+            d.nav.processes.catalog.error = "Cannot load sessions"
+        }
     }
 }

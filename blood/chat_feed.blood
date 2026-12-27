@@ -53,6 +53,8 @@ priv struct ChatFeed {
     priv visible: u64 = 0
     priv first: u64 = 0
     priv reveal: Option<u64> = .None
+    priv reveal_offset: u64 = 0
+    priv reveal_end: u64 = 0
     priv jump: Option<u64> = .None
     priv turns: Vec<u64> = []
 }
@@ -247,7 +249,9 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
         let kind = if c.isolated { " · isolated" } else { "" }
         let status = if c.status.is_empty() { "" } else { "  ${c.status}" }
         if c.resources is .Some(report) && (report.cpu is .Some(_) || report.ram is .Some(_)) {
-            status.push("  CPU ${utilization(report.cpu)}  RAM ${utilization(report.ram)}")
+            let cpu = process_number(utilization(report.cpu),5)
+            let ram = process_number(utilization(report.ram),5)
+            status = "  CPU $cpu  RAM $ram  ${process_number(c.status,7)}"
         }
         let title = " $mark ${c.mode} ${grid_fit(number, 5, false)}   ${c.label}$kind"
         let room = width.saturating_sub(std.text.str_width(status))
@@ -385,6 +389,7 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
                 let cell = f.cells[index]
                 if !notebook && cell.group is .Some(i) && !f.groups[i].open { continue }
                 cell_lines(cell, index, notebook, width, mut rows, mut f.hits)
+                if f.reveal == .Some(index) { f.reveal_end = rows.len() }
             }
         }
         if f.selected == .Some(i) { f.highlight = .Some((start_row, rows.len())) }
@@ -396,8 +401,17 @@ priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
     if f.jump.take() is .Some(n) && n > 0 && n <= f.turns.len() { f.scroll = tail.saturating_sub(f.turns[n-1]) }
     if f.reveal.take() is .Some(index) {
         for hit in f.hits {
-            if hit.index == index && hit.action is .Cell { f.scroll = tail.saturating_sub(hit.row); break }
+            if hit.index != index || !(hit.action is .Cell) { continue }
+            // Keep the old top if the whole disclosure fits. Otherwise show
+            // its bottom, but never scroll the clicked anchor out of view.
+            let last = std.num.max(hit.row+1,f.reveal_end)
+            let anchor = std.num.min(last-1,hit.row+f.reveal_offset)
+            let old = f.first
+            f.scroll = tail.saturating_sub(std.num.min(anchor,std.num.max(old,last.saturating_sub(page))))
+            break
         }
+        f.reveal_offset = 0
+        f.reveal_end = 0
     }
     if f.reveal_copy && f.highlight is .Some((first, last)) {
         f.reveal_copy = false
@@ -433,7 +447,11 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                     }
                     f.cells[i].grid = page
                 }
-                .Processes => { f.cells[i].processes = !f.cells[i].processes; f.reveal = .Some(i) }
+                .Processes => {
+                    f.cells[i].processes = !f.cells[i].processes
+                    f.reveal = .Some(i)
+                    for h in f.hits { if h.index == i && h.action is .Cell { f.reveal_offset = hit.row.saturating_sub(h.row); break } }
+                }
                 .Restore { .. } => continue
                 .Patch => {
                     f.diffs[i].expanded = !f.diffs[i].expanded

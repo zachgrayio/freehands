@@ -2583,6 +2583,26 @@ async fn replay_joins_reversed_samples_by_output_file_without_process_arguments(
     for private in ["second-child", "hidden", "do-not-replay", "1 running"] {
         assert!(!view.contains(private), "{view}");
     }
+    // The global process inspector has its own session -> command -> PID
+    // tree. Both calls used the same code and PID. The newest job comes
+    // first, starts folded, and must join the second resource record by key.
+    term.type_keys("/subprocesses\r");
+    term.until_visible("2 jobs").await;
+    term.until_visible("└─▸ echo same").await;
+    term.type_keys("\x1b[B\x1b[C");
+    term.until_visible("77 second-child").await;
+    term.until_visible("last seen").await;
+    let view = term.screen();
+    for private in ["first-child", "hidden", "do-not-replay"] {
+        assert!(!view.contains(private), "{view}");
+    }
+    term.type_keys("a");
+    term.until_visible("No active commands in this instance")
+        .await;
+    term.type_keys("a");
+    term.until_visible("77 second-child").await;
+    term.type_keys("\x1b");
+    term.until_visible("first-child").await;
     term.type_keys("/quit\r");
     wait_for_exit(term).await
 }

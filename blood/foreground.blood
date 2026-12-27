@@ -5,6 +5,8 @@ namespace freehands
 priv struct Running {
     priv id: str = ""
     priv command: str
+    priv recent: u64 = 0
+    priv status: str = ""
     priv elapsed: f64 = 0.0
     priv finished: bool = false
     priv report: ProcessReport = ProcessReport { cpu: .None, ram: .None }

@@ -207,6 +207,7 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
                 for i in 0..d.nav.rows.len() { if !d.nav.rows[i].folder { d.nav.cursor = i; break } }
                 nav_reveal(mut d.nav)
             }
+            .Processes => start_desk_scan(mut d,window)
             .View { id, page } => {
                 if d.selected != .Some(id) { return .Redraw }
                 let i = desk_index(d, id) ?? return .Redraw
@@ -298,8 +299,15 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
         return .Redraw
     }
     if d.selected is .None && d.nav.processes.open {
-        if event is .Key { code, .. } { process_key(mut d.nav.processes,code) }
+        if event is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+            if code == terminal.KEY_F1 + 4 { start_desk_scan(mut d,sh.waker()) }
+            else { process_key(mut d.nav.processes,code) }
+        }
         else { let _ = process_mouse(mut d.nav.processes,event) }
+        if d.nav.processes.follow.take() is .Some(sid) {
+            d.nav.processes.open = false
+            return desk_action(mut d,.Resume { sid },wake,sh.waker())
+        }
         if !d.nav.processes.open { d.nav.browsing = true }
         return .Redraw
     }

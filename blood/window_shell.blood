@@ -254,7 +254,7 @@ priv fn chrome_input(mut c: Chrome,mut d: WindowDesk,move hit: ChromeAction,menu
             // No agent/session is needed for the global settings and process
             // panes. Route via the chooser rather than manufacturing a chat.
             d.nav.browsing = false
-            if page == .Processes { d.nav.processes.open = true }
+            if page == .Processes { return .Processes }
             else if page == .Settings {
                 match try preferences(d.defaults.home) {
                     .Ok(page) => d.nav.preferences = move page

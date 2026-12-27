@@ -34,7 +34,7 @@ priv fn show_inspector(mut e: Dispatcher, mut s: Chat, page: ChatPage, provider:
     match page {
         .Chat => ()
         .Peers => open_activity(mut s.drawer)
-        .Processes => { s.processes.open = true; s.processes.scroll = 0 }
+        .Processes => refresh_processes(mut e,mut s)?
         .Trace => open_page(mut e, mut s, .Trace)?
         .Edits => open_page(mut e, mut s, .Edits)?
         .Context => inspect_context(e, mut s)?
