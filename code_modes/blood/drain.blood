@@ -43,7 +43,9 @@ priv fn drain_helpers() needs { DrainSys, std.sys.ProcSys, std.sys.Fs, std.sys.C
     if prior == std.u64.MAX { fail gap("Cannot protect interpreter") }
     let sent = try std.sys.ProcSys.send_signal(-pid, 15)
     if std.sys.ProcSys.signal(15, prior) == std.u64.MAX || sent is .Err(_) { fail gap("Cannot drain helper processes") }
-    let end = std.sys.Clock.now() + 250_000_000
+    let grace = std.sys.Clock.now() + 150_000_000
+    let end = grace + 100_000_000
+    let forced = false
     signal_helpers(pid, 15)
     let status = std.sys.SpawnStatus { value: 0 }
     loop {
@@ -52,10 +54,15 @@ priv fn drain_helpers() needs { DrainSys, std.sys.ProcSys, std.sys.Fs, std.sys.C
             std.os.Errno { code } if code == std.os.EINTR => continue
             _ => fail gap("Cannot wait for helper")
         }
-        let left = end.saturating_sub(std.sys.Clock.now())
-        if left == 0 { fail gap("Worker helper did not exit") }
         if child == 0 {
-            if left <= 100_000_000 { signal_helpers(pid, 9) }
+            let now = std.sys.Clock.now()
+            // A delayed wakeup must not skip escalation entirely. Keep the
+            // same host deadline and allow 100 ms after the first SIGKILL.
+            if std.os.linux() && now >= grace {
+                if forced && now >= end { fail gap("Worker helper did not exit") }
+                signal_helpers(pid, 9)
+                if !forced { end = std.sys.Clock.now() + 100_000_000; forced = true }
+            } else if now >= end { fail gap("Worker helper did not exit") }
             std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
         }
     }

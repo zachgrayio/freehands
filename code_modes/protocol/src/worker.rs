@@ -302,6 +302,14 @@ pub fn drain_helpers() -> Result<()> {
             "Cannot drain helper processes"
         );
     }
+    // Charge the force/reap phase from the first actual escalation. A
+    // descheduled interpreter can otherwise miss the entire SIGKILL window.
+    // The host still bounds the complete handshake and verifies the census.
+    #[cfg(target_os = "linux")]
+    let mut forced = None;
+    #[cfg(target_os = "linux")]
+    let grace = Instant::now() + Duration::from_millis(150);
+    #[cfg(not(target_os = "linux"))]
     let until = Instant::now() + Duration::from_millis(250);
     #[cfg(target_os = "linux")]
     signal_helpers(libc::SIGTERM);
@@ -317,13 +325,17 @@ pub fn drain_helpers() -> Result<()> {
                 return Err(e.into());
             }
         }
+        #[cfg(not(target_os = "linux"))]
         ensure!(Instant::now() < until, "Worker helper did not exit");
         if child == 0 {
-            // Allow graceful exit first, then catch newly adopted children
-            // on each pass within the existing drain deadline.
             #[cfg(target_os = "linux")]
-            if until.saturating_duration_since(Instant::now()) <= Duration::from_millis(100) {
+            if Instant::now() >= grace {
+                // Recheck newly adopted children until waitpid says ECHILD.
+                if let Some(until) = forced {
+                    ensure!(Instant::now() < until, "Worker helper did not exit");
+                }
                 signal_helpers(libc::SIGKILL);
+                forced.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
             }
             thread::sleep(Duration::from_millis(10));
         }
