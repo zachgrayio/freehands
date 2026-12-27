@@ -119,10 +119,13 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64) -> str needs { CensusSys, std.sys.Net, std.sys.Poll,
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> str needs { CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    let path = output_path(r.dir, turn, i)
+    let path = if user {
+        let id = std.Uuid.v4() ?? fail ModelError.Worker
+        child_path(child_path(r.dir, "outputs"), "user-${id.text()}.txt")
+    } else { output_path(r.dir, turn, i) }
     let tool_id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
     let patch = InlineDiff {}
@@ -184,7 +187,10 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                     jobs.checkpoint = .Some(turn)
                 }
                 else { report = command_report(row.output, .None, .None) }
-                if u.console { emit_live(u, .ToolEnd { title: row.text.clone(), output: row.output.clone() })? }
+                if u.console {
+                    let display = CellDisplay { index, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
+                    emit_live(u, .ToolEnd { title: row.text.clone(), output: row.output.clone(), cell: display })?
+                }
                 else { editor_emit(u, completed_call(tool_id, report, row.exit))? }
             }
         }

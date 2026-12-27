@@ -1,0 +1,214 @@
+/// ui/inspector/notebook. Worksheets keep display state, never worker handles.
+/// The same lane executes direct cells and model cells, exclusively.
+namespace freehands
+
+priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
+priv struct CellDisplay {
+    priv index: u64
+    priv code: str
+    priv action: CellAction
+    priv reset: bool
+    priv completed: Option<Completed>
+}
+priv struct CellPreview {
+    priv code: str
+    priv output: str
+    priv label: str
+    priv table: Option<Table> = .None
+}
+priv struct Sheet {
+    priv editor: tui.TextInputState = tui.TextInputState.multiline()
+    priv bindings: Vec<Vec<str>> = []
+    priv depth: u64 = 0
+    priv cells: std.VecDeque<CellPreview> = std.VecDeque.new()
+    priv check: Option<u64> = .None
+    priv diagnostic: str = ""
+    priv offset: u64 = 0
+    priv confirm: bool = false
+    priv cols: u64 = 0
+    priv rows: u64 = 0
+    priv page: u64 = 0
+    priv history: bool = false
+}
+
+priv fn ensure_sheets(mut s: Chat, modes: Route) {
+    while s.sheets.len() < modes.modes.len() { s.sheets.push(Sheet {}) }
+}
+
+priv fn open_sheet(mut s: Chat, modes: Route, name: str) -> bool {
+    ensure_sheets(mut s, modes)
+    for i in 0..modes.modes.len() {
+        if !name.is_empty() && modes.modes[i].name != name { continue }
+        s.worksheet = .Some(i)
+        s.notice = ""
+        return true
+    }
+    false
+}
+
+priv fn clipped(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while !boundary(text, end) { end -= 1 }
+    "${text[0..end]}…"
+}
+
+priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
+    let isolated = cell.action == .Inspect
+    let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(output, 8192), label: "" }
+    if cell.reset { b.depth = 0; b.bindings.clear() }
+    if cell.completed is .Some(done) {
+        if !isolated {
+            b.depth = done.depth ?? 0
+            b.bindings = done.bindings.clone()
+        }
+        preview.table = done.table.clone()
+    }
+    preview.label = match cell.action {
+        .Inspect => "Inspect · isolated"
+        .Stack => "Stack"
+        .Pop => "Pop"
+        .Eval => "Cell ${b.depth}"
+    }
+    if b.cells.len() >= 64 { let _ = b.cells.pop_front() }
+    b.cells.push_back(move preview)
+    b.offset = 0
+    b.confirm = false
+}
+
+/// src/agent/mod.rs::user_notebook: no assistant call ID, transcript reply,
+/// model request, token charge or model snapshot for a user-authored cell.
+priv fn run_user_cell(mut lane: Lane, mut jobs: Jobs, modes: Route, request: UserCell) needs {
+    CensusSys, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    if stopping(jobs) || request.index >= modes.modes.len() { fail ModelError.Interrupted }
+    let p = modes.modes[request.index]
+    if !p.capabilities.persistent && (!modes.auto || request.pop) { fail ModelError.ToolUnavailable }
+    let action = if request.pop { "pop" } else { "eval" }
+    let args = CellArgs { action, code: request.code.clone(), description: "User REPL", timeout_s: .Some(120) }
+    let invocation = Invocation { id: "", name: p.name.clone(), arguments: std.json.encode(args) }
+    let plan = arguments(modes, invocation)
+    if !(plan is .Run { .. }) { fail ModelError.InvalidCall }
+    while lane.books.slots.len_linear() < modes.modes.len() { lane.books.slots.push_linear(.None) }
+    let calls = 0u64
+    let notes: Vec<str> = []
+    let noun = if p.capabilities.persistent { "cell. Notebook bindings or workspace files" } else { "command. Workspace files" }
+    lane.books.notes.push("[harness] The user ran a ${p.name} $noun may have changed.")
+    let _ = dispatch(mut jobs, mut lane.books, lane.record, modes, invocation, plan, .None, 0, 0, mut notes, mut calls, true)?
+    if lane.record.meta.mode == .Local { for note in notes { lane.books.notes.push(note.clone()) } }
+}
+
+priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool) needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if s.started is .Some(_) { return }
+    let code = if pop { "" } else { s.sheets[i].editor.text().clone() }
+    if !pop && code.trim_view().is_empty() { return }
+    let p = e.defaults.modes.modes[i]
+    if !pop && !code.trim_end().ends_with(p.terminator) {
+        s.sheets[i].diagnostic = "Submit one phrase ending in ${p.terminator}"
+        return
+    }
+    let prompt = EditorPrompt { text: "", images: [], direct: .Some(UserCell { index: i, code, pop }) }
+    launch_turn(mut e, 0, "null", prompt) ?? { s.sheets[i].diagnostic = "Cannot start cell"; return }
+    s.direct = true
+    s.started = .Some(std.sys.Clock.now())
+    s.activity = "User REPL"
+    if !pop { s.sheets[i].editor.clear() }
+    check_sheet(mut e, mut s.sheets[i], p, false)
+}
+
+/// ui/shared/editor/completion.rs. Bindings take priority, followed by
+/// case-sensitive keywords and finally lowercase SQL matches.
+priv fn token_prefix(text: str, caret: u64) -> str {
+    let start = 0u64
+    for (i, c) in text.char_indices() {
+        let word = std.text.is_alphanumeric(c) || c == 95 || c == 39 || c == 46 || c == 58
+        if i == caret && word { return "" }
+        if i >= caret { break }
+        if !word { start = i + (std.bytes.utf8_step(text, i) ?? 1) }
+    }
+    let token = text[start..caret].clone()
+    if !token.contains("::") && (try token.rfind(":")).ok() is .Some(i) { return token[i+1..token.len()].clone() }
+    token
+}
+
+priv fn completion(b: Sheet, p: Plugin) -> Option<(str, str)> {
+    let prefix = token_prefix(b.editor.text(), b.editor.caret())
+    if prefix.is_empty() { return .None }
+    let best = ""
+    for binding in b.bindings {
+        let key = binding[1]
+        if key.len() > prefix.len() && key.starts_with(prefix) && !terminal.has_term_hazard(key) && (best.is_empty() || key < best) { best = key.clone() }
+    }
+    if best.is_empty() {
+        let sql = p.editor.extension == "sql" && prefix.lower() == prefix
+        let folded = ""
+        for key in p.editor.keywords.split_whitespace() {
+            if key.len() <= prefix.len() { continue }
+            if key.starts_with(prefix) {
+                if best.is_empty() || key < best { best = key.clone() }
+            } else if sql && key.lower().starts_with(prefix) && (folded.is_empty() || key < folded) { folded = key.clone() }
+        }
+        if best.is_empty() { best = folded.lower() }
+    }
+    if best.len() <= prefix.len() { return .None }
+    .Some((best.clone(), best[prefix.len()..best.len()].clone()))
+}
+
+priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Event, rx: [u8]) -> tui.Action needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let p = e.defaults.modes.modes[i].clone()
+    let busy = s.started is .Some(_)
+    let before = s.sheets[i].editor.rev()
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 113 { return .Quit }
+        if ctrl && code == 99 && busy {
+            for task in e.busy.view_linear() { task.cancel.close() }
+            s.stopping = true
+            s.worksheet = .None
+            s.notice = "Ctrl+C twice to quit · Stopping ${s.activity}"
+            return .Redraw
+        }
+        if s.sheets[i].confirm {
+            s.sheets[i].confirm = false
+            if code == 121 && !busy { start_user_cell(mut e, mut s, i, true) }
+            return .Redraw
+        }
+        if code == terminal.KEY_F1 + 5 || code == terminal.KEY_ESCAPE && s.sheets[i].history {
+            s.sheets[i].history = !s.sheets[i].history
+            s.sheets[i].offset = 0
+            return .Redraw
+        }
+        if code == terminal.KEY_ESCAPE {
+            check_sheet(mut e, mut s.sheets[i], p, false)
+            s.worksheet = .None
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP { s.sheets[i].offset += s.sheets[i].page; return .Redraw }
+        if code == terminal.KEY_PAGE_DOWN { s.sheets[i].offset = s.sheets[i].offset.saturating_sub(s.sheets[i].page); return .Redraw }
+        if busy || s.sheets[i].history { return .None }
+        if code == terminal.KEY_ENTER && ctrl { start_user_cell(mut e, mut s, i, false); return .Redraw }
+        if code == terminal.KEY_TAB && completion(s.sheets[i], p) is .Some(pair) {
+            let (_, suffix) = pair
+            let _ = s.sheets[i].editor.insert(suffix)
+        } else if code == terminal.KEY_ENTER { let _ = s.sheets[i].editor.insert("\n") }
+        else { let _ = s.sheets[i].editor.handle_key(tui.KeyEvent { code, kind, mods }) }
+    } else if !busy && !s.sheets[i].history && ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            let text = std.text.from_utf8_lossy(rx[at..at+size])
+            let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
+        }
+    } else if !busy && !s.sheets[i].history && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+        if row == 0 && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
+            if s.sheets[i].confirm { start_user_cell(mut e, mut s, i, true) }
+            s.sheets[i].confirm = !s.sheets[i].confirm
+        } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }
+    }
+    if before != s.sheets[i].editor.rev() { check_sheet(mut e, mut s.sheets[i], p, true) }
+    .Redraw
+}

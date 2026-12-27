@@ -17,6 +17,7 @@ priv linear struct Dispatcher {
     // turns. ACP clients never enqueue instructions or open the window.
     priv priority: std.sync.Shared<std.sync.Mutex<Priority>> = std.sync.Shared.new_mutex<Priority>(Priority {})
     priv defaults: EditorDefaults
+    priv drafts: Option<DraftService> = .None
     priv initialized: bool = false
     priv busy: Vec<ActiveTurn>
     priv ready: Vec<Lane>
@@ -25,7 +26,8 @@ priv linear struct Dispatcher {
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Dispatcher { ready, busy, output, priority, .. } = move e
+    let Dispatcher { ready, busy, output, priority, drafts, .. } = move e
+    if move drafts is .Some(service) { close_drafts(move service) }
     std.sync.Shared.release_mutex(move priority)
     for task in busy.view_linear() { task.cancel.close() }
     for task in move busy { release_lane(join_turn(move task)) }

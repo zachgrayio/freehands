@@ -368,3 +368,17 @@ writes are metadata only. The shared ACP tests include applying a saved
 command action with the Rust restore engine. The native host does **not**
 yet implement restore, mixed project Git transitions or peer reservations.
 Use a separate profile and workspace, not concurrent agents on a real project.
+
+## Interactive worksheets
+
+From `tui`, use `/code` or `/code view starlark` (a provider in the current
+route). Enter inserts a line; Tab completes a binding or keyword. Ctrl+Enter
+or **Run cell** submits directly to the same interpreter as the model. This is
+real code execution, not a sandbox. The next model turn receives the reference
+harness notice about possible changes, not a made-up model call. F6 toggles
+history, Page Up/Down reads previous cells, and Esc returns to chat. During a
+model turn the sheet is read-only; Ctrl+C interrupts the turn.
+
+[Chat](../docs/images/blood/chat.png) · [Starlark](../docs/images/blood/worksheet.png) ·
+[DuckDB](../docs/images/blood/sql.png) · [Desktop journal](../docs/images/blood/desktop.png).
+These Linux captures use a scripted local Responses exchange and real workers.

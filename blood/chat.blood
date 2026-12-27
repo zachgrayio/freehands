@@ -4,6 +4,7 @@ namespace freehands
 
 priv struct Chat {
     priv theme: str = DEFAULT_THEME
+    priv width: u64 = 80
     priv cwd: str
     priv folder: Project
     priv resume: Option<str> = .None
@@ -12,6 +13,9 @@ priv struct Chat {
     priv choices: Option<SettingPicker> = .None
     priv sid: str = ""
     priv model: str = ""
+    priv sheets: Vec<Sheet> = []
+    priv worksheet: Option<u64> = .None
+    priv direct: bool = false
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()
@@ -173,7 +177,10 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 } {
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
-    if expand_prompt(s.commands, text) is .Some(expanded) {
+    if text == "/code" || text.starts_with("/code view ") {
+        let view = if text == "/code" { "" } else { text[11..text.len()].trim() }
+        if !open_sheet(mut s, e.defaults.modes, view) { s.notice = "Code mode unavailable"; return .Redraw }
+    } else if expand_prompt(s.commands, text) is .Some(expanded) {
         if priority && s.started is .Some(_) {
             e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })
         } else if s.started is .Some(_) { s.followups.push_back(expanded) }
@@ -183,7 +190,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         return .Redraw
     } else if text == "/quit" { return .Quit }
     else if text.starts_with("/code ") {
+        let previous = route_name(e.defaults.modes)
         s.notice = switch_mode(mut e, text[6..text.len()].trim()) ?? "Code mode unavailable"
+        if route_name(e.defaults.modes) != previous { s.sheets.clear() }
     } else {
         session_command(mut e, mut s, text) catch {
             std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
@@ -196,6 +205,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.worksheet is .Some(index) { return worksheet_keys(mut e, mut s, index, ev, rx) }
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
     if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {

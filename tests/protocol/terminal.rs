@@ -1636,3 +1636,54 @@ async fn queued_prompts_expand_once_and_interrupt_restores_the_draft() -> anyhow
     assert_eq!(messages, ["start", "/quit first", "second\nthird\ntailZ!"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("worksheet_total = 6 * 7");
+    term.until("6 * 7").await;
+    term.click_label("Run cell");
+    term.until("int = 42").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("inspect my value\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let input = first["input"].to_string();
+    assert!(input.contains("The user ran a starlark cell"), "{input}");
+    assert!(
+        !input.contains("function_call") && !input.contains("worksheet_total"),
+        "{input}"
+    );
+    let args = json!({"action":"eval", "code":"worksheet_total + 5"});
+    send(&mut ws, done("live",json!([{"type":"function_call","name":"starlark","call_id":"live","arguments":args.to_string()}]))).await;
+    let next = recv(&mut ws).await;
+    let result = next["input"]
+        .as_array()
+        .expect("continuation")
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "live")
+        .expect("result for the model cell");
+    assert!(
+        result["output"]
+            .as_str()
+            .is_some_and(|s| s.lines().any(|line| line == "47")),
+        "{result}"
+    );
+    send(&mut ws, done("end", say("calculation complete"))).await;
+    term.until("Worked for").await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("worksheet_to");
+    term.until("Tab  worksheet_total").await;
+    term.type_keys("\t = )");
+    term.until("Parse error").await;
+    Ok(())
+}

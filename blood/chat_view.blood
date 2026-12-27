@@ -13,18 +13,32 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Tool { title } => { s.activity = title; s.streaming = .None }
         .Preview { text } => s.preview = text
-        .ToolEnd { title, output } => {
+        .Checked { id, status } => {
+            if s.worksheet is .Some(i) && s.sheets[i].check == .Some(id) {
+                s.sheets[i].diagnostic = status
+                s.sheets[i].check = .None
+            }
+        }
+        .ToolEnd { title, output, cell } => {
+            ensure_sheets(mut s, e.defaults.modes)
+            let i = cell.index
             s.activity = "Thinking"
             s.preview = ""
             s.feed.push(title)
-            if !output.is_empty() { s.feed.push(output) }
+            if cell.completed is .Some(done) && done.table is .Some(table) {
+                let rows: Vec<str> = []
+                table_lines(table, std.num.max(1u64, s.width.saturating_sub(3)), mut rows)
+                s.feed.push(std.text.join(rows, "\n"))
+            } else if !output.is_empty() { s.feed.push(output.clone()) }
+            record_sheet(mut s.sheets[i], move cell, output)
         }
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped, final_text } => {
             if !final_text.is_empty() { s.feed.push(final_text) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
-            s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
+            if failed || !s.direct { s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" }) }
+            s.direct = false
             s.started = .None
             s.stopping = false
             s.preview = ""
@@ -50,7 +64,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     .Redraw
 }
 
-priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
+priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     let at = 0u64
     while at <= text.len() {
         let line = ui.tokens.next_wrapped_line(text, width, mut at)
@@ -59,6 +73,11 @@ priv fn chat_tail(text: str, width: u64, height: u64, mut rows: Vec<str>) {
 }
 
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
+    s.width = v.width().to_u64()
+    if s.worksheet is .Some(i) {
+        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.started is .Some(_), s.theme, mut v)
+        return
+    }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
     let t = appearance(s.theme, v.color_depth())
     if s.sid.is_empty() || s.pending is .Some(_) {
@@ -80,10 +99,10 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     let height = v.height().to_u64()
     let rows: Vec<str> = ["Freehands  v0.1.0", s.model.clone(), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
-    for item in s.feed { chat_tail(item, width, height, mut rows) }
-    if !s.preview.is_empty() { chat_tail(s.preview, width, height, mut rows) }
+    for item in s.feed { chat_tail(item, width, mut rows) }
+    if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
     if !s.activity.is_empty() { rows.push(s.activity.clone()) }
-    if !s.notice.is_empty() { chat_tail(s.notice, width, height, mut rows) }
+    if !s.notice.is_empty() { chat_tail(s.notice, width, mut rows) }
     if s.choices is .Some(menu) { setting_lines(menu, mut rows) }
     for i in s.followups.len().saturating_sub(3)..s.followups.len() {
         let line = s.followups.get(i) ?? continue

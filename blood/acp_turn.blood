@@ -68,6 +68,18 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     let TurnTask { lane, jobs, id, output, console, done, defaults, prompt } = move task
     defer std.sync.Sink.release(move done)
     defer std.sync.Sink.release(move output)
+    if prompt.direct is .Some(request) {
+        jobs.next = lane.books.next_job
+        let result: Option<()> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
+        lane.books.next_job = jobs.next
+        finish_notebooks(mut lane.books, defaults.modes)
+        let stopped = stopping(jobs)
+        close_jobs(move jobs)
+        let error = if stopped || result is .Some(_) { "" } else { "Cell failed. Check the worker and session logs." }
+        let _ = done.send(())
+        let _ = output.send(.Finished { error, stopped, final_text: "" })
+        return lane
+    }
     if snapshots(lane.record, jobs.env) is .Some(repo) {
         jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
     }

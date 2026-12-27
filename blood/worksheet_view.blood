@@ -1,0 +1,126 @@
+/// ui/shared/grid/render.rs. All widths are terminal cells, never byte lengths.
+namespace freehands
+
+priv fn grid_plain(text: str) -> str {
+    terminal.sanitize(text.replace("\n", "↵").replace("\t", "⇥"))
+}
+
+priv fn grid_fit(text: str, width: u64, right: bool) -> str {
+    let value = ui.tokens.fit(text, width, .Right)
+    let padding = " ".repeat(width.saturating_sub(std.text.str_width(value)))
+    if right { "$padding$value" } else { "$value$padding" }
+}
+
+/// Never allocate based on total_rows or on an untrusted width hint.
+priv fn table_lines(t: Table, width: u64, mut rows: Vec<str>) {
+    let n = std.num.min(6u64, t.rows.len())
+    let start = rows.len()
+    for _ in 0..n+2 { rows.push("  ") }
+    let left = width
+    let end = 0u64
+    for j in 0..t.columns.len() {
+        if left == 0 { break }
+        let label = grid_plain(t.columns[j])
+        let natural = std.num.max(3u64, std.text.str_width(label))
+        if j < t.widths.len() { natural = std.num.max(natural, t.widths[j]) }
+        else {
+            for row in t.rows {
+                let size = if row[j] is .Some(text) { std.text.str_width(grid_plain(text)) } else { 4u64 }
+                natural = std.num.max(natural, size)
+            }
+        }
+        if j != 0 {
+            if left < 3 + std.num.min(natural, 8u64) { break }
+            for k in 0..n+2 { rows[start+k].push(if k == 1 { "─┼─" } else { " │ " }) }
+            left -= 3
+        }
+        let size = std.num.min(left, natural)
+        let numeric = j < t.numeric.len() && t.numeric[j]
+        rows[start].push(grid_fit(label, size, false))
+        rows[start+1].push("─".repeat(size))
+        for i in 0..n {
+            let value = if t.rows[i][j] is .Some(text) { grid_plain(text) } else { "NULL" }
+            rows[start+i+2].push(grid_fit(value, size, numeric))
+        }
+        left -= size
+        end = j + 1
+    }
+    let range = if n == 0 { "0 rows" } else { "1–$n/${t.total_rows} rows" }
+    rows.push("  $range   1–$end/${t.total_columns} cols")
+}
+
+priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, theme: str, mut v: tui.View<TurnEvent>) {
+    let t = appearance(theme, v.color_depth())
+    b.cols = v.width().to_u64()
+    b.rows = v.height().to_u64()
+    let env = if p.capabilities.bindings && b.cols >= 58 { std.num.clamp(b.cols / 3, 22, 42) } else { 0u64 }
+    let h = std.num.clamp(b.editor.line_count(), 1, std.num.clamp(b.rows / 3, 1, 8))
+    b.page = b.rows.saturating_sub(h + 5)
+    let width = std.num.max(1u64, b.cols.saturating_sub(env + 2))
+    let lines: Vec<str> = []
+    for i in 0..b.cells.len() {
+        let c = b.cells.get(i) ?? continue
+        lines.push("  ${c.label}")
+        let cursor = 0u64
+        while cursor <= c.code.len() {
+            let line = ui.tokens.next_wrapped_line(c.code, std.num.max(1u64, width.saturating_sub(2)), mut cursor)
+            lines.push("  › ${c.code[line.start..line.end]}")
+        }
+        if !b.history {
+            if c.table is .Some(table) { table_lines(table, width, mut lines) }
+            else {
+                let start = lines.len()
+                chat_tail(c.output, width, mut lines)
+                for j in start..lines.len() { lines[j] = "  ${lines[j]}" }
+            }
+        }
+        lines.push("")
+    }
+    b.offset = std.num.min(b.offset, lines.len().saturating_sub(b.page))
+    let last = lines.len() - b.offset
+    let status = if b.history { "History" } else if !p.capabilities.persistent { "Stateless" } else if b.depth == 0 { "Ready" } else { "Live" }
+    let cells = if b.depth == 1 { "1 cell" } else { "${b.depth} cells" }
+    let hint = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
+        else if b.confirm { "Pop last cell? Y confirms · files and mutations stay changed" }
+        else if b.history { "F6 worksheet · PgUp/Dn read" }
+        else if !b.diagnostic.is_empty() { b.diagnostic.clone() }
+        else if completion(b, p) is .Some(pair) { let (name, _) = pair; "  Tab  $name" }
+        else if b.check is .Some(_) { "Checking…" } else { "" }
+    b.editor.sync_scroll(std.num.max(1u64, b.cols.saturating_sub(2)).to_u16(), h.to_u16())
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.row(width: .Fill, background: t.raised) { mut v =>
+            v.text_untrusted("  ${provider_label(p)}  ·  $status  ·  $cells", width: .Fill, foreground: t.title.foreground, bold: true)
+            if env > 0 { v.text("Environment    ", foreground: t.accent.foreground) }
+            if p.capabilities.pop && b.cols >= 32 { v.text(" Pop ", foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground }) }
+        }
+        v.row(width: .Fill, height: .Fixed { cells: b.page.to_u16() }) { mut v =>
+            v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+                for i in last.saturating_sub(b.page)..last {
+                    let color = if lines[i].starts_with("  › ") { t.link.foreground } else { t.text.foreground }
+                    v.text_untrusted(lines[i], foreground: color)
+                }
+            }
+            if env > 0 {
+                v.col(width: .Fixed { cells: env.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
+                    for i in 0..std.num.min(b.bindings.len(), b.page / 2) {
+                        let item = b.bindings[i]
+                        v.text_untrusted("  ${item[1]}", foreground: t.accent.foreground, bold: true)
+                        v.text_untrusted("  ${item[2]}", foreground: t.text.foreground)
+                    }
+                }
+            }
+        }
+        v.text_untrusted(hint, foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
+        tui.text_input(mut v, "worksheet", mut b.editor, p.editor.example, tui.TextInputOptions {
+            width: .Fill, height: .Fixed { cells: (h + 2).to_u16() }, border: .Single, border_color: t.border,
+            foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, disabled: busy || b.history,
+        })
+        if busy || b.history { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
+        else {
+            v.row(width: .Fill) { mut v =>
+                v.text(if p.capabilities.persistent { " Run cell " } else { " Run cmd  " }, foreground: t.accent.foreground, bold: true)
+                v.text("  Tab complete · Ctrl+Enter run · F6 history · Esc chat", foreground: t.quiet.foreground)
+            }
+        }
+    }
+}

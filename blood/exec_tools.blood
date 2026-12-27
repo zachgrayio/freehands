@@ -87,6 +87,7 @@ priv struct Outcome {
     priv output: str
     priv status: i32
     priv reset: bool = false
+    priv completed: Option<Completed> = .None
 }
 
 /// Inspect never borrows the live child. Discard an unresponsive live
@@ -112,7 +113,7 @@ priv fn cell_outcome(p: Plugin, inspect: bool, fresh: bool, path: str, move resu
         .Ok(done) => {
             let label = if inspect { "inspect" } else if !p.capabilities.persistent { "eval" } else if fresh { "new notebook" } else { "cell" }
             let status = done.completed.status
-            Outcome { output: "${preview_output(done.output, path)}\n[$label $status]", status }
+            Outcome { output: "${preview_output(done.output, path)}\n[$label $status]", status, completed: .Some(done.completed) }
         }
         .Err(.Interrupted) => fail ModelError.Interrupted
         .Err(e) => {
