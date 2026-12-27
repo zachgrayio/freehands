@@ -53,7 +53,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
     }
     if !args.is_object() { fail bad_params() }
     if method == "auth/status" {
-        let state = if !e.defaults.endpoint.token.is_empty() { "authenticated" } else { "unauthenticated" }
+        let state = auth_status(e.defaults.endpoint, e.defaults.options.memory)
         return .Some("{\"state\":\"$state\"}")
     }
     if method == "session/list" { return .Some(list_page(e.defaults.home, args)?) }

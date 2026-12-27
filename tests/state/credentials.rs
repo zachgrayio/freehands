@@ -114,3 +114,59 @@ fn private_proxy_http_is_opt_in_and_api_only() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn doctor_cli_routes_and_filters_without_disclosing_credentials() -> anyhow::Result<()> {
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+    use std::process::Command;
+    let home = tempfile::tempdir()?;
+    // Even in Auto mode a custom endpoint is never eligible for plan credentials.
+    fs::write(home.path().join("auth.json"), "{}")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let app = Router::new()
+        .route("/v1/models", get(|headers: HeaderMap| async move {
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer doctor-test") {
+                return Json(json!({}));
+            }
+            Json(json!({"models":[{"slug":"hidden","visibility":"hide"},{"slug":"visible","visibility":"list"},"literal",{"id":"id"},{"object":"model"}]}))
+        }))
+        .route("/bad/models", get(|| async { (axum::http::StatusCode::UNAUTHORIZED, "private error details") }));
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    for (path, auth) in [("v1", "auto"), ("bad", "api"), ("v1", "chatgpt")] {
+        let base = format!("{origin}/{path}");
+        let mut cmd = Command::new(crate::host::executable());
+        cmd.current_dir(home.path())
+            .env("FREEHANDS_HOME", home.path())
+            .env("OPENAI_API_KEY", "doctor-test")
+            .args([
+                "--auth",
+                auth,
+                "--base-url",
+                &format!("{base}///"),
+                "doctor",
+            ]);
+        let out = tokio::task::spawn_blocking(move || cmd.output()).await??;
+        let error = String::from_utf8(out.stderr)?;
+        assert!(!error.contains("doctor-test") && !error.contains("private error details"));
+        if auth == "auto" {
+            assert!(out.status.success(), "{error}");
+            assert_eq!(
+                String::from_utf8(out.stdout)?.trim(),
+                format!("3 models · API key · WebSocket · {base}")
+            );
+        } else {
+            assert!(!out.status.success());
+            assert!(
+                error.contains(if auth == "api" {
+                    "HTTP 401"
+                } else {
+                    "ChatGPT requires memory=self"
+                }),
+                "{error}"
+            );
+        }
+    }
+    server.abort();
+    Ok(())
+}

@@ -12,6 +12,8 @@ priv struct ExecOptions {
     priv tool: str = ""
     priv providers: Option<str> = .None
     priv continuation: bool = true
+    priv custom_continuation: bool = false
+    priv allow_private_http: bool = false
     priv parallel_reads: Option<u64> = .None
     priv model: str = ""
     priv prompt: str = ""

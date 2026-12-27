@@ -2,19 +2,21 @@
 /// transport but never its parent, tools, streamed UI or visible context.
 namespace freehands
 
-priv fn summary_body(meta: Meta, prompt: str, cap: u64) -> str {
+priv fn summary_body(meta: Meta, prompt: str, cap: u64, plan: bool = false) -> str {
     let item = message("user", prompt)
+    let lane = if plan { "" } else { r#""stream_id":"main","# }
+    let ceiling = if plan { "" } else { "\"max_output_tokens\":$cap," }
     """
-    {"type":"response.create","stream_id":"main","store":false,"include":["reasoning.encrypted_content"],
+    {"type":"response.create",$lane"store":false,"include":["reasoning.encrypted_content"],
      "prompt_cache_key":${std.json.encode(meta.id)},"model":${std.json.encode(meta.model)},
      "instructions":${std.json.encode(SUMMARY_INSTRUCTIONS)},"reasoning":{"effort":${std.json.encode(meta.effort)}},
-     "tools":[],"parallel_tool_calls":true,"max_output_tokens":$cap,"input":[${std.json.encode(item)}]}
+     "tools":[],"parallel_tool_calls":true,$ceiling"input":[${std.json.encode(item)}]}
     """
 }
 
 priv fn summarize(endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs: Jobs, r: Recording, mut usage: UsageTotals,
     mut conn: ResponseSocket, mut state: SocketState, mut source: SummaryPrompt) -> Option<str> needs { rustls.Native, std.sys.Dns,
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let limit = if window == 0 { 256u64 << 10 } else { std.num.min(window.saturating_sub(1400).saturating_mul(2), 1 << 20) }
     limit = std.num.max(limit, 1024)
@@ -24,23 +26,27 @@ priv fn summarize(endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs:
     loop {
         shrink_summary(mut source, limit)
         let cap = summary_cap(source.text, window) ?? return .None
-        let body = summary_body(r.meta, source.text, cap)
+        let body = summary_body(r.meta, source.text, cap, conn.identity is .Some(_))
         let segments = try { api_call(mut conn, mut state, jobs, r, body, "", true)? } catch {
             ModelError.Interrupted => fail ModelError.Interrupted
+            ModelError.Auth { reason } if !state.refreshed => {
+                reconnect(mut conn, mut state, endpoint, r, .Some(reason))?
+                continue
+            }
             ModelError.Rejected { after, .. } => {
                 let retry = wait_retry(mut retries, jobs, true, after)?
-                reconnect(mut conn, mut state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut state, endpoint, r)?
                 if !retry { return .None }
                 continue
             }
             ModelError.Overflow => {
-                reconnect(mut conn, mut state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut state, endpoint, r)?
                 if source.text.len() <= 2048 || source.text.len() / 2 >= limit || reductions >= 3 { return .None }
                 reductions += 1
                 limit = source.text.len() / 2
                 continue
             }
-            _ => { reconnect(mut conn, mut state, endpoint, r.meta.id)?; return .None }
+            _ => { reconnect(mut conn, mut state, endpoint, r)?; return .None }
         }
         let response = segments[0].response
         // Billed even for empty or refused notes. The summary's own input is
@@ -86,7 +92,7 @@ priv fn commit_summary(mut r: Recording, mut prefix: SavedPrefix, usage: UsageTo
 priv fn compact_local(endpoint: ApiEndpoint, budget: EditorBudget, context: LocalContext, policy: ModelPolicy, jobs: Jobs,
     mut r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut state: SocketState,
     forced: bool) -> bool needs { rustls.Native, std.sys.Dns,
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if r.meta.mode != .Local || !forced && budget.limit is .None { return false }
     let size = context_size(context, prefix.items, r.meta.compaction_usage)
@@ -95,7 +101,7 @@ priv fn compact_local(endpoint: ApiEndpoint, budget: EditorBudget, context: Loca
     let reason = if forced { "overflow" } else if budget.proactive { "threshold" } else { "fallback" }
     event_row(r.dir, "compaction_start", "{\"reason\":\"$reason\",\"tokens_before\":$size}")?
     state.parent = .None
-    if forced { reconnect(mut conn, mut state, endpoint, r.meta.id)? }
+    if forced { reconnect(mut conn, mut state, endpoint, r)? }
     let notes: Vec<str> = []
     let failure = "Summary did not complete"
     for i in 0..plan.prompts.len() {

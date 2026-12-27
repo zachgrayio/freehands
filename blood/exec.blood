@@ -20,7 +20,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 if n == 0 { fail Usage {} }
                 e.parallel_reads = .Some(n)
             }
-            "--self-continuation" | "--self-continuation=true" => e.continuation = true
+            "--self-continuation" | "--self-continuation=true" => { e.continuation = true; e.custom_continuation = true }
             "--self-continuation=false" => e.continuation = false
             "--resume" if action != "fork" && !o.picker && o.prefix.is_empty() && !o.latest => {
                 if i == args.len() || args[i].starts_with("-") { o.picker = true }
@@ -31,6 +31,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 }
             }
             "-c" | "--continue" if !o.picker && o.prefix.is_empty() && !o.latest => o.latest = true
+            "--allow-private-http" if action == "exec" => e.allow_private_http = true
             "--json" => e.json = true
             "--sync" => e.sync = true
             "--notebook" | "--notebook=true" | "--notebook=false" if e.notebook is .None => e.notebook = .Some(flag != "--notebook=false")
@@ -60,7 +61,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 }
             }
             "fork" if action.is_empty() && !o.picker && o.prefix.is_empty() && !o.latest => action = flag.clone()
-            "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
+            "doctor" | "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
             _ if action == "fork" && !o.latest && !flag.starts_with("-") && !flag.is_empty() => {
                 if o.prefix.is_empty() { o.prefix = flag.clone() }
                 else if e.prompt.is_empty() { e.prompt = flag.clone() }
@@ -88,6 +89,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     }
     if action.is_empty() || action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
     if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
+    if action == "doctor" { o.command = .Doctor }
     if action == "acp" { o.command = .Acp }
     if action == "tui" { o.command = .Tui }
     if action == "exec" && e.prompt.is_empty() { e.prompt = "-" }
@@ -95,7 +97,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     o
 }
 
-priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "") -> str {
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false) -> str {
     let input: Vec<std.json.Value> = []
     if r.meta.mode == .Local && previous.is_empty() {
         input.push(message("developer", prompt))
@@ -111,8 +113,9 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
         "store":true,"instructions":$text,"context_management":[{"type":"compaction","compact_threshold":${budget.compact_threshold}}],
         """
     } else { r#""store":false,"include":["reasoning.encrypted_content"],"# }
+    let lane = if plan { "" } else { r#""stream_id":"main","# }
     """
-    {"type":"response.create","stream_id":"main",$memory
+    {"type":"response.create",$lane$memory
      "prompt_cache_key":${std.json.encode(r.meta.id)},"model":${std.json.encode(r.meta.model)},
      ${model_fields(policy, r.meta.effort)}
      "tools":${std.json.encode(tools)},"parallel_tool_calls":true,${continuation}"input":${std.json.encode(input)}}
@@ -223,10 +226,10 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     let pin = pin_turn(r, UsageTotals {})?
     defer unpin_turn(move pin)
     let prefix = begin_save(r, o.prompt, context)?
-    let conn = connect_responses(endpoint, r.meta.id)?
+    let socket_state = SocketState {}
+    let conn = authenticated_socket(endpoint, r, mut socket_state, credentials(endpoint, r.meta.mode)?)?
     defer abort_socket(move conn)
     let usage = UsageTotals {}
-    let socket_state = SocketState {}
     let books = notebooks()
     defer close_books(move books)
     let result = run_model(o, endpoint, policy, modes, mut r, mut jobs, mut books, mut prefix, mut usage, mut conn, mut socket_state, budget)?
@@ -264,8 +267,11 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     let calls: u64 = 0
     while steps < o.max_turns {
         let results_only = socket_state.steer is .Some(_)
+        if !results_only && steps > 0 && prepare {
+            reconnect(mut conn, mut socket_state, endpoint, r, .None, true)?
+        }
         if !results_only && socket_state.completed.len() >= 1024 {
-            reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
+            reconnect(mut conn, mut socket_state, endpoint, r)?
         }
         if prepare && !results_only {
             prepare = false
@@ -277,23 +283,27 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         let previous = if stored { chain.clone() } else { parent.clone() }
         let body = if socket_state.steer is .Some(s) {
             let results = required_results(s, prefix.items)?
-            request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions)
-        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions) }
+            request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions, conn.identity is .Some(_))
+        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_)) }
         let segments = try { api_call(mut conn, mut socket_state, jobs, r, body, parent)? } catch {
             // A pending or even rejected steer cannot be regenerated on
             // a fresh connection. Leave its input available for review.
+            ModelError.Auth { reason } if !socket_state.refreshed && !socket_state.steered => {
+                reconnect(mut conn, mut socket_state, endpoint, r, .Some(reason))?
+                continue
+            }
             ModelError.Rejected { status, after } => {
                 if socket_state.steered { fail ModelError.Rejected { status, after } }
                 event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
                 if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
-                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut socket_state, endpoint, r)?
                 continue
             }
             ModelError.Closed { code } => {
                 if socket_state.steered || stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
                     fail ModelError.Closed { code }
                 }
-                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut socket_state, endpoint, r)?
                 continue
             }
             ModelError.Overflow => {
@@ -306,7 +316,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             ModelError.ParentMiss => {
                 event_row(r.dir, "api_error", r#"{"status":400,"error":"WebSocket previous_response_not_found"}"#)?
                 // A fresh socket has no parent, so the same miss can't loop.
-                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut socket_state, endpoint, r)?
                 continue
             }
             ModelError.Http { status } => {
@@ -315,11 +325,12 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
                 finish_response(r, mut prefix, usage)?
-                reconnect(mut conn, mut socket_state, endpoint, r.meta.id)?
+                reconnect(mut conn, mut socket_state, endpoint, r)?
                 continue
             }
             _ => ?
         }
+        socket_state.refreshed = false
         retries = RetryBudget {}
         prepare = true
         steps += 1
@@ -401,6 +412,8 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { rustls.Native, std.s
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
+    let endpoint = configured_endpoint(home, mut o)?
+    if options.command == .Doctor { return doctor(endpoint, o)? }
     let cfg = config(home)?
     let resume: Option<Meta> = if options.command == .Tui { chat_selection(options, home)? } else { .None }
     if resume is .Some(row) && o.tool.is_empty() && o.providers is .None &&
@@ -408,11 +421,6 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { rustls.Native, std.s
         o.tool = row.code_mode.clone() ?? ""
     }
     let modes = route(o, cfg, registry(home)?)?
-    if o.auth.is_empty() { o.auth = std.sys.Env.var_non_empty("OPENAI_AUTH_MODE") ?? "auto" }
-    if o.auth == "chatgpt" { fail provider_error("ChatGPT requires memory=self and the default OpenAI endpoint") }
-    if o.auth != "api" && o.auth != "auto" || o.memory != "self" && o.memory != "api" { fail provider_error("Invalid auth or memory mode") }
-    if o.base_url.is_empty() { o.base_url = std.sys.Env.var_non_empty("OPENAI_BASE_URL") ?? "https://api.openai.com/v1" }
-    let endpoint = api_endpoint(o.base_url, std.sys.Env.var("OPENAI_API_KEY") ?? "")?
     if o.parallel_reads is .None {
         if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
             o.parallel_reads = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid parallel reads"))
@@ -426,7 +434,8 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { rustls.Native, std.s
     if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
     if options.command == .Acp { return serve_editor(home, o, endpoint, cfg, modes)? }
-    let _ = api_key(endpoint)?
+    let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
+    if !plan(home, endpoint, o.auth, mode)? { let _ = api_key(endpoint)? }
     if options.command == .Tui {
         if !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
         if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }

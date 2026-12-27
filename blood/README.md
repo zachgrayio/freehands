@@ -254,10 +254,15 @@ upgrade. **Set a dedicated local test key; never use a real key with a mock.**
 `--base-url` overrides `OPENAI_BASE_URL`. The default HTTPS endpoint is
 `https://api.openai.com/v1`. The host upgrades HTTPS to a Responses WebSocket
 after authenticating the server using the platform trust policy and original
-host name. HTTP is restricted to IPv4 loopback (including literal `localhost`).
-There is no insecure retry, certificate bypass, or redirect. ChatGPT plan
-login, the HTTP/2 fallback, peer coordination and solo exec snapshots are
-not supported here.
+host name. HTTP is restricted to loopback unless `exec --allow-private-http`
+is used with `--auth api` and a literal private IPv4 address. Only use a
+scoped proxy token in this mode.
+There is no insecure retry, certificate bypass, or redirect. `doctor` checks
+model discovery. `--auth auto` prefers a saved ChatGPT login only for SELF
+at the default endpoint; `--auth chatgpt` requires that route. Refresh uses
+the same `auth.lock` and `auth.json` as Rust. For testing, keep profiles
+separate. Browser sign-in, HTTP/2 fallback, peer coordination and solo exec
+snapshots are not yet supported here.
 
 Bazel links the pinned upstream rustls-ffi static archive from the Blood
 `rustls` package. This new binding has not been independently audited. The

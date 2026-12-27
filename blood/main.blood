@@ -3,6 +3,7 @@ namespace freehands
 priv const HELP: str = """
 Freehands · Blood preview
 
+  freehands doctor                          Check authentication and visible models
   freehands rg [ARGS]...                    Search with the bundled Blood bgrep engine
   freehands [--gui]                         Browse local sessions
   freehands worktree [list]                 Show checkout status, open and recent sessions
@@ -39,7 +40,7 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Browse, Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
+priv enum Command { Browse, Doctor, Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
 
 priv struct Options {
     priv command: Command = .Browse
@@ -73,7 +74,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
         match args[first] {
-            "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()
@@ -206,7 +207,7 @@ priv fn run(o: Options, home: str) -> u8 needs { rustls.Native, std.sys.Dns, Cen
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
 } fails { std.sys.IoError } {
-    if o.command == .Exec || o.command == .Acp || o.command == .Tui { return exec_cli(o, home)? }
+    if o.command == .Doctor || o.command == .Exec || o.command == .Acp || o.command == .Tui { return exec_cli(o, home)? }
     if o.command == .Worktrees {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(worktree_report(home, std.sys.Fs.resolve(".")?)?)?
         return 0

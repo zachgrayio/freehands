@@ -128,7 +128,7 @@ priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys
             } else { assert result is .Err && client.session_id.is_empty() }
             continue
         }
-        let result = try connect_responses(endpoint, "test-session", if trust { .Some(pem.view_of()) } else { .None })
+        let result = try connect_responses(endpoint, "test-session", Bearer { token: endpoint.token.clone(), plan: false }, if trust { .Some(pem.view_of()) } else { .None })
         match move result {
             .Err(err) => { assert !trust && err is .Connect }
             .Ok(conn) => {

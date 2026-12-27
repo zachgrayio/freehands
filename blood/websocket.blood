@@ -5,20 +5,28 @@ priv struct ApiEndpoint {
     priv base: str
     priv port: u16
     priv token: str
+    priv local: bool = false
+    priv home: str = ""
+    priv auth: str = "api"
 }
 
-priv fn api_endpoint(base: str, token: str) -> ApiEndpoint fails { std.sys.IoError } {
+priv fn api_endpoint(base: str, token: str, private_http: bool = false) -> ApiEndpoint fails { std.sys.IoError } {
     let end = base.len()
     while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
     let root = base[0..end].clone()
     let url = http.parse_url(root) ?? fail provider_error("Invalid API endpoint")
-    if url.scheme == .Http && url.host != "127.0.0.1" && url.host != "localhost" || root.contains("?") || root.contains("#") {
+    let local = url.host == "127.0.0.1" || url.host == "localhost" || url.host == "[::1]"
+    if url.scheme == .Http && !local && !(private_http && private_ipv4(url.host)) || root.contains("?") || root.contains("#") {
         fail provider_error("Use HTTPS or a loopback HTTP API endpoint")
     }
+    check_bearer(token)?
+    ApiEndpoint { base: root, port: url.port, token: token.clone(), local }
+}
+
+priv fn check_bearer(token: str) fails { std.sys.IoError } {
     for i in 0..token.len() {
         if token.byte(i) < 32 || token.byte(i) == 127 { fail provider_error("Invalid API key") }
     }
-    ApiEndpoint { base: root, port: url.port, token: token.clone() }
 }
 
 priv fn api_key(endpoint: ApiEndpoint) -> str fails { std.sys.IoError } {
@@ -26,10 +34,11 @@ priv fn api_key(endpoint: ApiEndpoint) -> str fails { std.sys.IoError } {
     endpoint.token.clone()
 }
 
-priv fn connect_responses(endpoint: ApiEndpoint, session: str, roots: Option<[u8]> = .None) -> ResponseSocket needs { rustls.Native, std.sys.Dns,
+priv fn connect_responses(endpoint: ApiEndpoint, session: str, bearer: Bearer, roots: Option<[u8]> = .None) -> ResponseSocket needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
-    let key = api_key(endpoint) ?? fail ModelError.Connect
+    if bearer.plan && endpoint.base != API_BASE { fail ModelError.Connect }
+    let key = bearer.token
     let url = http.parse_url("${endpoint.base}/responses") ?? fail ModelError.Connect
     let host = if url.port == http.default_port(url.scheme) { url.host.clone() } else { "${url.host}:${url.port}" }
     let headers: Vec<(str, str)> = [("authorization", "Bearer $key"), ("session_id", session.clone())]
@@ -40,10 +49,13 @@ priv fn connect_responses(endpoint: ApiEndpoint, session: str, roots: Option<[u8
     let client = http.WsClient.connect(host, url.target, nonce, headers, .None, limits) ?? fail ModelError.Connect
     let deadline = http.read_deadline(std.sys.Clock.now(), 20_000)
     let io = connect_transport(url, deadline, roots)?
-    let conn = ResponseSocket { io, ws: client }
+    let conn = ResponseSocket { io, ws: client, identity: bearer_id(bearer) }
     errdefer abort_socket(move conn)
     flush_ws(mut conn, deadline) ?? fail ModelError.Connect
-    let event = next_ws_event(mut conn, deadline) ?? fail ModelError.Connect
+    let event = next_ws_event(mut conn, deadline) ?? {
+        if bearer.plan && conn.upgrade_status == 401 { fail ModelError.Auth { reason: .Unauthorized } }
+        fail ModelError.Connect
+    }
     if !(event is .Some(.Opened { .. })) || conn.failed { fail ModelError.Connect }
     move conn
 }
@@ -98,6 +110,10 @@ priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut soc
         let initial = state.first
         socket_state.received = true
         let kind = field(frame, "type")
+        if initial && conn.identity is .Some(_) && socket_state.steer is .None && !socket_state.steered &&
+            auth_rejection(frame, !state.parent.is_empty()) is .Some(reason) && !(reason == .Empty && socket_state.refreshed) {
+            fail ModelError.Auth { reason }
+        }
         let update = try { model_update(mut state, frame, socket_state.steer is .Some(_))? } catch {
             ModelError.Failed => {
                 if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
@@ -168,10 +184,38 @@ priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut soc
     }
 }
 
-priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: ApiEndpoint, session: str) needs { rustls.Native, std.sys.Dns,
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
-} fails { ModelError } {
-    let fresh = connect_responses(endpoint, session)?
+/// A new connection invalidates all socket-local continuation state, but
+/// not the current request's single refresh budget. Do not store bearers
+/// in the lane or trust a plan identity from a previous turn.
+priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: SocketState, move bearer: Bearer) -> ResponseSocket needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let retried = state.refreshed
+    state = SocketState { refreshed: retried }
+    loop {
+        if bearer.rotated && !state.refreshed { event_row(r.dir, "auth_refresh", r#"{"reason":"proactive_refresh"}"#)? }
+        try { return connect_responses(endpoint, r.meta.id, bearer)? } catch {
+            ModelError.Auth { reason } if !state.refreshed => {
+                bearer = credentials(endpoint, r.meta.mode, bearer_id(bearer))?
+                event_row(r.dir, "auth_refresh", "{\"reason\":\"${auth_reason(reason)}\"}")?
+                state.refreshed = true
+            }
+            _ => ?
+        }
+    }
+}
+
+priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: ApiEndpoint, r: Recording,
+    reason: Option<AuthReason> = .None, only_changed: bool = false) needs { rustls.Native, std.sys.Dns,
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let rejected: Option<[u8; 32]> = if reason is .Some(_) { conn.identity } else { .None }
+    let bearer = credentials(endpoint, r.meta.mode, rejected)?
+    if only_changed && bearer_id(bearer) == conn.identity { return }
+    if reason is .Some(why) {
+        event_row(r.dir, "auth_refresh", "{\"reason\":\"${auth_reason(why)}\"}")?
+        state.refreshed = true
+    }
+    let fresh = authenticated_socket(endpoint, r, mut state, move bearer)?
     abort_socket(std.mem.replace(mut conn, move fresh))
-    state = SocketState {}
 }

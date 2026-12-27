@@ -1,0 +1,99 @@
+/// tests/state/credentials.rs and src/auth/rotation_tests. Only synthetic
+/// login data; the exchange seam never connects to a remote issuer.
+namespace freehands
+
+test "plan is never used for storage or custom URLs" {
+    provide { std.sys.MemFs } {
+        let endpoint = api_endpoint(API_BASE, "api-key")?
+        endpoint.home = "/home"
+        endpoint.auth = "auto"
+        std.sys.Fs.create_dir("/home")?
+        assert !plan(endpoint.home, endpoint, endpoint.auth, .Local)?
+        assert auth_status(endpoint, "self") == "authenticated"
+        std.sys.Fs.write_atomic("/home/auth.json", "{}")?
+        assert plan(endpoint.home, endpoint, endpoint.auth, .Local)?
+        assert !plan(endpoint.home, endpoint, endpoint.auth, .Api)?
+        assert !plan(endpoint.home, endpoint, "api", .Local)?
+        endpoint.base = "https://example.org/v1"
+        assert !plan(endpoint.home, endpoint, "auto", .Local)?
+        endpoint.auth = "chatgpt"
+        assert auth_status(endpoint, "self") == "unknown"
+        assert auth_status(endpoint, "api") == "unknown"
+    }
+}
+
+test "private proxy HTTP requires API exec and a literal private address" {
+    provide { std.sys.SystemEnv } {
+        for host in ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.0.1"] {
+            let base = "http://$host:32123/v1"
+            assert (try api_endpoint(base, "")) is .Err
+            let o = parse(["--base-url", base.clone(), "--auth", "api", "exec", "--allow-private-http", "task"])?.exec
+            assert configured_endpoint("/temp", mut o)?.base == base && !o.continuation
+            for auth in ["auto", "chatgpt"] {
+                o.auth = auth.clone()
+                assert (try configured_endpoint("/temp", mut o)) is .Err
+            }
+        }
+        for bad in ["proxy.local", "172.15.0.1", "172.32.0.1", "169.254.169.254", "192.168.0.1@example.org", "[::ffff:10.0.0.1]"] {
+            assert (try api_endpoint("http://$bad", "", true)) is .Err
+        }
+        assert (try parse(["acp", "--allow-private-http"])) is .Err
+        assert (try parse(["doctor", "--allow-private-http"])) is .Err
+        assert api_endpoint("http://[::1]:8811/v1", "")?.local
+        let o = parse(["--base-url", "https://example.org", "--self-continuation", "acp"])?.exec
+        assert !configured_endpoint("/temp", mut o)?.local && o.continuation
+    }
+}
+
+test "model list understands plan visibility and API IDs" {
+    assert visible_models(r#"{"models":[{"slug":"hidden","visibility":"hide"},{"slug":"allowed","visibility":"list"}]}"#)? == ["allowed"]
+    assert visible_models(r#"{"data":[{"id":"api-model"},{"object":"model"},"literal"],"models":["unused"]}"#)? == ["api-model", "literal"]
+    assert (try visible_models(r#"{"data":null,"models":[]}"#)) is .Err
+}
+
+test "reactive refresh does not treat token limits or generated output as a rejection" {
+    for msg in ["unsupported model", "too many tokens", "invalid max_output_tokens"] { assert !refresh_reason(400, msg) }
+    assert refresh_reason(400, "null") && refresh_reason(400, "Access token expired")
+    assert !refresh_reason(403, "invalid token") && refresh_reason(401, "")
+    let e = std.json.Value.parse(r#"{"type":"error","status":400,"error":{"message":"Access token expired"}}"#)?
+    assert auth_rejection(e, false) == .Some(.BadRequest) && auth_rejection(e, true) is .None
+    assert auth_rejection(std.json.Value.parse(r#"{"type":"response.failed","response":{"id":"x","error":{"code":"invalid_token"}}}"#)?, false) == .Some(.Credential)
+    for event in [r#"{"type":"response.failed","status":401,"response":{"output":[{}]}}"#,
+        r#"{"type":"error","status":401,"response":{"usage":{"output_tokens":1}}}"#,
+        r#"{"type":"response.created","status":401}"#, r#"{"type":"response.steer.failed","status":401}"#] {
+        assert auth_rejection(std.json.Value.parse(event)?, false) is .None
+    }
+}
+
+test "locked login refresh preserves unrotated secrets and observes replacements before retrying" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "login")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let path = child_path(home, "auth.json")
+        let initial = Login { client_id: "client", access_token: "first", refresh_token: "a+b&c", expires_at: now_ms() / 1000 + 300 }
+        save_login(path, initial)?
+        let fresh = saved_credentials(home, .None, |form: str| {
+            assert form.contains("grant_type=refresh_token") && form.contains("refresh_token=a%2Bb%26c") && !form.contains("scope=")
+            match try acquire(child_path(home, "auth.lock"), .ExclusiveNonBlocking) {
+                .Ok(fd) => { release(move fd); assert false }
+                .Err(err) => assert err.kind == .WouldBlock
+            }
+            .Ok(Token { access_token: "second", expires_in: 3600 })
+        })?
+        assert fresh.rotated && fresh.plan && fresh.token == "second"
+        let before = std.sys.Fs.read_text(path)?
+        assert std.json.decode<Login>(before)?.refresh_token == "a+b&c"
+        let same = saved_credentials(home, .Some(std.crypto.sha256("first")), |_form: str| .Err(provider_error("duplicate refresh")))?
+        assert !same.rotated && same.token == "second"
+        let bad = try saved_credentials(home, bearer_id(same), |_form: str| .Ok(Token { access_token: "", expires_in: 100 }))
+        assert bad is .Err && std.sys.Fs.read_text(path)? == before
+        let next = saved_credentials(home, bearer_id(fresh), |_form: str| .Ok(Token { access_token: "third", refresh_token: .Some("latest"), expires_in: 3600 }))?
+        assert next.rotated && std.json.decode<Login>(std.sys.Fs.read_text(path)?)?.refresh_token == "latest"
+    }
+}
+
+test "plan scope is required when granted scopes are present" {
+    assert token_response(r#"{"access_token":"a","expires_in":1,"scope":"openid chatgpt.tokens.use.direct offline_access"}"#)?.access_token == "a"
+    assert (try token_response(r#"{"access_token":"a","expires_in":1,"scope":"openid"}"#)) is .Err
+    assert token_response(r#"{"access_token":"a","expires_in":1}"#)?.refresh_token is .None
+}

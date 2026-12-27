@@ -48,7 +48,14 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     if !stored { publish_history(lane.record.dir, mut lane.prefix)? }
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
     save_meta(lane.record, lane.usage)?
-    let conn = lane.socket.take() ?? connect_responses(d.endpoint, lane.record.meta.id)?
+    let bearer = credentials(d.endpoint, lane.record.meta.mode)?
+    let conn = if move lane.socket.take() is .Some(old) {
+        if old.identity == bearer_id(bearer) { move old }
+        else {
+            abort_socket(move old)
+            authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)?
+        }
+    } else { authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)? }
     errdefer abort_socket(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
     let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
