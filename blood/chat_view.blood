@@ -126,6 +126,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             for update in updates { feed_git(mut s.feed, update) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
+            s.outcome = if stopped { .Idle } else if failed { .Error } else { .Done }
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
             if direct is .Some(request) {
                 if request.in_chat {

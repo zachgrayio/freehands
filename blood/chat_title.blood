@@ -8,7 +8,7 @@ priv fn spinner(ns: u64, screen: bool) -> str {
     else { ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][tick % 10].clone() }
 }
 
-priv fn short_tab_title(text: str) -> str {
+priv fn short_tab_title(text: str, width: u64 = 36) -> str {
     let out = ""
     let words = std.text.join(text.split_whitespace(), " ")
     for (_, c) in words.char_indices() {
@@ -17,23 +17,24 @@ priv fn short_tab_title(text: str) -> str {
         std.text.push_char(mut out, c)
     }
     let clean = out.trim()
-    if std.text.str_width(clean) <= 36 { return clean }
-    let head = ui.tokens.fit(clean, 36, .Right)
-    if (try head.rfind(" ")).ok() is .Some(pos) && std.text.str_width(head[0..pos]) >= 18 { return "${head[0..pos].trim_end()}…" }
+    if std.text.str_width(clean) <= width { return clean }
+    let head = ui.tokens.fit(clean, width, .Right)
+    if (try head.rfind(" ")).ok() is .Some(pos) && std.text.str_width(head[0..pos]) >= width / 2 { return "${head[0..pos].trim_end()}…" }
     head
 }
 
-priv fn tab_title(s: Chat, elapsed: Option<u64>, screen: bool) -> str {
-    let title = short_tab_title(s.feed.description)
-    if elapsed is .Some(age) {
-        if !s.feed.running.is_empty() {
-            let item = s.feed.cells[s.feed.running[s.feed.running.len()-1].1]
-            title = if item.description.is_empty() { "Running command" } else { short_tab_title(item.description) }
-        } else if title.is_empty() {
-            title = match s.activity { "Writing" => "Writing", "Working" | "Recording workspace" => "Working", _ => "Thinking" }
-        }
-        title = "${spinner(age, screen)} $title"
+priv fn tab_activity(s: Chat, width: u64) -> str {
+    if !s.feed.running.is_empty() {
+        let item = s.feed.cells[s.feed.running[s.feed.running.len()-1].1]
+        return if item.description.is_empty() { "Running command" } else { short_tab_title(item.description, width) }
     }
+    let title = short_tab_title(s.feed.description, width)
+    if !title.is_empty() { return title }
+    match s.activity { "Writing" => "Writing", "Working" | "Recording workspace" => "Working", _ => "Thinking" }
+}
+
+priv fn tab_title(s: Chat, elapsed: Option<u64>, screen: bool) -> str {
+    let title = if elapsed is .Some(age) { "${spinner(age, screen)} ${tab_activity(s, 36)}" } else { short_tab_title(s.feed.description) }
     let folder = short_tab_title(std.path.file_name_in(std.path.host_flavor(), s.cwd) ?? "")
     if !folder.is_empty() {
         if !title.is_empty() { title.push(" | ") }
@@ -46,4 +47,23 @@ priv fn tab_title(s: Chat, elapsed: Option<u64>, screen: bool) -> str {
         if c >= 127 { ascii.push("?") } else { std.text.push_char(mut ascii, c) }
     }
     ascii
+}
+
+/// Like the title, OSC 7501 is visible outside the app. Report the safe
+/// activity, never the folder, prompt, spinner or terminal output.
+priv fn report_status(mut last: str, s: Chat, mut out: std.bytes.Bytes, closing: bool) {
+    let status = terminal.ProgramStatus { state: s.outcome, app: .Some("freehands") }
+    if closing {
+        status = terminal.ProgramStatus { state: .Clear }
+    } else if s.pending is .Some(_) || s.sid.is_empty() && s.picker is .None && s.preparing is .None {
+        status.state = .Blocked
+        status.kind = .Some(.Permission)
+        status.message = .Some("Trust this folder?")
+    } else if s.started is .Some(_) {
+        status.state = .Working
+        status.message = .Some(tab_activity(s, 80))
+    } else if s.outcome == .Done { status.message = .Some("Turn finished") }
+    else if s.outcome == .Error { status.message = .Some("Turn failed") }
+    let key = "${status.state}:${status.message ?? ""}"
+    if last != key && terminal.write_program_status(mut out, status) { last = key }
 }

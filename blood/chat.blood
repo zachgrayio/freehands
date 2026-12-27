@@ -66,6 +66,7 @@ priv struct Chat {
     priv drawer: Drawer = Drawer {}
     priv dock: ChatDock = ChatDock {}
     priv armed: u64 = 0
+    priv outcome: terminal.ProgramStatus.State = .Idle
     priv started: Option<u64> = .None
     priv stopping: bool = false
     priv live: bool = false
@@ -195,6 +196,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     cancel_discovery(mut e)
     s.models.clear()
     s.sid = lane.record.meta.id.clone()
+    s.outcome = .Idle
     follow_branch(mut e, mut s)
     index_checkout(mut e, mut s)
     // Only retire the old session after the new one is ready.
@@ -555,6 +557,7 @@ priv fn saved_hint(home: str, sid: str, here: bool) needs { std.sys.Fs, std.sys.
 
 priv linear struct Console {
     priv graphics: Graphics = Graphics {}
+    priv last_status: str = ""
     priv editor: Dispatcher
     priv chat: Chat
 }
@@ -620,7 +623,9 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout.clone() ?? here.clone() }
     let home = defaults.home.clone()
     let config = tui.RunConfig { title: "Freehands" }
-    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "").starts_with("screen")
+    let term = std.sys.Env.var("TERM") ?? ""
+    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && term.starts_with("screen")
+    let report = !screen && term != "linux" && term != "dumb"
     let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -647,6 +652,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
                 if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text); true } else { false }
             },
             { mut state, mut grid, caps, form, mut out, closing =>
+                if report { report_status(mut state.last_status, state.chat, mut out, closing) }
                 image_layer(mut state.graphics, state.chat, mut grid, caps, form, mut out, closing)
             })
         if !panel.app.chat.startup_error.is_empty() { fail provider_error(panel.app.chat.startup_error.clone()) }

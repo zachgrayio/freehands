@@ -47,3 +47,30 @@ test "filter indexes only messages and refreshes across the streaming tail witho
     assert select_message(mut f, true) && f.selected == .Some(2)
     assert !select_message(mut f, true) && f.selected is .None && f.scroll == 0
 }
+
+test "terminal status changes once per state, exposes only safe activity and clears at exit" {
+    let s = Chat { cwd: "private", folder: Project { root: "private", git: false, trusted: .None }, activity: "private reasoning" }
+    let out = std.bytes.Bytes.new()
+    let last = ""
+    report_status(mut last, s, mut out, false)
+    assert std.text.from_utf8_lossy(out.view_of()).starts_with("\x1b]7501;state=blocked:kind=permission:app=freehands:msg=")
+    out.clear()
+    s.sid = "session"
+    report_status(mut last, s, mut out, false)
+    report_status(mut last, s, mut out, false)
+    assert std.text.from_utf8_lossy(out.view_of()) == "\x1b]7501;state=idle:app=freehands\x1b\\"
+    out.clear()
+    s.started = .Some(10)
+    feed_start(mut s.feed, "c", "Bash", "echo secret", "echo secret")
+    report_status(mut last, s, mut out, false)
+    assert std.text.from_utf8_lossy(out.view_of()) == "\x1b]7501;state=working:app=freehands:msg=UnVubmluZyBjb21tYW5k\x1b\\"
+    s.started = .None
+    s.outcome = .Done
+    report_status(mut last, s, mut out, false)
+    s.outcome = .Error
+    report_status(mut last, s, mut out, false)
+    report_status(mut last, s, mut out, true)
+    let text = std.text.from_utf8_lossy(out.view_of())
+    assert text.contains("state=done:app=freehands:msg=") && text.contains("state=error:app=freehands:msg=")
+    assert text.ends_with("\x1b]7501;state=clear\x1b\\")
+}
