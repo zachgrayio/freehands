@@ -1,0 +1,146 @@
+/// src/peer/view.rs and history.rs. This is observer-local state. Never use
+/// a display snapshot or a lost notification as permission to start a writer.
+namespace freehands.peer
+
+@derive(Eq, std.Json)
+pub struct Peer {
+    pub id: str
+    pub instance: str
+    pub title: str = ""
+    pub phase: str = ""
+    pub task: str = ""
+    pub markdown: str = ""
+    pub paths: Vec<str> = []
+    pub edited: Vec<str> = []
+    pub notes: Vec<str> = []
+    pub generation: u64 = 0
+}
+
+@derive(Eq)
+pub struct PeerView {
+    pub own: str = ""
+    pub local: Peer = Peer { id: "", instance: "" }
+    pub peers: Vec<Peer> = []
+    pub departures: Vec<(str, str)> = []
+}
+
+@derive(Copy, Eq)
+pub enum ActivityKind { Outbox, Locked, Released, Edited }
+
+pub struct Activity {
+    pub seq: u64
+    pub message_index: Option<u64>
+    pub at: i64
+    pub id: str
+    pub kind: ActivityKind
+    pub text: str
+}
+
+priv struct Source { priv id: str, priv items: Vec<Activity> = [] }
+priv struct ArchiveView {
+    priv seq: u64 = 0
+    priv messages: u64 = 0
+    priv plans: Vec<Source> = []
+    priv changes: Vec<Activity> = []
+}
+
+priv fn record_activity(mut history: ArchiveView, id: str, kind: ActivityKind, text: str) -> Activity needs { std.sys.Clock } {
+    history.seq += 1
+    let message_index: Option<u64> = if kind == .Outbox { history.messages += 1; .Some(history.messages) } else { .None }
+    Activity { seq: history.seq, message_index, at: std.sys.Clock.wall().ns, id: id.clone(), kind, text: text.clone() }
+}
+
+priv fn retain_activity(mut window: Vec<Activity>, move item: Activity) {
+    if window.len() >= 1000 { let _ = try window.remove(0) }
+    window.push(move item)
+}
+
+priv fn connected(v: PeerView, id: str) -> bool {
+    if v.local.id == id { return true }
+    for p in v.peers { if p.id == id { return true } }
+    false
+}
+
+priv fn publish_plan(mut h: ArchiveView, v: PeerView, id: str, text: str) needs { std.sys.Clock } {
+    let oldest = std.u64.MAX
+    let evict = 0u64
+    for i in 0..h.plans.len() {
+        let source = h.plans[i]
+        let last = source.items[source.items.len()-1]
+        if source.id == id {
+            if last.text == text { return }
+            let item = record_activity(mut h, id, .Outbox, text)
+            retain_activity(mut h.plans[i].items, move item)
+            return
+        }
+        if last.seq < oldest && !connected(v, source.id) { oldest = last.seq; evict = i }
+    }
+    if text.is_empty() { return }
+    if h.plans.len() == 32 { let _ = try h.plans.swap_remove(evict) }
+    let item = record_activity(mut h, id, .Outbox, text)
+    h.plans.push(Source { id: id.clone(), items: [item] })
+}
+
+priv fn change(mut h: ArchiveView, id: str, kind: ActivityKind, files: Vec<str>) needs { std.sys.Clock } {
+    if files.is_empty() { return }
+    let item = record_activity(mut h, id, kind, std.text.join(files, "\n"))
+    retain_activity(mut h.changes, move item)
+}
+
+priv fn path_delta(paths: Vec<str>, other: Vec<str>) -> Vec<str> {
+    let result: Vec<str> = []
+    for path in paths { if !other.contains(path) { result.push(path.clone()) } }
+    result
+}
+
+priv fn locks(mut h: ArchiveView, id: str, before: Vec<str>, after: Vec<str>) needs { std.sys.Clock } {
+    if before == after { return }
+    change(mut h, id, .Released, path_delta(before, after))
+    change(mut h, id, .Locked, path_delta(after, before))
+}
+
+priv fn lookup(peers: Vec<Peer>, instance: str) -> Option<u64> {
+    for i in 0..peers.len() { if peers[i].instance == instance { return .Some(i) } }
+    .None
+}
+
+priv fn public_info(session: std.Uuid, instance: std.Uuid, info: Snapshot, notes: Vec<str>) -> Peer {
+    Peer { id: session.text(), instance: instance.text(), title: info.title.clone(), phase: info.phase.clone(), task: info.task.clone(),
+        markdown: info.outbox_md.clone() ?? "", edited: info.edited.clone(), notes: notes.clone() }
+}
+
+priv fn refresh_local(mut ep: Endpoint, edited: bool = false) needs { std.sys.Clock } {
+    let local = public_info(ep.peer.state.session, ep.peer.state.instance, ep.info, [])
+    local.paths = active_paths(ep.peer.state)
+    local.generation = ep.peer.state.generation
+    if !edited && ep.view.local == local { return }
+    publish_plan(mut ep.history, ep.view, local.id, local.markdown)
+    locks(mut ep.history, local.id, ep.view.local.paths, local.paths)
+    if edited { change(mut ep.history, local.id, .Edited, local.edited) }
+    ep.view.own = local.markdown.clone()
+    ep.view.local = local
+}
+
+priv fn refresh_view(mut ep: Endpoint, r: Directory) needs { Iox, std.sys.Clock } {
+    let next: Vec<Peer> = []
+    for m in r.members {
+        if m.instance == ep.peer.state.instance { continue }
+        let i = entry(mut ep.cache, m.instance)
+        let p = public_info(m.session, m.instance, ep.cache[i].info, ep.cache[i].notes)
+        let state: Option<State> = try remote_state(ep.peer, r, m)
+        if state is .Some(s) { p.paths = active_paths(s); p.generation = s.generation }
+        let old = lookup(ep.view.peers, p.instance)
+        if old is .Some(j) { locks(mut ep.history, p.id, ep.view.peers[j].paths, p.paths) }
+        else { locks(mut ep.history, p.id, [], p.paths) }
+        next.push(p)
+    }
+    next.sort_by(|a,b| a.id.cmp(b.id))
+    for old in ep.view.peers {
+        if old.generation == 0 && old.edited.is_empty() && old.paths.is_empty() { continue }
+        if lookup(next, old.instance) is .Some(_) { continue }
+        locks(mut ep.history, old.id, old.paths, [])
+        if ep.view.departures.len() >= 16 { let _ = try ep.view.departures.remove(0) }
+        ep.view.departures.push((old.instance.clone(), old.id.clone()))
+    }
+    ep.view.peers = next
+}

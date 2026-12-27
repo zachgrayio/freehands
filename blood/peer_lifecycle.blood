@@ -90,7 +90,7 @@ priv fn roster_attempt(node: Node, name: str, scope: str, workspace: std.Uuid, h
     }
 }
 
-priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads } fails { Invalid, std.sys.IoError, IpcError, WireError } {
+priv fn open_ports(home: str, resolved: str, session: std.Uuid, keep_locked: bool = false) -> Participant needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads } fails { Invalid, std.sys.IoError, IpcError, WireError } {
     let root = ipc_root(home)
     let hash = std.enc.hex_32(std.crypto.sha256(root))
     let digest = std.crypto.sha256(resolved)
@@ -127,7 +127,7 @@ priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant n
             defer close_board(move own)
             let prior = std.mem.replace(mut p.output, .Some(board_writer(own)?))
             if move prior is .Some(w) { close_writer(move w); fail IpcError.Layout }
-            std.sys.Fs.lock(p.ports_lock, .Unlock)?
+            if !keep_locked { std.sys.Fs.lock(p.ports_lock, .Unlock)? }
             return move p
         }
         release_lock(move lock)

@@ -1,0 +1,148 @@
+/// Sequence gaps are repaired with a targeted public snapshot. Do not hold
+/// a receive loan while sending a reply, or wait synchronously for another
+/// session on the same worker. Only CLI context queries may request excerpts.
+namespace freehands.peer
+
+priv struct Published {
+    priv instance: std.Uuid
+    priv incomplete: bool = false
+    priv seq: u64 = 0
+    priv info: Snapshot = Snapshot {}
+    priv notes: Vec<str> = []
+}
+
+priv linear struct Refresh {
+    priv target: std.Uuid
+    priv request: std.Uuid
+    priv deadline: u64
+    priv pending: Pending
+}
+
+priv fn drop_refresh(move item: Refresh) needs { Iox } {
+    let Refresh { pending, .. } = move item
+    drop_pending(move pending)
+}
+
+priv fn clear_refresh(mut pending: Vec<Refresh>, target: std.Uuid) needs { Iox } {
+    for i in 0..pending.len_linear() {
+        if pending.view_linear()[i].target == target {
+            if move (try pending.swap_remove(i)) is .Ok(item) { drop_refresh(move item) }
+            return
+        }
+    }
+}
+
+priv fn entry(mut cache: Vec<Published>, instance: std.Uuid) -> u64 {
+    for i in 0..cache.len() { if cache[i].instance == instance { return i } }
+    cache.push(Published { instance })
+    cache.len() - 1
+}
+
+/// An introduction from before our join may contain an earlier handoff.
+/// Ignore its contents, but count contiguous traffic once we have a baseline.
+priv fn accept_sample(mut remote: Published, me: std.Uuid, join_id: std.Uuid, joined_at: u64, e: Envelope) -> Option<std.Uuid> {
+    if remote.seq >= e.seq { return .None }
+    if e.kind is .Hello { epoch, reply_to, .. } {
+        if epoch < joined_at || reply_to is .Some(id) && id != join_id {
+            if e.seq == remote.seq + 1 && remote.seq != 0 { remote.seq = e.seq }
+            return .None
+        }
+    } else {
+        if remote.seq == 0 { remote.incomplete = true; return .None }
+        if e.seq != remote.seq + 1 { remote.info = Snapshot {}; remote.incomplete = true }
+    }
+    remote.seq = e.seq
+    match e.kind {
+        .Hello { join, reply_to, snapshot, .. } => {
+            remote.info = snapshot.clone()
+            remote.incomplete = false
+            if reply_to is .None { return .Some(join) }
+        }
+        .Status { snapshot } => {
+            let next = snapshot.clone()
+            if next.outbox_md is .None { next.outbox_md = remote.info.outbox_md.clone() }
+            else { remote.incomplete = false }
+            remote.info = next
+        }
+        .Edited { files, .. } => remote.info.edited = files.clone()
+        .Note { to, text } if to is .None || to == .Some(me) => remember(mut remote.notes, text)
+        _ => ()
+    }
+    .None
+}
+
+priv fn refreshed(mut remote: Published, expected: std.Uuid, m: Member, e: Envelope) -> bool {
+    if e.instance != m.instance || e.session != m.session { return false }
+    if e.kind is .ContextRes { request, latest_seq, snapshot, .. } {
+        if request != expected || latest_seq != e.seq || latest_seq < remote.seq { return false }
+        // A newer response cannot consume directed notes still queued on the bus.
+        if remote.seq == 0 { remote.seq = latest_seq }
+        remote.info = snapshot.clone()
+        remote.incomplete = false
+        return true
+    }
+    false
+}
+
+priv fn repair(mut ep: Endpoint, m: Member, i: u64) needs { Iox, std.sys.Random, std.sys.Clock } fails { IpcError, WireError } {
+    let now = std.sys.Clock.now()
+    for j in 0..ep.pending.len_linear() {
+        if ep.pending.view_linear()[j].target != m.instance { continue }
+        let old = ep.pending.swap_remove(j) ?? fail IpcError.Layout
+        let reply = { errdefer drop_refresh(move old); response(old.pending, ep.peer.workspace, ep.peer.state.instance)? }
+        if reply is .None && now < old.deadline { ep.pending.push_linear(move old); return }
+        let id = old.request
+        drop_refresh(move old)
+        if reply is .Some(e) && refreshed(mut ep.cache[i], id, m, e) {
+            if ep.cache[i].info.outbox_md is .Some(text) { publish_plan(mut ep.history, ep.view, m.session.text(), text) }
+            return
+        }
+        break
+    }
+    let request = std.Uuid.v4() ?? fail IpcError.Unavailable
+    let msg = outgoing(ep, .ContextReq { request, target: m.instance, include_recent: false })
+    let pending = submit(ep.peer.node, ep.peer.scope, m.session, msg)?
+    ep.pending.push_linear(Refresh { target: m.instance, request, deadline: now.saturating_add(2_000_000_000), pending: move pending })
+    signal(ep.wake, ep.peer, REQUEST)?
+}
+
+priv fn drain(mut ep: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { Invalid, WireError, IpcError } {
+    let r = directory(ep.peer)?
+    let me = ep.peer.state.instance
+    loop {
+        let e = next_sample(ep.box, ep.peer)? ?? break
+        if e.instance == me { continue }
+        let pos = position(r, e.instance) ?? continue
+        if r.members[pos].session != e.session { continue }
+        let i = entry(mut ep.cache, e.instance)
+        let last = ep.cache[i].seq
+        let answer = accept_sample(mut ep.cache[i], me, ep.join_id, ep.joined_at, e)
+        if last < ep.cache[i].seq {
+            match e.kind {
+                .Status { snapshot } => if snapshot.outbox_md is .Some(text) { publish_plan(mut ep.history, ep.view, e.session.text(), text) }
+                .Hello { snapshot, epoch, reply_to, .. } if epoch >= ep.joined_at && (reply_to is .None || reply_to == .Some(ep.join_id)) => {
+                    if snapshot.outbox_md is .Some(text) { publish_plan(mut ep.history, ep.view, e.session.text(), text) }
+                }
+                .Edited { files, .. } => change(mut ep.history, e.session.text(), .Edited, files)
+                _ => ()
+            }
+        }
+        if !ep.cache[i].incomplete { clear_refresh(mut ep.pending, e.instance) }
+        if answer is .Some(join_id) { hello(mut ep, .Some(join_id))? }
+    }
+    serve(mut ep, r.epoch)?
+    for m in r.members {
+        if m.instance == me { continue }
+        let i = entry(mut ep.cache, m.instance)
+        if ep.cache[i].seq == 0 || ep.cache[i].incomplete { let _: Option<()> = try repair(mut ep, m, i) }
+    }
+    let n = ep.cache.len()
+    while n > 0 {
+        n -= 1
+        let target = ep.cache[n].instance
+        if (try position(r, target)) is .Ok { continue }
+        clear_refresh(mut ep.pending, target)
+        let _ = ep.cache.swap_remove(n) ?? fail Invalid.Membership
+    }
+    refresh_view(mut ep, r)
+}

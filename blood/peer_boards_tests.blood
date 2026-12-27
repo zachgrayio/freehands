@@ -466,7 +466,9 @@ test "same-session restart waits for Rust orphan even without roster and state m
             let path = fixture_home()?
             defer { let _ = try std.sys.Fs.remove_tree(path) }
             let home = std.sys.Fs.resolve(path)?
-            let work = std.path.join(home, "work")
+            // Match Rust PathBuf::join byte-for-byte. Windows opens both
+            // slashes, but the IPC scope is a hash of the native spelling.
+            let work = std.path.join_in(std.path.host_flavor(), home, "work")
             std.sys.Fs.make_dir_all(work)?
             let root = ipc_root(home)
             std.sys.Fs.make_dir_all(root)?
@@ -514,11 +516,17 @@ test "same-session restart waits for Rust orphan even without roster and state m
                 assert std.sys.Fs.read_text(edit)? == "first"
                 let token = std.num.parse_u64(std.sys.Fs.read_text(std.path.join(home, "token"))?)?
                 assert !quiet(token, sid)?
+                let digest = std.enc.hex_32(std.crypto.sha256(work))
+                let scope = "fh/${digest[0..16]}"
+                {
+                    let observer = open_node(alias, "fh${hash[0..12]}_", "test")?
+                    defer close_node(move observer)
+                    let owners = discover(observer, scope)?
+                    assert owners.len() == 1 && owners[0].session == sid
+                }
                 std.sys.Process.kill(child.pid().to_u64(), 9)?
                 while child.try_wait()? is .None { continue }
                 if lost {
-                    let digest = std.enc.hex_32(std.crypto.sha256(work))
-                    let scope = "fh/${digest[0..16]}"
                     let saved = preserve_roster(home, "$scope/roster")?
                     // Only this isolated test had access, and its sole owner
                     // was reaped above. The shell has no Iceoryx ports.

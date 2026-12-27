@@ -29,18 +29,29 @@ priv fn wake_node(home: str, name: str) -> Node needs { Iox, std.sys.Fs, std.sys
 @repr(C)
 priv struct Address { priv len: u8 = 106, priv family: u8 = 1, priv path: [u8; 104] = [0u8; 104] }
 
-priv fn send_darwin(instance: std.Uuid, event: u64) needs { Iox, std.os.Libc, std.sys.Fs } fails { IpcError, std.sys.IoError } {
-    if !(std.os.target() is .MacOs) { fail IpcError.Config }
-    let path = "${short_root()?}/wake-${instance.text().replace("-", "")}"
+priv fn address(path: str) -> Address fails { IpcError } {
     if path.len() >= 104 { fail IpcError.Config }
     let addr = Address {}
     for i in 0..path.len() { addr.path[i] = path.byte(i) }
+    addr
+}
+
+priv fn datagram_socket() -> std.os.Fd needs { Iox, std.os.Libc, std.sys.Fs } fails { IpcError } {
+    if !(std.os.target() is .MacOs) { fail IpcError.Config }
     let raw = Iox.socket(1, 2, 0)
     if raw < 0 { fail IpcError.Send(raw) }
     let fd = std.os.from_raw(raw)
-    defer std.sys.Fs.close_quiet(move fd)
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let _ = Iox.cloexec(raw, 2, 1) ?? fail IpcError.Config
     std.os.fcntl_nonblocking(raw, true) ?? fail IpcError.Config
-    if Iox.datagram(raw, [event.to_u8()], 0, addr, 106) != 1 { fail IpcError.Unavailable }
+    move fd
+}
+
+priv fn send_darwin(fd: std.os.Fd, root: str, instance: std.Uuid, event: u64) needs { Iox } fails { IpcError } {
+    if !(std.os.target() is .MacOs) { fail IpcError.Config }
+    let addr = address("$root/wake-${instance.text().replace("-", "")}")?
+    let data = [event.to_u8()]
+    if Iox.datagram(fd.borrow().raw_fd(), data, 0, addr, 106) != 1 { fail IpcError.Unavailable }
 }
 
 priv fn notify(notifier: Handle, event: u64) needs { Iox } fails { IpcError } {
@@ -49,7 +60,12 @@ priv fn notify(notifier: Handle, event: u64) needs { Iox } fails { IpcError } {
 }
 
 priv fn wake_request(home: str, scope: str, target: std.Uuid) needs { Iox, std.sys.Fs, std.sys.Env, std.os.Libc } fails { IpcError, std.sys.IoError } {
-    if std.os.target() is .MacOs { send_darwin(target, REQUEST)?; return }
+    if std.os.target() is .MacOs {
+        let sender = datagram_socket()?
+        defer std.sys.Fs.close_quiet(move sender)
+        send_darwin(sender, short_root()?, target, REQUEST)?
+        return
+    }
     let node = wake_node(home, "fh-wake-cli")?
     defer close_node(move node)
     let factory = Handle {}
@@ -61,4 +77,115 @@ priv fn wake_request(home: str, scope: str, target: std.Uuid) needs { Iox, std.s
     if code != 0 { fail IpcError.Create(code) }
     defer Iox.drop_notifier(notifier.raw)
     notify(notifier, REQUEST)?
+}
+
+priv const BUS: u64 = 1
+priv const RESPONSE: u64 = 4
+priv const RELEASED: u64 = 3
+priv const CLAIMED: u64 = 5
+priv const LEFT: u64 = 253
+priv const DEAD: u64 = 254
+priv const JOINED: u64 = 255
+
+@repr(C)
+priv struct Hints { priv incoming: bool = false, priv changed: bool = false, priv lifecycle: bool = false }
+
+@c_fn("fh_iox_event")
+priv fn observe_event(event: Handle, _count: u64, mut hints: Hints) {
+    hint(event.raw, mut hints)
+}
+
+priv fn hint(id: u64, mut hints: Hints) {
+    if id == BUS || id == REQUEST || id == RESPONSE { hints.incoming = true }
+    if id == LEFT || id == DEAD || id == JOINED { hints.lifecycle = true }
+    if hints.lifecycle || id == RELEASED || id == CLAIMED { hints.changed = true }
+}
+
+priv linear enum Wake {
+    Events { listener: Handle, notifier: Handle }
+    Darwin { sender: std.os.Fd, socket: std.os.Fd, path: str, root: str }
+}
+
+priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Env, std.sys.Fs, std.os.Libc } fails { IpcError, std.sys.IoError } {
+    if std.os.target() is .MacOs {
+        let root = short_root()?
+        let path = "$root/wake-${p.state.instance.text().replace("-", "")}"
+        let addr = address(path)?
+        let sender = datagram_socket()?
+        errdefer std.sys.Fs.close_quiet(move sender)
+        let socket = datagram_socket()?
+        errdefer std.sys.Fs.close_quiet(move socket)
+        if Iox.bind(socket.borrow().raw_fd(), addr, 106) != 0 { fail IpcError.Config }
+        return .Darwin { sender: move sender, socket: move socket, path, root }
+    }
+    let node = wake_node(p.home, "fh-wake/${p.state.session.text()}")?
+    defer close_node(move node)
+    let b = Handle { raw: Iox.event(service(node, "${p.scope}/wake")?) }
+    Iox.event_nodes(b, 24)
+    Iox.event_listeners(b, 16)
+    Iox.event_notifiers(b, 24)
+    Iox.event_max(b, JOINED)
+    Iox.event_join(b, JOINED)
+    Iox.event_left(b, LEFT)
+    Iox.event_dead(b, DEAD)
+    let factory = Handle {}
+    let rc = Iox.events(b.raw, 0, mut factory)
+    if rc != 0 { fail IpcError.Open(rc) }
+    defer Iox.drop_event(factory.raw)
+    let listener = Handle {}
+    let read = Iox.new_listener(Iox.listener(factory, 0), 0, mut listener)
+    if read != 0 { fail IpcError.Reader(read) }
+    errdefer Iox.drop_listener(listener.raw)
+    let notifier = Handle {}
+    let write = Iox.notifier(Iox.notifier_builder(factory, 0), 0, mut notifier)
+    if write != 0 { fail IpcError.Writer(write) }
+    Wake.Events { listener, notifier }
+}
+
+priv fn drop_wake(move wake: Wake) needs { Iox, std.sys.Fs } {
+    match move wake {
+        .Events { listener, notifier } => { Iox.drop_listener(listener.raw); Iox.drop_notifier(notifier.raw) }
+        .Darwin { socket, sender, path, .. } => {
+            std.sys.Fs.close_quiet(move socket)
+            std.sys.Fs.close_quiet(move sender)
+            let _ = try std.sys.Fs.remove(path)
+        }
+    }
+}
+
+priv fn signal(wake: Wake, p: Participant, event: u64) needs { Iox } fails { IpcError, WireError } {
+    match wake {
+        .Events { notifier, .. } => notify(notifier, event)?
+        .Darwin { root, sender, .. } => {
+            let r = directory(p)?
+            for m in r.members { let _ = try send_darwin(sender, root, m.instance, event) }
+        }
+    }
+}
+
+priv fn poll_hints(wake: Wake) -> Hints needs { Iox } fails { IpcError } {
+    let hints = Hints {}
+    match wake {
+        .Events { listener, .. } => {
+            let count = 0u64
+            let rc = Iox.poll_events(listener, mut count, Iox.observer(), mut hints)
+            if rc != 0 { fail IpcError.Receive(rc) }
+        }
+        .Darwin { socket, .. } => {
+            if !(std.os.target() is .MacOs) { fail IpcError.Config }
+            let data = [0u8]
+            for _ in 0..256 {
+                match try Iox.read_hint(socket.borrow().raw_fd(), mut data, 0) {
+                    .Ok(1) => hint(data[0].to_u64(), mut hints)
+                    .Ok(_) => ()
+                    .Err(e) => {
+                        if e.code == std.os.EINTR { continue }
+                        if e.code == std.os.EAGAIN { break }
+                        fail IpcError.Receive(e.code)
+                    }
+                }
+            }
+        }
+    }
+    hints
 }

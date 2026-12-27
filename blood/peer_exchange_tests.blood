@@ -1,0 +1,139 @@
+namespace freehands.peer
+
+test "stale introductions cannot establish a baseline or advance past a lost sample" {
+    let a = repeated(1)
+    let b = repeated(2)
+    let m = Member { session: a, instance: b, membership: .Active }
+    let item = Published { instance: b }
+    let snapshot = Snapshot { title: "new", outbox_md: .Some("local plan") }
+    let e = Envelope { workspace: repeated(3), session: a, instance: b, seq: 5,
+        kind: .Hello { join: b, reply_to: .None, epoch: 3, generation: 0, snapshot: snapshot.clone() } }
+    assert accept_sample(mut item, a, a, 4, e) is .None && item.seq == 0
+    e.kind = .Hello { join: b, reply_to: .Some(b), epoch: 4, generation: 0, snapshot: snapshot.clone() }
+    assert accept_sample(mut item, a, a, 4, e) is .None && item.seq == 0
+    e.kind = .Hello { join: b, reply_to: .None, epoch: 4, generation: 0, snapshot: snapshot.clone() }
+    assert accept_sample(mut item, a, a, 4, e) == .Some(b) && item.seq == 5
+    e.seq = 7
+    e.kind = .Note { to: .Some(b), text: "for someone else" }
+    assert accept_sample(mut item, a, a, 4, e) is .None && item.incomplete
+    assert item.notes.is_empty() && item.info.outbox_md is .None
+    e.seq = 9
+    e.kind = .ContextRes { request: a, target: a, epoch: 4, generation: 0, latest_seq: 9,
+        snapshot: snapshot.clone(), active_paths: [], notes: [], excerpts: [] }
+    assert !refreshed(mut item, b, m, e)
+    e.seq = 10
+    assert !refreshed(mut item, a, m, e)
+    e.seq = 9
+    assert refreshed(mut item, a, m, e) && !item.incomplete && item.seq == 7
+    e.seq = 8
+    e.kind = .Note { to: .Some(a), text: "queued" }
+    assert accept_sample(mut item, a, a, 4, e) is .None && item.notes == ["queued"]
+    assert accept_sample(mut item, a, a, 4, e) is .None && item.notes.len() == 1
+}
+
+priv fn exchange_home() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.os.Errno, std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.os.physical_path(fixture_home()?)? }
+    // Exercise the short socket path with the original Rust command too.
+    std.sys.Fs.make_dir_all("C:\\fh")?
+    let nonce = std.Uuid.v4()?.text()
+    let path = "C:\\fh\\${nonce[0..12]}"
+    std.sys.Fs.create_dir(path)?
+    path
+}
+
+priv fn pair_drain(mut a: Endpoint, mut b: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { WireError, IpcError, Invalid } {
+    drain(mut a)?
+    drain(mut b)?
+    drain(mut a)?
+}
+
+test "native broadcast joins, directed messages, lossy overflow repair and retirement" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live, WriterSys, Iox } {
+        assert std.mem.size_of<BusInfo>() == 896
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let a = endpoint(home, home, repeated(1))?
+        defer drop_endpoint(move a)
+        register_endpoint(mut a)?
+        let b = endpoint(home, home, repeated(2))?
+        defer drop_endpoint(move b)
+        register_endpoint(mut b)?
+        let hints = poll_hints(a.wake)?
+        assert hints.changed && hints.lifecycle && hints.incoming
+        assert reconcile(mut a.peer)? && reconcile(mut b.peer)?
+        pair_drain(mut a, mut b)?
+        assert a.cache.len() == 1 && b.cache.len() == 1 && a.cache[0].seq > 0 && b.cache[0].seq > 0
+        update(mut a, .Status { info: Snapshot { title: "A", outbox_md: .Some("plan"), share_transcript: true }, excerpts: ["private"] })?
+        update(mut a, .Say { to: .Some(a.peer.state.instance), text: "not for B" })?
+        let target = b.peer.state.instance
+        for i in 0..10 { update(mut a, .Say { to: .Some(target), text: "note $i" })? }
+        pair_drain(mut a, mut b)?
+        assert b.cache[0].notes.len() == 8 && b.cache[0].notes[0] == "note 2" && b.cache[0].notes[7] == "note 9"
+        assert b.cache[0].info.outbox_md == .Some("plan")
+        // Publish the changed plan once, then intentionally overrun 32 samples.
+        update(mut a, .Status { info: Snapshot { outbox_md: .Some("after gap") }, excerpts: ["hidden"] })?
+        for i in 0..48 { update(mut a, .Activity("burst-$i"))? }
+        drain(mut b)?
+        assert b.cache[0].incomplete && b.pending.len_linear() == 1
+        pair_drain(mut a, mut b)?
+        assert !b.cache[0].incomplete && b.pending.len_linear() == 0
+        assert b.cache[0].info.phase == "burst-47" && b.cache[0].info.outbox_md == .Some("after gap")
+        assert b.cache[0].notes.len() == 8
+        leave_endpoint(mut a)?
+        assert reconcile(mut b.peer)?
+        drain(mut b)?
+        assert b.cache.is_empty()
+        leave_endpoint(mut b)?
+    }
+}
+
+/// Drive the real Rust client while this thread owns the Blood endpoint.
+/// Poll only the actual wake hints: the RPC cannot succeed via periodic repair.
+priv fn reference_query(mut ep: Endpoint, args: Vec<str>) -> str needs { Iox, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, WireError, IpcError, Invalid } {
+    let exe = std.sys.Env.var_non_empty("FH_TEST_REFERENCE") ?? fail std.sys.io(.NotFound, "reference")
+    let cmd = std.sys.command(exe)
+    cmd.cwd = ep.peer.root.clone()
+    cmd.args = ["peer"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let env: Vec<str> = ["FREEHANDS_HOME=${ep.peer.home}", "FREEHANDS_SESSION=${ep.peer.home}/sessions/${ep.peer.state.session.text()}"]
+    for (k,v) in std.sys.Env.vars() { if !k.starts_with("FREEHANDS_") { env.push("$k=$v") } }
+    cmd.env = .Some(env)
+    let io = std.sys.SpawnOptions.piped()
+    io.stderr = .Inherit
+    let child = std.sys.spawn_io(cmd, io)?
+    let output = std.bytes.Bytes.new()
+    let done = {
+        errdefer std.sys.IoChild.abort(move child)
+        while child.try_wait()? is .None {
+            if poll_hints(ep.wake)?.incoming { drain(mut ep)? }
+        }
+        while child.read_stdout_some(mut output)? != 0 { continue }
+        move child
+    }
+    if !(std.sys.IoChild.close_exit(move done)? is .Code { code: 0 }) { fail std.sys.io(.Invalid, "Rust peer CLI") }
+    output.into_str_lossy()
+}
+
+test "Rust CLI queries a live Blood server without exposing private context by default" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live, WriterSys, Iox } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let a = endpoint(home, home, repeated(1))?
+        defer drop_endpoint(move a)
+        register_endpoint(mut a)?
+        update(mut a, .Status { info: Snapshot { title: "owner", outbox_md: .Some("hand-off") }, excerpts: ["secret"] })?
+        let initial = reference_query(mut a, ["context", "01"])?
+        assert initial.contains("hand-off") && !initial.contains("secret")
+        update(mut a, .Status { info: Snapshot { title: "owner", share_transcript: true }, excerpts: ["private excerpt"] })?
+        let seen = watermark(a.peer, .Tool)?
+        assert try_claim(mut a.peer, seen, 1, paths(home, .Sensitive, ["src/code"], .Declaration)?)? == .Clear
+        let list = reference_query(mut a, ["list"])?
+        assert list.contains("src/code") && !list.contains("private excerpt")
+        finish_claim(mut a.peer, 1, .None)?
+        let ctx = reference_query(mut a, ["context", "01"])?
+        assert ctx.contains("private excerpt") && !ctx.contains("src/code")
+        let seq = a.seq
+        assert reference_query(mut a, ["say", "from rust"])?.contains("unconfirmed") && a.seq == seq + 1
+        leave_endpoint(mut a)?
+    }
+}

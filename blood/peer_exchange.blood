@@ -1,0 +1,151 @@
+/// src/peer/roster/gate/worker/exchange.rs. A notice is never an admission
+/// decision. The roster determines which physical endpoints may speak.
+namespace freehands.peer
+
+priv linear struct Endpoint {
+    priv peer: Participant
+    priv wake: Wake
+    priv box: Mailbox
+    priv seq: u64 = 0
+    priv join_id: std.Uuid
+    priv joined_at: u64 = 0
+    priv info: Snapshot = Snapshot {}
+    priv edits: Vec<str> = []
+    priv excerpts: Vec<str> = []
+    priv view: PeerView = PeerView {}
+    priv history: ArchiveView = ArchiveView {}
+    priv cache: Vec<Published> = []
+    priv pending: Vec<Refresh> = []
+}
+
+priv fn endpoint(home: str, root: str, sid: std.Uuid) -> Endpoint needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Threads,
+} fails { Invalid, std.sys.IoError, IpcError, WireError } {
+    let join_id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "join UUID")
+    let peer = open_ports(home, root, sid, true)?
+    errdefer drop_ports(move peer, true)
+    let wake = open_wake(peer)?
+    errdefer drop_wake(move wake)
+    let box = mailbox(peer)?
+    errdefer drop_mailbox(move box)
+    std.sys.Fs.lock(peer.ports_lock, .Unlock)?
+    Endpoint { peer: move peer, wake: move wake, box: move box, join_id }
+}
+
+priv fn drop_endpoint(move ep: Endpoint) needs { Iox, WriterSys, std.sys.Fs, std.sys.Clock } {
+    let Endpoint { peer, wake, box, pending, .. } = move ep
+    closing(peer.ports_lock)
+    for item in move pending { drop_refresh(move item) }
+    drop_mailbox(move box)
+    drop_wake(move wake)
+    drop_ports(move peer, true)
+}
+
+priv fn outgoing(ep: Endpoint, move kind: Message) -> Envelope {
+    Envelope { workspace: ep.peer.workspace, instance: ep.peer.state.instance, session: ep.peer.state.session, seq: ep.seq, kind }
+}
+
+priv fn broadcast(mut ep: Endpoint, move kind: Message) needs { Iox } fails { IpcError, Invalid, WireError } {
+    ep.seq = add(ep.seq, 1)?
+    send_sample(ep.box, outgoing(ep, move kind))?
+    signal(ep.wake, ep.peer, BUS)?
+}
+
+priv fn hello(mut ep: Endpoint, reply_to: Option<std.Uuid>) needs { Iox } fails { IpcError, Invalid, WireError } {
+    let epoch = directory(ep.peer)?.epoch
+    if reply_to is .None { ep.joined_at = epoch }
+    let msg = Message.Hello { join: ep.join_id, reply_to, epoch, generation: ep.peer.state.generation, snapshot: ep.info.clone() }
+    broadcast(mut ep, move msg)?
+}
+
+priv fn register_endpoint(mut ep: Endpoint) needs { Iox, std.sys.Clock } fails { IpcError, Invalid, WireError } {
+    let start = std.sys.Clock.now()
+    while !join(mut ep.peer)? { retry_open(start, false)? }
+    refresh_local(mut ep)
+    signal(ep.wake, ep.peer, JOINED)?
+    hello(mut ep, .None)?
+}
+
+priv fn leave_endpoint(mut ep: Endpoint) needs { Iox } fails { IpcError, Invalid, WireError } {
+    depart(ep.peer)?
+    let _: Option<()> = try broadcast(mut ep, .Bye { reason: .None })
+    let _: Option<()> = try signal(ep.wake, ep.peer, LEFT)
+}
+
+priv fn remember(mut lines: Vec<str>, text: str) {
+    if lines.len() >= 8 { let _ = try lines.remove(0) }
+    lines.push(text.clone())
+}
+
+priv enum Update {
+    Activity(str)
+    Status { info: Snapshot, excerpts: Vec<str> }
+    Edited { files: Vec<str>, before: str, after: str, summary: str }
+    Say { to: Option<std.Uuid>, text: str }
+}
+
+priv fn update(mut ep: Endpoint, change: Update) needs { Iox, std.sys.Clock } fails { IpcError, Invalid, WireError } {
+    let msg = match change {
+        .Activity(phase) => {
+            if ep.info.phase == phase { return }
+            ep.info.phase = phase.clone()
+            let snapshot = ep.info.clone()
+            snapshot.outbox_md = .None
+            Message.Status { snapshot }
+        }
+        .Status { info, excerpts } => {
+            ep.excerpts = excerpts.clone()
+            let snapshot = info.clone()
+            snapshot.edited = ep.info.edited.clone()
+            if ep.info == snapshot { return }
+            let same_plan = ep.info.outbox_md == snapshot.outbox_md
+            ep.info = snapshot.clone()
+            if same_plan { snapshot.outbox_md = .None }
+            Message.Status { snapshot }
+        }
+        .Edited { files, before, after, summary } => {
+            ep.info.edited = files.clone()
+            if !before.is_empty() && !after.is_empty() { remember(mut ep.edits, "$before $after") }
+            Message.Edited { files: files.clone(), before: before.clone(), after: after.clone(), summary: summary.clone(),
+                epoch: directory(ep.peer)?.epoch, generation: ep.peer.state.generation }
+        }
+        .Say { to, text } => Message.Note { to, text: text.clone() }
+    }
+    refresh_local(mut ep, msg is .Edited { .. })
+    broadcast(mut ep, move msg)?
+}
+
+priv fn active_paths(state: State) -> Vec<str> {
+    let names: Vec<str> = []
+    for path in state.active.keys { names.push(path.replace("\0", "/")) }
+    names
+}
+
+priv fn serve(mut ep: Endpoint, epoch: u64) needs { Iox, std.sys.Clock } fails { IpcError, WireError, Invalid } {
+    loop {
+        let req = Handle {}
+        let rc = Iox.receive_request(ep.box.server, 0, mut req)
+        if rc != 0 { fail IpcError.Receive(rc) }
+        if req.raw == 0 { return }
+        defer Iox.drop_request(req.raw)
+        let ptr = 0u64
+        let len = 0u64
+        Iox.request_data(req, mut ptr, mut len)
+        let e = frame(ptr, len, ep.peer.workspace, ep.peer.state.instance, true) ?? continue
+        let (request, recent) = match e.kind {
+            .ContextReq { request, include_recent, .. } => (request, include_recent)
+            .Relay { request, to, text, .. } if !text.is_empty() && text.len() <= 1024 => {
+                update(mut ep, .Say { to, text: text.clone() })?
+                (request, false)
+            }
+            _ => continue
+        }
+        let excerpts: Vec<str> = if recent && ep.info.share_transcript { ep.excerpts.clone() } else { [] }
+        let kind = Message.ContextRes { request, target: e.instance, epoch, generation: ep.peer.state.generation, latest_seq: ep.seq,
+            snapshot: ep.info.clone(), active_paths: active_paths(ep.peer.state), notes: ep.edits.clone(), excerpts }
+        let data = encode(outgoing(ep, move kind))?
+        if data.len() <= 32768 && Iox.reply(req, data.view_of(), 1, data.len()) == 0 {
+            let _: Option<()> = try signal(ep.wake, ep.peer, RESPONSE)
+        }
+    }
+}
