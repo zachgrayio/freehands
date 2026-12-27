@@ -13,7 +13,7 @@ priv fn summary_body(meta: Meta, prompt: str, cap: u64) -> str {
 }
 
 priv fn summarize(endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs: Jobs, r: Recording, mut usage: UsageTotals,
-    mut conn: http.WsConn, mut state: SocketState, mut source: SummaryPrompt) -> Option<str> needs {
+    mut conn: ResponseSocket, mut state: SocketState, mut source: SummaryPrompt) -> Option<str> needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError, std.sys.IoError } {
     let limit = if window == 0 { 256u64 << 10 } else { std.num.min(window.saturating_sub(1400).saturating_mul(2), 1 << 20) }
@@ -84,8 +84,8 @@ priv fn commit_summary(mut r: Recording, mut prefix: SavedPrefix, usage: UsageTo
 }
 
 priv fn compact_local(endpoint: ApiEndpoint, budget: EditorBudget, context: LocalContext, policy: ModelPolicy, jobs: Jobs,
-    mut r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: http.WsConn, mut state: SocketState,
-    forced: bool) -> bool needs {
+    mut r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut state: SocketState,
+    forced: bool) -> bool needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError, std.sys.IoError } {
     if r.meta.mode != .Local || !forced && budget.limit is .None { return false }

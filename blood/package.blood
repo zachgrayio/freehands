@@ -4,8 +4,10 @@ Package {
     caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
     test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
     ffi: Ffi { symbols: ["prctl", "dup2", "getrusage", "sysctl", "proc_listpgrppids", "proc_listchildpids", "proc_pidinfo", "sysconf", "mach_timebase_info"] }
+    test_deps: [Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.io", caps: [.Fs, .Net] }]
     deps: [
         Dep { name: "bgrep", caps: [.Env, .Fs, .Stdio, .Process, .Scheduler, .Clock], allow_ffi: true }
+        Dep { name: "rustls", caps: [.Net], allow_ffi: true }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "git", caps: [.Env, .Fs] }
         Dep { name: "walk", caps: [.Env, .Fs], allow_ffi: true }

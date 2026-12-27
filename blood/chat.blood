@@ -59,7 +59,7 @@ priv fn chat_selection(options: Options, home: str) -> Option<Meta> needs { std.
     .Some(row.clone())
 }
 
-priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
+priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let d = e.defaults
@@ -103,7 +103,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs {
     if !initial.is_empty() { let _ = start_chat_turn(mut e, mut s, initial) }
 }
 
-priv fn switch_mode(mut e: Dispatcher, mode: str) -> str needs {
+priv fn switch_mode(mut e: Dispatcher, mode: str) -> str needs { rustls.Native,
     std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.os.Libc,
 } fails { std.sys.IoError } {
     let old = route_name(e.defaults.modes)
@@ -123,7 +123,7 @@ priv fn switch_mode(mut e: Dispatcher, mode: str) -> str needs {
     books.notes = lane.books.notes.clone()
     books.notes.push("[harness] Code mode changed from $old to $mode. Use the new tool and its current instructions. Previous bindings are gone. File changes remain. Do not replay previous cells.")
     close_books(std.mem.replace(mut lane.books, move books))
-    if lane.socket.take() is .Some(conn) { http.WsConn.abort(move conn) }
+    if lane.socket.take() is .Some(conn) { abort_socket(move conn) }
     lane.socket_state = SocketState {}
     lane.context = context
     e.defaults.modes = modes
@@ -155,7 +155,7 @@ priv fn restore_followups(mut s: Chat) {
     s.draft.set_text(text.trim_end())
 }
 
-priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs {
+priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let prompt = EditorPrompt { text: text.clone(), images: [] }
@@ -167,7 +167,7 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
     true
 }
 
-priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> tui.Action needs {
+priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> tui.Action needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let text = s.draft.text().trim()
@@ -192,7 +192,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     .Redraw
 }
 
-priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
@@ -299,7 +299,7 @@ priv linear struct Console {
     priv chat: Chat
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs {
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {

@@ -74,6 +74,11 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
         execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
         return
     }
+    let lib = std.path.join(cwd, "pkg/rustls/lib")
+    std.sys.Fs.make_dir_all(lib)?
+    let name = if std.os.target() is .Windows { "rustls.lib" } else { "librustls.a" }
+    let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources], manifest)?)?, std.path.join(lib, name))?
+    sources += 1
     if operation == "test" {
         env.push("FH_TEST_HOST=${input(args[4], manifest)?}")
         env.push("FH_TEST_TREE=${input(args[sources], manifest)?}")
@@ -105,7 +110,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     }
     execute(compiler, ["load", "--stage-only", "."], cwd, env)?
     if operation == "test" {
-        execute(compiler, ["test", "freehands/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
+        execute(compiler, ["test", "freehands/", "pkg/rustls/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
         execute(input(args[4], manifest)?, ["--home", dir.clone(), "sessions", "list", "--all"], cwd, env)?
     } else {
         execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?

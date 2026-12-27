@@ -11,10 +11,12 @@ test "exec selects the headless route without interpreting other subcommand argu
     assert (try parse(["exec", "--sync"])) is .Err
     assert (try parse(["exec", "--sync", "--json", "prompt"])) is .Err
     assert (try parse(["exec", "--compaction-threshold", "0"])) is .Err
+    assert api_endpoint("https://api.openai.com/v1", "")?.port == 443
+    assert api_endpoint("https://127.0.0.1:1/v1", "")?.port == 1
     assert api_endpoint("http://127.0.0.1:4567/v1/", "")?.port == 4567
     assert api_endpoint("http://localhost:4567/proxy/v1///", "")?.base == "http://localhost:4567/proxy/v1"
     assert (try api_endpoint("http://localhost:80", "a\r\nb")) is .Err
-    for bad in ["http://127.0.0.1:0/v1", "http://127.0.0.1:80@other/v1", "http://example.org:80/v1", "https://127.0.0.1:1/v1", "http://127.0.0.1:1/v1?x"] {
+    for bad in ["http://127.0.0.1:0/v1", "http://127.0.0.1:80@other/v1", "http://example.org:80/v1", "https://evil@localhost/v1", "http://127.0.0.1:1/v1?x"] {
         assert (try api_endpoint(bad, "")) is .Err
     }
 }

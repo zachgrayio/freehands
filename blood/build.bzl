@@ -9,10 +9,11 @@ def _build(ctx):
     args.add(out)
     # Directory artifacts are search roots, not individual command arguments.
     args.add_all(ctx.files.crt, expand_directories = False)
+    args.add_all(ctx.files.native_libs)
     args.add_all(ctx.files.srcs)
     ctx.actions.run(
         executable = ctx.file.driver,
-        inputs = depset(inputs + ctx.files.link_tools + ctx.files.crt),
+        inputs = depset(inputs + ctx.files.native_libs + ctx.files.link_tools + ctx.files.crt),
         arguments = [args],
         outputs = [out],
         mnemonic = "BloodBuild",
@@ -31,6 +32,7 @@ blood_build = rule(
         "crt": attr.label_list(allow_files = True),
         "driver": attr.label(default = ":driver", allow_single_file = True),
         "link_tools": attr.label_list(allow_files = True),
+        "native_libs": attr.label_list(allow_files = [".a", ".lib"]),
         "mode": attr.string(mandatory = True, values = ["compiler", "--dev", "--release"]),
         "out": attr.string(mandatory = True),
         "srcs": attr.label_list(allow_files = [".blood", ".txt", ".json"]),

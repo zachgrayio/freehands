@@ -95,8 +95,8 @@ index without advertising their bodies. The command picker is not ported yet.
 
 ### Interactive terminal
 
-With the extracted preview, a trusted loopback Responses server, and a test
-API key in `OPENAI_API_KEY`:
+With the extracted preview, a trusted Responses server, and a test API key
+in `OPENAI_API_KEY` for this loopback example:
 
 ```sh
 "$preview/freehands-blood.exe" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --tool bash tui
@@ -163,8 +163,8 @@ and restore still require peer ownership and recovery checks.
 `ask MODEL --port N` sends a UTF-8 prompt from stdin to a **trusted local**
 Responses server at `http://127.0.0.1:N/v1/responses`. It does not use the
 profile's sign-in, send an API key, follow redirects, or write session history by default.
-Remote HTTPS is not enabled: the pinned Blood TLS package is pre-alpha. This
-command is for the streaming Responses API, not Chat Completions.
+This disposable HTTP fixture stays local. For verified remote WebSockets use
+`exec`, `tui` or `acp`. Neither protocol is Chat Completions.
 
 ```sh
 printf '%s\n' 'Explain why leaves change color.' | \
@@ -238,8 +238,20 @@ the current directory** and writes a new locked session. Use a disposable
 checkout and separate `FREEHANDS_HOME`. As in Rust, `exec` and `acp` send
 `OPENAI_API_KEY` as a bearer token and `session_id` during each WebSocket
 upgrade. **Set a dedicated local test key; never use a real key with a mock.**
-`--base-url` overrides `OPENAI_BASE_URL`. Remote TLS, plan login, peer
-coordination, snapshots for solo exec and CLI resume are not supported here.
+`--base-url` overrides `OPENAI_BASE_URL`. The default HTTPS endpoint is
+`https://api.openai.com/v1`. The host upgrades HTTPS to a Responses WebSocket
+after authenticating the server using the platform trust policy and original
+host name. HTTP is restricted to IPv4 loopback (including literal `localhost`).
+There is no insecure retry, certificate bypass, or redirect. ChatGPT plan
+login, the HTTP/2 fallback, peer coordination and solo exec snapshots are
+not supported here.
+
+Bazel links the pinned upstream rustls-ffi static archive from the Blood
+`rustls` package. This new binding has not been independently audited. The
+native Blood TLS engine serves as a test peer, not a production verifier.
+`//blood:test` checks TLS records and a local WSS exchange with a test CA,
+including rejection before upgrade. No build or test needs an API key.
+
 `exec --json --sync` prints a ready record, reads one JSON string line and
 holds the session lock until stdin closes, even on a failed turn. Use
 `--compaction-threshold N` to enable SELF compaction for that session.
@@ -280,7 +292,7 @@ or model output order. Both hosts run the same OCaml barrier fixture.
 ### Editor compatibility
 
 `--auth api --memory self --tool bash acp` serves ACP v1 over stdio with
-`OPENAI_BASE_URL=http://127.0.0.1:PORT/v1`. As in `exec`, only use a trusted
+`OPENAI_BASE_URL=http://127.0.0.1:PORT/v1` or an HTTPS base URL. As in `exec`, only use a trusted
 server and disposable workspaces: **model tools run unsandboxed**. This is
 not yet a replacement for the production host. The preview does not support
 live peering or editor notices.

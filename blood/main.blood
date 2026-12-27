@@ -22,11 +22,11 @@ Freehands · Blood preview
   freehands code_mode remove NAME           Remove a managed registration
   freehands code_mode check NAME            Probe a trusted worker without evaluating cells
 
-  freehands --auth api --tool NAME tui         Interactive session (loopback only)
+  freehands --auth api --tool NAME tui         Interactive session (WSS or HTTP loopback)
     --resume ID | -c | --continue             Reopen by prefix or continue latest here
   freehands fork [ID [PROMPT]]               Branch a saved conversation
-  freehands --auth api --tool NAME acp         Serve editor requests on stdio (loopback only)
-  freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (loopback only)
+  freehands --auth api --tool NAME acp         Serve editor requests on stdio (WSS or HTTP loopback)
+  freehands --auth api --tool NAME exec TASK   Run unsandboxed in cwd (WSS or HTTP loopback)
     --json [--sync]                           JSON result; sync reads one ticket and holds until EOF
     --compaction-threshold N                 Enable SELF compaction at N tokens
     --memory self|api                        Editable local history (default) or server history
@@ -202,7 +202,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
     out
 }
 
-priv fn run(o: Options, home: str) -> u8 needs { CensusSys,
+priv fn run(o: Options, home: str) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
 } fails { std.sys.IoError } {
@@ -267,7 +267,7 @@ priv fn run(o: Options, home: str) -> u8 needs { CensusSys,
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, CensusSys,
     } {
         // Like the Rust multicall entry, pass byte arguments through before

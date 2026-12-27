@@ -1,5 +1,4 @@
-/// src/agent/transport/websocket.rs. Only the validated loopback API-key
-/// route is wired so far. Never downgrade an HTTPS URL to plaintext.
+/// src/agent/transport/websocket.rs. Never downgrade HTTPS on TLS failure.
 namespace freehands
 
 priv struct ApiEndpoint {
@@ -13,8 +12,8 @@ priv fn api_endpoint(base: str, token: str) -> ApiEndpoint fails { std.sys.IoErr
     while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
     let root = base[0..end].clone()
     let url = http.parse_url(root) ?? fail provider_error("Invalid API endpoint")
-    if url.scheme != .Http || url.host != "127.0.0.1" && url.host != "localhost" || root.contains("?") || root.contains("#") {
-        fail provider_error("Blood currently requires a loopback HTTP API endpoint")
+    if url.scheme == .Http && url.host != "127.0.0.1" && url.host != "localhost" || root.contains("?") || root.contains("#") {
+        fail provider_error("Use HTTPS or a loopback HTTP API endpoint")
     }
     for i in 0..token.len() {
         if token.byte(i) < 32 || token.byte(i) == 127 { fail provider_error("Invalid API key") }
@@ -27,29 +26,34 @@ priv fn api_key(endpoint: ApiEndpoint) -> str fails { std.sys.IoError } {
     endpoint.token.clone()
 }
 
-priv fn connect_responses(endpoint: ApiEndpoint, session: str) -> http.WsConn needs {
+priv fn connect_responses(endpoint: ApiEndpoint, session: str, roots: Option<[u8]> = .None) -> ResponseSocket needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     let key = api_key(endpoint) ?? fail ModelError.Connect
     let url = http.parse_url("${endpoint.base}/responses") ?? fail ModelError.Connect
-    let host = if url.port == 80 { url.host.clone() } else { "${url.host}:${url.port}" }
+    let host = if url.port == http.default_port(url.scheme) { url.host.clone() } else { "${url.host}:${url.port}" }
     let headers: Vec<(str, str)> = [("authorization", "Bearer $key"), ("session_id", session.clone())]
     let bytes = std.sys.Random.bytes(16) ?? fail ModelError.Connect
     let nonce: [u8; 16] = [0u8; 16]
     for i in 0..16 { nonce[i] = bytes[i] }
     let limits = http.WsClientConfig { max_frame_bytes: 16 << 20, max_message_bytes: 16 << 20 }
     let client = http.WsClient.connect(host, url.target, nonce, headers, .None, limits) ?? fail ModelError.Connect
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(endpoint.port), .Some(std.os.Timespec { sec: 20, nsec: 0 })) ?? fail ModelError.Connect
-    let socket = http.Socket.from_fd(move fd) ?? fail ModelError.Connect
-    http.WsConn.from_socket(move socket, move client, http.read_deadline(std.sys.Clock.now(), 20_000)) ?? fail ModelError.Connect
+    let deadline = http.read_deadline(std.sys.Clock.now(), 20_000)
+    let io = connect_transport(url, deadline, roots)?
+    let conn = ResponseSocket { io, ws: client }
+    errdefer abort_socket(move conn)
+    flush_ws(mut conn, deadline) ?? fail ModelError.Connect
+    let event = next_ws_event(mut conn, deadline) ?? fail ModelError.Connect
+    if !(event is .Some(.Opened { .. })) || conn.failed { fail ModelError.Connect }
+    move conn
 }
 
-priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> Vec<Segment> needs {
+priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> Vec<Segment> needs { rustls.Native,
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if stopping(jobs) { fail ModelError.Interrupted }
     if body.len() > 32 << 20 { fail ModelError.Limit }
-    conn.send_text(body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
+    send_ws_text(mut conn, body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
     let state = StreamState { parent: parent.clone() }
     let segments: Vec<Segment> = []
     let before: Option<str> = .None
@@ -71,13 +75,13 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
             {"type":"response.steer","previous_response_id":${std.json.encode(state.active)},"input":${std.json.encode(text)}}
             """
             socket_state.steer = .Some(Steer { parent: state.active.clone(), text })
-            conn.send_text(frame, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
+            send_ws_text(mut conn, frame, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
             steering_window(jobs, false, "Steering…")
             continue
         }
         let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
-        let event = try { conn.next_event(slice)? } catch {
-            http.WsConnError.Transport(.Timeout) => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
+        let event = try { next_ws_event(mut conn, slice)? } catch {
+            ReadError.Timeout => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
             _ => fail ModelError.Transport
         }
         let data = match move event {
@@ -164,10 +168,10 @@ priv fn socket_response(mut conn: http.WsConn, body: str, jobs: Jobs, mut socket
     }
 }
 
-priv fn reconnect(mut conn: http.WsConn, mut state: SocketState, endpoint: ApiEndpoint, session: str) needs {
+priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: ApiEndpoint, session: str) needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     let fresh = connect_responses(endpoint, session)?
-    http.WsConn.abort(std.mem.replace(mut conn, move fresh))
+    abort_socket(std.mem.replace(mut conn, move fresh))
     state = SocketState {}
 }

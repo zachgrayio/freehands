@@ -30,7 +30,7 @@ priv fn join_turn(move run: ActiveTurn) -> Lane {
     lane
 }
 
-priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs {
+priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) { fail ModelError.Interrupted }
@@ -49,12 +49,12 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
     save_meta(lane.record, lane.usage)?
     let conn = lane.socket.take() ?? connect_responses(d.endpoint, lane.record.meta.id)?
-    errdefer http.WsConn.abort(move conn)
+    errdefer abort_socket(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
     let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
     lane.books.notes.clear()
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
-    if move previous is .Some(old) { http.WsConn.abort(move old) }
+    if move previous is .Some(old) { abort_socket(move old) }
     result
 }
 
@@ -62,7 +62,7 @@ priv fn stop_reason(reason: str) -> Result<str, RpcError> {
     .Ok("{\"stopReason\":\"$reason\"}")
 }
 
-priv fn run_editor_task(move task: TurnTask) -> Lane needs {
+priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
     let TurnTask { lane, jobs, id, output, console, done, defaults, prompt } = move task
@@ -112,7 +112,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs {
     lane
 }
 
-priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt) needs {
+priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt) needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { RpcError } {
     let lane = e.ready.swap_remove(index) ?? fail RpcError {}

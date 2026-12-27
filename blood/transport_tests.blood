@@ -1,0 +1,111 @@
+/// The server is independent of rustls. Only tests construct a local CA;
+/// the CLI always uses the platform verifier. No external network access.
+namespace freehands
+
+priv linear struct SecureFixture {
+    priv listener: std.os.Fd
+    priv server: tls.TlsServer
+}
+
+priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        let line = s.read_line_str(4096, std.u64.MAX)? ?? return false
+        if line != "GET /v1/responses HTTP/1.1" || s.alpn() != .Some("http/1.1") { return false }
+        let key = ""
+        let auth = false
+        let session = false
+        loop {
+            let h = s.read_line_str(4096, std.u64.MAX)? ?? return false
+            if h.is_empty() { break }
+            if h.lower().starts_with("sec-websocket-key:") { key = h[18..h.len()].trim() }
+            if h == "authorization: Bearer test-only" { auth = true }
+            if h == "session_id: test-session" { session = true }
+        }
+        if !auth || !session || key.is_empty() { return false }
+        let accept = http.websocket_accept_key(key)
+        let reply = std.bytes.Bytes.new()
+        reply.push_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+        http.ws_encode_frame_into(mut reply, true, 9, b"ping", .None)
+        s.write_all(reply.view_of(), std.u64.MAX)?
+        let wire = std.bytes.Bytes.new()
+        for opcode in [10u8, 1u8] {
+            loop {
+                match http.ws_decode_frame(wire.view_of(), 65536) {
+                    .Incomplete => { if s.read(mut wire, 8192, std.u64.MAX)? == 0 { return false } }
+                    .Frame { frame, consumed } => {
+                        if frame.opcode != opcode || !frame.masked { return false }
+                        if opcode == 10 && frame.payload.view_of() != b"ping" { return false }
+                        if opcode == 1 && frame.payload.len() != 49152 { return false }
+                        wire.consume(consumed)
+                        break
+                    }
+                    _ => return false
+                }
+            }
+        }
+        let frame = http.ws_encode_frame(true, 1, b"done", .None)
+        s.write_all(frame.view_of()[0..1], std.u64.MAX)?
+        s.write_all(frame.view_of()[1..frame.len()], std.u64.MAX)?
+        true
+    } catch { _ => false }
+}
+
+priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let SecureFixture { server, listener } = move f
+    defer server.close()
+    defer std.sys.Net.close_quiet(move listener)
+    let fd = std.sys.Net.accept(listener) ?? return false
+    std.sys.Net.set_nonblocking(fd, true) ?? { std.sys.Net.close_quiet(move fd); return false }
+    let hs = tls.io.Handshake.server_manual(server, move fd, [5u8; 32])
+    let s: http.Socket = try { http.Socket.handshake(move hs, std.u64.MAX)? } catch { _ => return false }
+    defer s.close()
+    exchange_frames(mut s)
+}
+
+test "WSS verifies the server before upgrade and carries ping and multi-record frames" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live } {
+        let validity = tls.CertValidity {
+            not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
+            not_after: std.time.Timestamp { ns: 4_102_444_800_000_000_000 },
+        }
+        let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "test only", key: [1u8; 32], serial: [1u8; 16], validity })?
+        let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root.view_of(), [1u8; 32], [2u8; 32], [2u8; 16])?
+        let pem = tls.cert_pem(root.view_of())
+        for trust in [false, true] {
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            let (endpoint, server) = {
+                errdefer std.sys.Net.close_quiet(move listener)
+                let port = std.sys.Net.local_port(listener)?
+                let endpoint = api_endpoint("https://127.0.0.1:$port/v1", "test-only")?
+                let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2u8; 32])?, names: ["localhost"] }
+                let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+                (endpoint, server)
+            }
+            let fixture = SecureFixture { listener, server }
+            let thread = match std.sys.Thread.spawn(move fixture, std.sys.Thread.Options {}, serve_fixture) {
+                .Ok(t) => t
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move e
+                    let SecureFixture { listener: fd, server: unused } = move arg
+                    std.sys.Net.close_quiet(move fd)
+                    unused.close()
+                    fail Usage {}
+                }
+            }
+            defer { assert std.sys.Thread.join(move thread) == trust }
+            let result = try connect_responses(endpoint, "test-session", if trust { .Some(pem.view_of()) } else { .None })
+            match move result {
+                .Err(err) => { assert !trust && err is .Connect }
+                .Ok(conn) => {
+                    defer abort_socket(move conn)
+                    assert trust
+                    assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Ping(_))
+                    let text = ""
+                    for _i in 0..49152 { text.push("x") }
+                    send_ws_text(mut conn, text, std.u64.MAX)?
+                    assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Message(.Text("done")))
+                }
+            }
+        }
+    }
+}

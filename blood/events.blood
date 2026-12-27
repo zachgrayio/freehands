@@ -34,7 +34,7 @@ priv struct SocketState {
     priv first: Option<u64> = .None
 }
 
-priv fn api_call(mut conn: http.WsConn, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> Vec<Segment> needs {
+priv fn api_call(mut conn: ResponseSocket, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> Vec<Segment> needs { rustls.Native,
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError } {
     let now = std.sys.Clock.now()

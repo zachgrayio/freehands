@@ -1,0 +1,184 @@
+/// The Blood WebSocket codec is transport-independent. Feed it the same
+/// stream for loopback fixtures and verified remote endpoints; the latter
+/// always finish the rustls handshake before emitting HTTP headers.
+namespace freehands
+
+priv linear struct Transport {
+    priv socket: http.Socket
+    priv secure: Option<rustls.Client>
+    priv incoming: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn Transport.abort(move t: Transport) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Transport { socket, secure, .. } = move t
+    if move secure is .Some(client) { client.close() }
+    socket.close_before(0)
+}
+
+priv fn dial(host: str, port: u16, encrypted: bool, deadline: u64) -> http.Socket needs {
+    std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    // Never ask DNS where to send unencrypted traffic, including localhost.
+    let addresses: Vec<str> = if !encrypted { ["127.0.0.1"] }
+        else if (try std.sys.IpAddr.parse(host)) is .Ok(_) { [host.clone()] }
+        else { std.sys.Dns.resolve(host) ?? fail ModelError.Connect }
+    for addr in addresses {
+        let ip = std.sys.IpAddr.parse(addr) ?? continue
+        let ns = deadline.saturating_sub(std.sys.Clock.now()).to_i64()
+        if ns == 0 { break }
+        let timeout = std.os.Timespec { sec: ns / 1_000_000_000, nsec: ns % 1_000_000_000 }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.from_ip(ip, port), .Some(timeout)) ?? continue
+        return http.Socket.from_fd(move fd) ?? fail ModelError.Connect
+    }
+    fail ModelError.Connect
+}
+
+priv fn send_wire(mut socket: http.Socket, bytes: [u8], deadline: u64) needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    try { socket.write_all(bytes, deadline)? } catch { _ => fail ModelError.Transport }
+}
+
+priv fn flush_records(mut socket: http.Socket, mut client: rustls.Client, deadline: u64) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    if !client.wants_write() { return }
+    let wire = std.bytes.Bytes.new()
+    while client.wants_write() {
+        wire.clear()
+        let _ = client.drain(mut wire) ?? fail ModelError.Transport
+        send_wire(mut socket, wire.view_of(), deadline)?
+    }
+}
+
+priv fn Transport.write(mut t: Transport, bytes: [u8], deadline: u64) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    let engine = t.secure.take()
+    if move engine is .Some(client) {
+        defer { if move std.mem.replace(mut t.secure, .Some(move client)) is .Some(old) { old.close() } }
+        let off = 0u64
+        while off < bytes.len() {
+            off += client.write(bytes[off..bytes.len()]) ?? fail ModelError.Transport
+            flush_records(mut t.socket, mut client, deadline)?
+        }
+    } else { send_wire(mut t.socket, bytes, deadline)? }
+}
+
+priv enum ReadError { Timeout, Broken }
+
+priv fn read_wire(mut socket: http.Socket, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ReadError } {
+    try { socket.read(mut dst, 16384, deadline)? } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail ReadError.Timeout
+        _ => fail ReadError.Broken
+    }
+}
+
+/// Only a read that made no progress may yield to the UI cancellation
+/// check. A partially completed write is never retried from the beginning.
+priv fn receive_record(mut socket: http.Socket, mut client: rustls.Client, mut wire: std.bytes.Bytes, deadline: u64) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ReadError } {
+    if wire.is_empty() && read_wire(mut socket, mut wire, deadline)? == 0 { fail .Broken }
+    let n = client.receive(wire.view_of()) ?? fail ReadError.Broken
+    wire.consume(n)
+    flush_records(mut socket, mut client, deadline) ?? fail ReadError.Broken
+}
+
+priv fn Transport.read(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ReadError } {
+    let engine = t.secure.take()
+    if move engine is .Some(client) {
+        defer { if move std.mem.replace(mut t.secure, .Some(move client)) is .Some(old) { old.close() } }
+        let buf = [0u8; 16384]
+        loop {
+            if (client.read(mut buf) ?? fail ReadError.Broken) is .Some(n) {
+                dst.push_bytes(buf[0..n])
+                return n
+            }
+            receive_record(mut t.socket, mut client, mut t.incoming, deadline)?
+        }
+    }
+    read_wire(mut t.socket, mut dst, deadline)?
+}
+
+priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>) -> Transport needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    let encrypted = url.scheme == .Https
+    let host = if url.host.starts_with("[") && url.host.ends_with("]") { url.host[1..url.host.len()-1].clone() } else { url.host.clone() }
+    let socket = dial(host, url.port, encrypted, deadline)?
+    errdefer socket.close_before(0)
+    if !encrypted { return Transport { socket, secure: .None } }
+    let config = rustls.Config.open(["http/1.1"], roots) ?? fail ModelError.Connect
+    defer config.close()
+    let client = rustls.Client.open(config, host) ?? fail ModelError.Connect
+    errdefer client.close()
+    let incoming = std.bytes.Bytes.new()
+    flush_records(mut socket, mut client, deadline) ?? fail ModelError.Connect
+    while client.handshaking() {
+        receive_record(mut socket, mut client, mut incoming, deadline) ?? fail ModelError.Connect
+    }
+    if (client.alpn() ?? fail ModelError.Connect) is .Some(proto) && proto != "http/1.1" { fail .Connect }
+    Transport { socket, secure: .Some(move client), incoming }
+}
+
+priv linear struct ResponseSocket {
+    priv io: Transport
+    priv ws: http.WsClient
+    priv pending: std.VecDeque<http.WsEvent> = std.VecDeque.new()
+    priv failed: bool = false
+}
+
+priv fn abort_socket(move conn: ResponseSocket) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let ResponseSocket { io, .. } = move conn
+    io.abort()
+}
+
+priv fn mask() -> [u8; 4] needs { std.sys.Random } fails { ModelError } {
+    let bytes = std.sys.Random.bytes(4) ?? fail ModelError.Transport
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
+
+priv fn flush_ws(mut c: ResponseSocket, deadline: u64) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} fails { ModelError } {
+    errdefer { c.failed = true }
+    while c.ws.has_pending_reply() { let _ = c.ws.encode_next_reply(mask()?) }
+    if c.ws.has_tx() {
+        let n = c.ws.tx_view().len()
+        c.io.write(c.ws.tx_view(), deadline)?
+        c.ws.consume_tx(n)
+    }
+}
+
+priv fn send_ws_text(mut c: ResponseSocket, text: str, deadline: u64) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} fails { ModelError } {
+    if c.failed { fail .Transport }
+    c.ws.send_text(text, mask()?) ?? fail ModelError.Transport
+    flush_ws(mut c, deadline)?
+}
+
+priv fn next_ws_event(mut c: ResponseSocket, deadline: u64) -> Option<http.WsEvent> needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} fails { ReadError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if c.pending.pop_front() is .Some(ev) { return .Some(move ev) }
+        if c.failed { fail .Broken }
+        if c.ws.phase() is .Closed { return .None }
+        buf.clear()
+        let events: Vec<http.WsEvent> = []
+        if c.io.read(mut buf, deadline)? == 0 { c.ws.on_eof(mut events) }
+        else {
+            if (try c.ws.receive(buf.view_of(), mut events)) is .Err(_) { c.failed = true }
+            let reply_by = std.num.max(deadline, http.read_deadline(std.sys.Clock.now(), 1000))
+            if (try flush_ws(mut c, reply_by)) is .Err(_) { c.failed = true }
+        }
+        for ev in move events { c.pending.push_back(move ev) }
+    }
+}

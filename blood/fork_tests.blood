@@ -122,7 +122,7 @@ test "invalid history does not publish even a staged child" {
 }
 
 test "first-turn fork opens without manufacturing history and recreates missing outputs" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Poll.Live, std.sys.Net.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live, rustls.Native, std.sys.SystemProcess, std.sys.Poll.Live, std.sys.Net.Live } {
         let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let s = fork_fixture(home)?

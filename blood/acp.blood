@@ -24,7 +24,7 @@ priv linear struct Dispatcher {
     priv console: bool = false
 }
 
-priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let Dispatcher { ready, busy, output, priority, .. } = move e
     std.sync.Shared.release_mutex(move priority)
     for task in busy.view_linear() { task.cancel.close() }
@@ -34,7 +34,7 @@ priv fn shutdown_editor(move e: Dispatcher) needs { std.sys.Process, std.sys.Fs,
     std.sync.Sink.release(move output)
 }
 
-priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs {
+priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } fails { RpcError } {
     if method == "initialize" {
@@ -156,7 +156,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
     }
 }
 
-priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs {
+priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } {
     let msg = match move frame {
@@ -181,7 +181,7 @@ priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, Rpc
     }
 }
 
-priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs {
+priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { rustls.Native, std.sys.Dns,
     CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
 } fails { std.sys.IoError } {
     let lines = std.sync.Channel.new<TurnEvent>(4)

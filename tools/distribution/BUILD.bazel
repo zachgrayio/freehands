@@ -72,9 +72,15 @@ pkg_files(
     attributes = pkg_attributes(mode = "0755"),
 )
 
+pkg_files(
+    name = "rustls_notices",
+    srcs = ["//blood:rustls_licenses"],
+    prefix = "notices/rustls-ffi",
+)
+
 pkg_tar(
     name = "blood_preview",
-    srcs = [":preview_host"] + _SHARED,
+    srcs = [":preview_host", ":rustls_notices"] + _SHARED,
     tags = ["manual"],
     visibility = ["//blood:__pkg__"],
 )

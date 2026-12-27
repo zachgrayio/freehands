@@ -1,7 +1,7 @@
 /// src/bin/freehands/ui/chat/commands/{mod,session}.rs
 namespace freehands
 
-priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer: Option<bool> = .None) needs {
+priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer: Option<bool> = .None) needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
     if !absolute_dir(selected.cwd) || std.sys.Fs.stat(selected.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
@@ -85,7 +85,7 @@ priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.
     .Redraw
 }
 
-priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs {
+priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
     let end = text.find(" ") ?? text.len()

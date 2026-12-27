@@ -329,11 +329,11 @@ crate.annotation(
 )
 
 # Blood host preview. The release seed builds the pinned fork, not the application.
-blood_revision = "063d90af94703ced8ca645f4b4a5cc1c82857676"
+blood_revision = "0cc9bfbe34ebe9e7b4520c7fdf7356365729e0b8"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "995c5d2a74512123409af320f46a63c6167e7a08b008bf506ccd0b93689c30ab",
+    sha256 = "b14d746b667759ebb16e2a94454b43b77ae01a85180cf2b598ad913129304b56",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(
@@ -345,4 +345,28 @@ http_file(
     "linux": ("linux-x86_64.tar.gz", "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"),
     "macos": ("macos-arm64.tar.gz", "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"),
     "windows": ("windows-x86_64.zip", "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"),
+}.items()]
+
+# Only the Blood host consumes the upstream C ABI. Never put the sibling
+# shared library in the link search path or require it at runtime.
+[http_archive(
+    name = "rustls_ffi_" + platform,
+    urls = ["https://github.com/rustls/rustls-ffi/releases/download/v0.15.8/rustls-ffi-" + asset + ".zip"],
+    sha256 = digest,
+    build_file_content = """
+filegroup(
+    name = "static",
+    srcs = glob(["lib/*rustls.*"], exclude = ["lib/*.so*", "lib/*.dylib", "lib/*.dll.lib", "lib/*.def"]),
+    visibility = ["//visibility:public"],
+)
+filegroup(
+    name = "licenses",
+    srcs = glob(["LICENSE*"]),
+    visibility = ["//visibility:public"],
+)
+""",
+) for platform, (asset, digest) in {
+    "linux": ("x86_64-linux-gnu", "71f81d6afc9a86bbb8473517e71badfabe4a9d316e0adb17d4b2512d97bf926c"),
+    "macos": ("arm64-macos", "46fe2e89a2f42be5b5d92025c20b3da491f125fef991a097849c896d1e4a5b0f"),
+    "windows": ("x86_64-windows", "0f35d0413736b377e32ed0e7f32020fec65275518244db1f8d47fd960d3015c0"),
 }.items()]
