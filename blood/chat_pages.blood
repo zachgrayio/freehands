@@ -1,0 +1,79 @@
+/// Session inspectors have identical data sources in GUI and TUI. Never
+/// synthesize an Enter event or borrow the user's draft to display one.
+namespace freehands
+
+@derive(Copy, Eq)
+priv enum ChatPage { Chat, Peers, Context, Edits, Trace, Notebook, Processes, Settings, Theme }
+
+priv fn page_for_command(text: str) -> Option<ChatPage> {
+    match text {
+        "/peers" | "/outbox" => .Some(.Peers)
+        "/context" => .Some(.Context)
+        "/edits" => .Some(.Edits)
+        "/trace" => .Some(.Trace)
+        "/processes" | "/subprocesses" => .Some(.Processes)
+        "/settings" => .Some(.Settings)
+        "/code" => .Some(.Notebook)
+        _ => .None
+    }
+}
+
+priv fn current_page(s: Chat) -> ChatPage {
+    if s.preferences is .Some(_) { return .Settings }
+    if s.choices is .Some(menu) && menu.name == "theme" { return .Theme }
+    if s.worksheet is .Some(_) { return .Notebook }
+    if s.transcript is .Some(t) { return t.tab }
+    if s.processes.open { return .Processes }
+    if s.drawer.open { return .Peers }
+    .Chat
+}
+
+priv fn show_inspector(mut e: Dispatcher, mut s: Chat, page: ChatPage, provider: str = "") needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    match page {
+        .Chat => ()
+        .Peers => open_activity(mut s.drawer)
+        .Processes => { s.processes.open = true; s.processes.scroll = 0 }
+        .Trace => open_page(mut e, mut s, .Trace)?
+        .Edits => open_page(mut e, mut s, .Edits)?
+        .Context => inspect_context(e, mut s)?
+        .Settings => s.preferences = preferences(e.defaults.home)?
+        .Theme => {
+            let values: Vec<str> = [s.theme.clone()]
+            for key in theme_names() { if key != s.theme { values.push(key.clone()) } }
+            s.choices = .Some(SettingPicker { name: "theme", values })
+        }
+        .Notebook => {
+            if !open_sheet(mut s, e.defaults.modes, provider) { fail provider_error("Code mode unavailable") }
+            errdefer { s.worksheet = .None }
+            if !e.defaults.modes.auto && s.worksheet is .Some(i) && !e.defaults.modes.modes[i].capabilities.persistent {
+                code_history(mut e, mut s, i, false)?
+            }
+        }
+    }
+}
+
+priv fn navigate_page(mut e: Dispatcher, mut s: Chat, page: ChatPage) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    if s.sid.is_empty() || s.pending is .Some(_) || s.preparing is .Some(_) { fail provider_error("Wait for session startup") }
+    if s.install is .Some(_) || s.picker is .Some(_) || s.undo is .Some(_) || s.worktree is .Some(_) || s.direct is .Some(_) ||
+        s.preferences is .Some(p) && (p.discard || p.json.text() != std.json.encode_pretty(p.original)) ||
+        s.transcript is .Some(view) && view.confirm || s.worksheet is .Some(i) && s.sheets[i].confirm {
+        fail provider_error("Finish or cancel the current action first")
+    }
+    close_menu(e, mut s)
+    if s.worksheet is .Some(i) { check_sheet(mut e, mut s.sheets[i], e.defaults.modes.modes[i].clone(), false) }
+    s.worksheet = .None
+    s.transcript = .None
+    s.preferences = .None
+    s.choices = .None
+    s.processes.open = false
+    s.drawer.open = false
+    s.warnings = false
+    s.viewer = .None
+    s.press = .None
+    s.drag = .None
+    show_inspector(mut e, mut s, page)?
+}

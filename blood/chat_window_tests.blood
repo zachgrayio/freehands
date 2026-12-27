@@ -56,6 +56,21 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let x = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }
         assert window_input(sh, wake.waker(), mut w, mut scene, mut d, x) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        // Check every label, then switch pages at their painted locations. This test
+        // has no model endpoint and must never consume the chat draft.
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        assert d.nav.links.len() == 9
+        for b in d.nav.links.clone() {
+            let row = window_row(rail.grid, b.y)
+            assert row[b.x..b.x+b.title.len()] == b.title
+            if b.page != .Processes && b.page != .Peers && b.page != .Chat { continue }
+            let click = terminal.Event.Mouse { col: b.x.to_u32()+1, row: b.y.to_u32(), kind: terminal.MOUSE_PRESS, button: 0, mods: 0 }
+            assert nav_choose(mut d.nav, click, b"", .Some(2)) is .Stay
+            assert window_dispatch(sh, wake.waker(), mut d, click, b"", w.rail) is .Redraw
+            assert current_page(d.tabs.view_linear()[0].panel.app.chat) == b.page
+        }
+        let _ = desk_action(mut d, .View { id: 1, page: .Chat }, wake.waker(), sh.waker())
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         assert window_input(sh, wake.waker(), mut w, mut scene, mut d, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
         assert w.font == 16 && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         let resize = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 15360, b: 11200, t_ns: 4 }
@@ -68,6 +83,9 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let second = start_panel(move defaults, "/work", .None, false, false, wake.waker(), .None)?
         d.tabs.push_linear(WindowTab { id: 2, panel: move second })
         desk_focus(mut d, 2)
+        desk_theme(mut d, "light")
+        assert configured_theme(d.defaults.cfg) == "light"
+        for slot in d.tabs.view_linear() { assert slot.panel.app.chat.theme == "light" }
         let background = desk_index(d, 1) ?? 2
         let foreground = desk_index(d, 2) ?? 2
         assert d.tabs.view_linear()[background].panel.inbox.try_send(.Branch { cwd: "/work", label: "live" }) is .Ok(_)

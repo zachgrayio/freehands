@@ -99,7 +99,11 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     if right != 0 && (right != rt.cols || rows != rt.rows) { rt.resize(right, rows) }
     let theme = configured_theme(desk.defaults.cfg)
     let idx: Option<u64> = if desk.selected is .Some(id) { desk_index(desk, id) } else { .None }
-    if idx is .Some(i) { theme = desk.tabs.view_linear()[i].panel.app.chat.theme.clone() }
+    if idx is .Some(i) {
+        let s = desk.tabs.view_linear()[i].panel.app.chat
+        theme = s.theme.clone()
+        desk.nav.active = current_page(s)
+    }
     if theme != w.theme {
         w.theme = theme.clone()
         let style = appearance(theme, .Truecolor)
@@ -161,6 +165,15 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
                 d.nav.cursor = 0
                 for i in 0..d.nav.rows.len() { if !d.nav.rows[i].folder { d.nav.cursor = i; break } }
                 nav_reveal(mut d.nav)
+            }
+            .View { id, page } => {
+                if d.selected != .Some(id) { return .Redraw }
+                let i = desk_index(d, id) ?? return .Redraw
+                let tab = d.tabs.swap_remove(i) ?? return .Redraw
+                defer d.tabs.push_linear(move tab)
+                navigate_page(mut tab.panel.app.editor, mut tab.panel.app.chat, page)?
+                d.nav.error = ""
+                d.nav.browsing = false
             }
             .Request { op, target, value } => {
                 d.nav.error = ""
@@ -243,12 +256,15 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
     let index = desk_index(d, id) ?? return .None
     let tab = d.tabs.swap_remove(index) ?? return .None
     let before = window_entry(tab)
+    let previous_theme = tab.panel.app.chat.theme.clone()
     let action = chat_keys(mut tab.panel.app.editor, mut tab.panel.app.chat, event, rx)
     if tab.panel.app.chat.copy.take() is .Some(text) {
         tab.panel.app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
     }
     let changed = entry_changed(before, window_entry(tab))
+    let next_theme = tab.panel.app.chat.theme.clone()
     d.tabs.push_linear(move tab)
+    if previous_theme != next_theme { desk_theme(mut d, next_theme) }
     if action is .Quit { desk_stop(mut d, id); return .Redraw }
     if changed { desk_rebuild(mut d, true) }
     action

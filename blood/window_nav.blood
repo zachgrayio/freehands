@@ -1,6 +1,8 @@
 namespace freehands
 
 priv struct WindowNav {
+    priv links: Vec<NavButton> = []
+    priv active: ChatPage = .Chat
     priv cleanup: Option<Cleanup> = .None
     priv menu: Option<WindowMenu> = .None
     priv catalog: WindowCatalog
@@ -33,7 +35,10 @@ priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: t
         return
     }
     let width = v.width().to_u64()
-    nav.page = std.num.max(1u64, v.height().to_u64().saturating_sub(5))
+    let height = v.height().to_u64()
+    nav.links = if selected is .Some(id) { nav_buttons(width, height, id) } else { [] }
+    let bottom = if nav.links.is_empty() { height } else { nav.links[0].y }
+    nav.page = std.num.max(1u64, bottom.saturating_sub(5))
     nav_reveal(mut nav)
     v.col(width: .Fill, height: .Fill, background: t.raised) { mut v =>
         v.text("  WORKSPACES", foreground: t.accent.foreground, bold: true)
@@ -59,6 +64,16 @@ priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: t
         } else { "  F8 Workspaces · F9 Refresh" }
         v.text(keys, foreground: t.quiet.foreground)
         v.text("  F10 Actions · Ctrl+N New", foreground: t.quiet.foreground)
+        for y in bottom..height {
+            v.row(width: .Fill) { mut v =>
+                for b in nav.links {
+                    if b.y != y { continue }
+                    let style = selection(t, b.page == nav.active)
+                    style.width = .Fixed { cells: b.title.len().to_u16() }
+                    v.text(b.title, style)
+                }
+            }
+        }
     }
 }
 
@@ -89,6 +104,13 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
             return .Stay
         }
         if kind != terminal.MOUSE_PRESS || button != 0 && button != 2 { return .Stay }
+        if button == 0 && ev is .Mouse { col, .. } {
+            for b in nav.links {
+                if row.to_u64() == b.y && col.to_u64() >= b.x && col.to_u64() < b.x + b.title.len() && selected == .Some(b.id) {
+                    return .View { id: b.id, page: b.page }
+                }
+            }
+        }
         if row == 1 { nav.browsing = true; return .Stay }
         let index = row.to_u64().saturating_sub(2) + nav.top
         if row < 2 || index >= nav.rows.len() || index >= nav.top + nav.page { return .Stay }
@@ -123,4 +145,32 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
         nav_reveal(mut nav)
     }
     .Stay
+}
+
+priv struct NavButton {
+    priv x: u64
+    priv y: u64
+    priv title: str
+    priv id: u64
+    priv page: ChatPage
+}
+
+/// Keep view buttons separate from the scrollable list. Record their session
+/// with the rendered bounds, not whichever tab happens to own the next event.
+priv fn nav_buttons(width: u64, height: u64, id: u64) -> Vec<NavButton> {
+    if height < 14 || width < 15 { return [] }
+    let buttons: Vec<NavButton> = []
+    let pages: Vec<(ChatPage,str)> = [(.Chat,"Chat"), (.Peers,"Peers"), (.Context,"Context"), (.Edits,"Edits"), (.Trace,"Trace"),
+        (.Notebook,"Notebook"), (.Processes,"Processes"), (.Settings,"Settings"), (.Theme,"Theme")]
+    let x = 0u64
+    let line = 0u64
+    for (page, label) in pages {
+        let title = " $label "
+        if x + title.len() > width { x = 0; line += 1 }
+        buttons.push(NavButton { x, y: line, title: title.clone(), id, page })
+        x += title.len()
+    }
+    if line + 9 > height { return [] }
+    for i in 0..buttons.len() { buttons[i].y += height - line - 1 }
+    buttons
 }

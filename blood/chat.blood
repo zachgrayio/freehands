@@ -275,14 +275,8 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
     if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
-    if text == "/peers" || text == "/outbox" {
-        open_activity(mut s.drawer)
-    } else if text == "/processes" || text == "/subprocesses" {
-        s.processes.open = true
-        s.processes.scroll = 0
-    } else if text == "/trace" || text == "/edits" {
-        let tab: Inspect = if text == "/trace" { .Trace } else { .Edits }
-        open_page(mut e, mut s, move tab) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
+    if page_for_command(text) is .Some(page) {
+        show_inspector(mut e, mut s, page) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/help" {
         s.notice = ""
         s.feed.lines.push(.Help)
@@ -295,10 +289,6 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window)}"
     } else if text == "/copy" {
         if !select_message(mut s.feed, false) { s.notice = "No messages to copy" }
-    } else if text == "/settings" {
-        s.preferences = preferences(e.defaults.home) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
-    } else if text == "/context" {
-        inspect_context(e, mut s) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/notebook" {
         s.composer = CellComposer {}
         s.notebook = !s.notebook
@@ -306,12 +296,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         s.dock.drag = .None
         s.feed.scroll = 0
         s.notice = ""
-    } else if text == "/code" || text.starts_with("/code view ") || text.starts_with("/notebook view ") {
-        let view = if text == "/code" { "" } else if text.starts_with("/code ") { text[11..text.len()].trim() } else { text[15..text.len()].trim() }
-        if !open_sheet(mut s, e.defaults.modes, view) { s.notice = "Code mode unavailable"; return .Redraw }
-        if !e.defaults.modes.auto && s.worksheet is .Some(i) && !e.defaults.modes.modes[i].capabilities.persistent {
-            code_history(mut e, mut s, i, false) catch { std.sys.IoError { path, .. } => { s.worksheet = .None; s.notice = path; return .Redraw } }
-        }
+    } else if text.starts_with("/code view ") || text.starts_with("/notebook view ") {
+        let view = if text.starts_with("/code ") { text[11..text.len()].trim() } else { text[15..text.len()].trim() }
+        show_inspector(mut e, mut s, .Notebook, view) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if expand_prompt(s.commands, text) is .Some(expanded) {
         if priority && s.started is .Some(_) {
             e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })

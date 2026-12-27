@@ -95,9 +95,10 @@ priv fn request_page(mut e: Dispatcher, move read: ReadPage) -> u64 needs {
 priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Option<u64> = .None) needs {
     std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
+    let target: ChatPage = match tab { .Edits => .Edits, .Trace => .Trace, _ => .Notebook }
     let read = ReadPage.History { root: child_path(e.defaults.home, "sessions"), sid: s.sid.clone(), tab: move tab }
     let id = request_page(mut e, move read)?
-    s.transcript = .Some(ContextView { title: "Loading…", loading: .Some(id), back })
+    s.transcript = .Some(ContextView { tab: target, title: "Loading…", loading: .Some(id), back })
     s.worksheet = .None
     s.notice = ""
 }
@@ -105,6 +106,7 @@ priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Optio
 priv fn show_page(mut s: Chat, id: u64, move page: ContextView) {
     if s.transcript is .Some(current) && current.loading == .Some(id) {
         page.back = current.back
+        page.tab = current.tab
         s.transcript = .Some(move page)
     }
 }

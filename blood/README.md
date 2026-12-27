@@ -120,6 +120,10 @@ Folder cleanup previews the affected histories before asking for confirmation.
 Removing an empty managed checkout keeps its branch and commits. F7 shows
 or hides leftover folders that no longer have a registered worktree.
 
+The desktop sidebar also opens Chat, Peers, Context, Edits, Trace, Notebook,
+Processes, Settings and Theme. Switching views keeps your unsent question and
+worksheet drafts. Theme changes apply to all sessions in this window.
+
 Both interfaces use the same dispatcher, session, worksheets,
 rendered grid and keyboard handlers; the window does not run a PTY. Use
 Ctrl (Command on macOS) with `+`, `-`, or `0` to zoom or reset; use the same

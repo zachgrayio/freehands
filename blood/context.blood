@@ -11,6 +11,7 @@ priv struct ContextRow {
 }
 
 priv struct ContextView {
+    priv tab: ChatPage = .Context
     priv title: str = "Context"
     priv rows: Vec<ContextRow> = []
     priv revision: Option<[u8; 32]> = .None

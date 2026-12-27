@@ -95,6 +95,12 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
     let name = text[1..end]
     let arg = text[end..text.len()].trim()
     let home = e.defaults.home.clone()
+    if name == "theme" {
+        if arg.is_empty() { show_inspector(mut e, mut s, .Theme)? }
+        else { set_chat_option(mut e, mut s, name, arg)? }
+        return
+    }
+    if e.ready.is_empty_linear() { fail provider_error("Session unavailable") }
     let trusted = s.folder.trusted
     let m = {
         let lane = e.ready.view_linear()[0]
@@ -156,11 +162,6 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             let i = resolve(rows, arg) ?? fail provider_error("Missing or ambiguous session prefix")
             switch_chat(mut e, mut s, rows[i])?
         }
-        "theme" if arg.is_empty() => {
-            let values: Vec<str> = [s.theme.clone()]
-            for key in theme_names() { if key != s.theme { values.push(key.clone()) } }
-            s.choices = .Some(SettingPicker { name: "theme", values })
-        }
         "usage" => feed_push(mut s.feed, chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
         "model" | "effort" if arg.is_empty() => {
             let current = if name == "model" { m.model.clone() } else { m.effort.clone() }
@@ -169,7 +170,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             for value in options { if value != current { values.push(value.clone()) } }
             s.choices = .Some(SettingPicker { name: name.clone(), values })
         }
-        "model" | "effort" | "rename" | "theme" => set_chat_option(mut e, mut s, name, arg)?
+        "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
         "export" => {
             let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }
                 else if arg.starts_with("~/") {

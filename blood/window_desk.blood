@@ -135,11 +135,13 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
     let more = false
     let refresh = false
     let scan = false
+    let changed_theme: Option<str> = .None
     let stopped: Vec<u64> = []
     // Each tab gets the same bounded quota, including non-selected tabs.
     for i in 0..d.tabs.len_linear() {
         let tab = d.tabs.swap_remove(i) ?? break
         let before = window_entry(tab)
+        let previous_theme = tab.panel.app.chat.theme.clone()
         for n in 0..128 {
             let msg = match tab.panel.inbox.try_recv() { .Ok(value) => value, .Err(_) => break }
             if n == 127 { more = true }
@@ -154,12 +156,14 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
             scan = true
             refresh = true
         }
+        if tab.panel.app.chat.theme != previous_theme { changed_theme = .Some(tab.panel.app.chat.theme.clone()) }
         let after = window_entry(tab)
         if entry_changed(before, after) { refresh = true }
         if before.sid != after.sid || before.cwd != after.cwd || before.busy && !after.busy { scan = true }
         d.tabs.push_linear(move tab)
         d.tabs.swap(i, d.tabs.len_linear() - 1)
     }
+    if changed_theme is .Some(name) { desk_theme(mut d, name); dirty = true }
     for id in stopped { desk_stop(mut d, id) }
     if refresh { desk_rebuild(mut d, scan); dirty = true }
     (dirty, more)
@@ -212,5 +216,17 @@ priv fn edit_window_session(mut d: WindowDesk, target: WindowEntry, op: WindowOp
         if (try checkout_layout(target.cwd)) is .Ok(layout) && !under_root(layout.current, d.launch) && registered_folder(layout.current, home) {
             let _ = try review_window_cleanup(mut d, layout.current, .RemoveTree)
         }
+    }
+}
+
+/// The setting belongs to the window, not the selected session. Preserve
+/// unrelated config drafts: saving one must still recheck the old version.
+priv fn desk_theme(mut d: WindowDesk, name: str) {
+    d.defaults.cfg = replace_key(d.defaults.cfg, "theme", .Some(.Str { value: name.clone() }))
+    for i in 0..d.tabs.len_linear() {
+        let tab = d.tabs.swap_remove(i) ?? break
+        tab.panel.app.chat.theme = name.clone()
+        d.tabs.push_linear(move tab)
+        d.tabs.swap(i, d.tabs.len_linear() - 1)
     }
 }
