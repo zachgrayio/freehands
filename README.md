@@ -130,7 +130,7 @@ All columns cover the 14 tasks completed by every configuration (excluding two t
 | Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6.11M | $8.66 |
 | Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15.34M | $14.33 |
 
-- **[Data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all seven configurations passed 8/9 questions. Freehands Python had the lowest total time (**210.9 s**) and estimated cost (**$0.90**). SQL used the fewest calls (**46**) and output tokens (**5,428**).
+- **[Data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all eight configurations passed 8/9 questions. Freehands Python had the lowest total time (**210.9 s**) and estimated cost (**$0.90**). OCaml used the fewest calls (**45**) and SQL the fewest output tokens (**5,428**).
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and cut reasoning tokens by **14–27%** across all five modes (OCaml, C++, Auto, Bash and Blood).
 - **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all eight modes passed 9/10 checks; Blood was fastest (**1149.5 s** vs 1296.5 s for Codex) and OCaml cut input tokens by **54.8%** and estimated cost by **27.5%** vs Codex.
 

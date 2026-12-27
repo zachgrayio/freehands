@@ -33,7 +33,7 @@ class MatrixTests(IsolatedAsyncioTestCase):
         questions = {r['task'] for r in data}
         self.assertEqual(len(questions), 9)
         self.assertCountEqual(
-            [(q, arm) for q in questions for arm in ('codex', 'freehand', 'sql', 'bash', 'blood', 'python', 'auto')],
+            [(q, arm) for q in questions for arm in ('codex', 'freehand', 'sql', 'bash', 'ocaml', 'blood', 'python', 'auto')],
             [(r['task'], r['arm']) for r in data],
         )
         modes = rows('peerbench-code-modes')

@@ -28,6 +28,8 @@ Covers the 14 tasks completed by every configuration, excluding Tauri #13661 (60
 | Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6,106,964 | 75,828 | 26,017 | $8.66 |
 | Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15,338,945 | 91,129 | 23,499 | $14.33 |
 
+On the shared 14, Python matched Codex and Bash on passes while taking 17.9% and 11.4% less time and costing 43.0% and 15.7% less, respectively. Compared with OCaml, Python cost 8.5% less but took 4.2% longer and passed one fewer task (Requests). Percentages use unrounded trial totals.
+
 <details>
 <summary>Outcomes across all 16 tasks (including timeouts and provider refusals)</summary>
 
@@ -97,19 +99,22 @@ Totals across the 10 tasks passed by every configuration:
 
 ## DABstep
 
-Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) ([63 trials](../evals/results/dabstep.csv), run via [Harbor](../evals/README.md#dabstep-with-sql)). Freehands Python used the worker at `10da908` with the [offline Harbor bundle](../evals/README.md#setup). Bash, Blood and Codex ran at `29ffa7c`; Freehand (Python), SQL and Auto come from the earlier run. Prompts for SQL and Auto were tuned during this pilot, so it is not a held-out score on the full 450-question split. Auto chose SQL on 43 of 49 tool calls.
+Pilot of three easy and six hard questions from [Adyen's DABstep](https://huggingface.co/datasets/adyen/DABstep) ([72 trials](../evals/results/dabstep.csv), run via [Harbor](../evals/README.md#dabstep-with-sql)). Freehands Python used the worker at `10da908` with the [offline Harbor bundle](../evals/README.md#setup). The OCaml comparison at `162bc17` used the same host binary, model settings and question checksums as Python. Bash, Blood and Codex ran at `29ffa7c`; Freehand (Python), SQL and Auto come from the earlier run. Prompts for SQL and Auto were tuned during this pilot, so it is not a held-out score on the full 450-question split. Auto chose SQL on 43 of 49 tool calls.
 
 | Agent | Pass rate | Time | Calls | Input tokens | Output tokens | Reasoning tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Codex CLI 0.178.0 | 8/9 (88.9%) | 273.7 s | 53 | 761,659 | 7,721 | **148** | $1.43 |
 | Freehand (Python) 0.1.6 | 8/9 (88.9%) | 265.3 s | 53 | **217,414** | 6,690 | 236 | $0.95 |
-| Freehands SQL | 8/9 (88.9%) | 250.0 s | **46** | 236,683 | **5,428** | 361 | $0.97 |
+| Freehands SQL | 8/9 (88.9%) | 250.0 s | 46 | 236,683 | **5,428** | 361 | $0.97 |
 | Freehands Bash | 8/9 (88.9%) | 254.1 s | 55 | 250,405 | 7,186 | 269 | $0.95 |
+| Freehands OCaml | 8/9 (88.9%) | 229.7 s | **45** | 275,031 | 6,849 | 314 | $1.01 |
 | Freehands Blood | 8/9 (88.9%) | 266.4 s | 57 | 302,802 | 7,621 | 399 | $0.91 |
 | Freehands Python | 8/9 (88.9%) | **210.9 s** | 51 | 280,907 | 5,974 | 185 | **$0.90** |
 | Freehands Auto | 8/9 (88.9%) | 224.1 s | 58 | 370,188 | 5,660 | 312 | $0.98 |
 
-All seven missed question 1472 on the same edge case (empty lists vs nulls in the supplied manual). Freehands Python used the preloaded Polars alias on all nine questions without an explicit import. All 42 cells executed successfully. Python used more calls and input tokens than SQL but finished 39.1 s sooner; question 1819 accounted for 30.0 s of that difference.
+All eight missed question 1472 on the same edge case (empty lists vs nulls in the supplied manual). Python took 22.9% less time than Codex, 17.0% less than Bash and 8.2% less than OCaml, with estimated costs lower by 37.3%, 5.6% and 10.9%, respectively. It used more input tokens than Bash or OCaml.
+
+Freehands Python used the preloaded Polars alias on all nine questions without an explicit import. All 42 cells executed successfully. Python used more calls and input tokens than SQL but finished 39.1 s sooner; question 1819 accounted for 30.0 s of that difference.
 
 ## Peering on vs off
 
