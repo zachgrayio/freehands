@@ -2,7 +2,7 @@
 /// actual diff off both the journal and the UI thread until first expansion.
 namespace freehands
 
-priv fn git_patch(repo: Snapshots, update: GitUpdate) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn git_patch(repo: Snapshots, update: GitUpdate) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let text = ""
     for part in snapshot_parts(repo, update.before, update.after)? { text.push(part.text) }
     text

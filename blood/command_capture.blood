@@ -145,8 +145,19 @@ priv fn command_patch(raw: str) -> Vec<PatchPart> fails { std.sys.IoError } {
     parts
 }
 
-priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") -> Vec<PatchPart> needs { std.sys.Process } fails { std.sys.IoError } {
-    for oid in [before.clone(), after.clone()] { let _ = git.Oid.parse(oid) ?? fail std.sys.io(.Invalid, "Invalid checkpoint") }
+/// Equal *committed* trees are a proof of an empty patch. Never use path
+/// timestamps or the declared editing set to skip checking a command.
+priv fn same_snapshot_tree(dir: str, before: git.Oid, after: git.Oid) -> bool needs { std.sys.Fs } {
+    let db = git.object.Store.open_dir(child_path(dir, "objects"), before.format()) ?? return false
+    let a = db.read_commit(before) ?? return false
+    let b = db.read_commit(after) ?? return false
+    a.tree == b.tree
+}
+
+priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") -> Vec<PatchPart> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let a = git.Oid.parse(before) ?? fail std.sys.io(.Invalid, "Invalid checkpoint")
+    let b = git.Oid.parse(after) ?? fail std.sys.io(.Invalid, "Invalid checkpoint")
+    if same_snapshot_tree(s.dir, a, b) { return [] }
     let args: Vec<str> = ["--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
         "--no-ext-diff", "--no-textconv", "--unified=3", before.clone(), after.clone(), "--"]
     if !only.is_empty() { args.push(only.clone()) }

@@ -190,8 +190,15 @@ priv fn snapshot_commit(s: Snapshots, label: str) -> str needs { std.sys.Process
         }
     }
     if !big.is_empty() { s.exclude(big)? }
-    let _ = snapshot_git(s, args)?
-    let _ = snapshot_git(s, ["commit", "-q", "--allow-empty", "--no-verify", "-m", label.clone()])?
+    // No untracked input: let Git stage modifications and deletions in
+    // the commit itself. This avoids a separate add process and index
+    // rewrite at every read-only boundary under the workspace lock.
+    let commit: Vec<str> = ["commit", "-q", "--allow-empty", "--no-verify"]
+    if others.is_empty() { commit.push("-a") }
+    else { let _ = snapshot_git(s, args)? }
+    commit.push("-m")
+    commit.push(label.clone())
+    let _ = snapshot_git(s, commit)?
     // Read the private ref while still serialized. Fall back to Git for
     // unsupported ref backends (such as reftable).
     if (try git.open_bare(s.dir)).ok() is .Some(repo) && (git.refs.resolve_head(repo) ?? .None) is .Some(head) {

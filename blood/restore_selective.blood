@@ -72,7 +72,7 @@ priv fn revise(repo: Snapshots, turn: str, end: str, path: str, file: Option<(gi
     result
 }
 
-priv fn revised_diff(repo: Snapshots, a: Restore, row: PeerCheckpoint, revised: str, summary: bool) -> UndoRevision needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn revised_diff(repo: Snapshots, a: Restore, row: PeerCheckpoint, revised: str, summary: bool) -> UndoRevision needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let update = UndoRevision { event: Rejection { turn: a.turn.clone(), path: .Some(a.path.clone()) } }
     if summary && !a.local_only { return update }
     let start = baseline(row)

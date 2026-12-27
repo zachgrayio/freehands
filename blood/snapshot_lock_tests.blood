@@ -39,3 +39,27 @@ test "snapshot lock recovers abandoned indexes and preserves legacy Windows writ
         assert std.sys.Fs.read_text(file)? == "before"
     }
 }
+
+test "read-only boundaries have distinct commits; tracked modifications and deletions still reach patches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let empty = snapshot_commit(p.repo, "unborn")?
+        std.sys.write_text(child_path(p.repo.root, "a"), "first\n")?
+        std.sys.write_text(child_path(p.repo.root, "b"), "second\n")?
+        let created = snapshot_commit(p.repo, "created")?
+        let read = snapshot_commit(p.repo, "read")?
+        assert created != read && same_snapshot_tree(p.repo.dir, git.Oid.parse(created)?, git.Oid.parse(read)?)
+        assert snapshot_parts(p.repo, created, read)?.is_empty()
+        assert snapshot_parts(p.repo, empty, created)?.len() == 2
+        std.sys.write_text(child_path(p.repo.root, "a"), "third\n")?
+        std.sys.Fs.remove(child_path(p.repo.root, "b"))?
+        let changed = snapshot_commit(p.repo, "changed")?
+        let parts = snapshot_parts(p.repo, read, changed)?
+        assert parts.len() == 2 && parts[0].status == "M" && parts[0].text.contains("+third") && parts[1].status == "D"
+        assert snapshot_git(p.repo, ["rev-list", "--count", "HEAD"])?.trim() == "4"
+    }
+}
