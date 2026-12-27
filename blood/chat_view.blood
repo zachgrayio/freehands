@@ -152,6 +152,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         v.request_redraw_at(v.now().saturating_add(80_000_000 - age % 80_000_000))
     }
     v.set_title(tab_title(s, elapsed, screen))
+    if s.width != v.width().to_u64() || s.height != v.height().to_u64() { s.drag = .None; s.press = .None }
     s.width = v.width().to_u64()
     s.height = v.height().to_u64()
     if s.viewer.take() is .Some(page) {

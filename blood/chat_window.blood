@@ -115,6 +115,11 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     if right != 0 && idx is .Some(i) {
         let tab = desk.tabs.swap_remove(i) ?? return
         rt.paint_with_canvas(now, |mut v| { draw_chat(mut tab.panel.app.editor, mut tab.panel.app.chat, mut v, false, .Some(metrics)) }, |_, _, mut _| {})
+        paint_drag(mut tab.panel.app.chat, mut rt.grid, .Truecolor)
+        if tab.panel.app.chat.copy.take() is .Some(text) {
+            tab.panel.app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
+            rt.mark_dirty()
+        }
         placement = upload_picture(mut sh, mut w.image, tab, metrics.height)
         if tab.panel.app.chat.viewer is .Some(doc) {
             gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, doc.gallery, metrics)
@@ -194,10 +199,12 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
     }
     let nav = d.nav.browsing
     if event is .Mouse { col, row, kind, button, mods } {
-        nav = col < offset.to_u32()
+        let captured = (kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE) &&
+            d.selected is .Some(id) && desk_index(d, id) is .Some(i) && d.tabs.view_linear()[i].panel.app.chat.drag is .Some(_)
+        nav = !captured && col < offset.to_u32()
         if !nav {
             if kind == terminal.MOUSE_PRESS { d.nav.browsing = false }
-            event = .Mouse { col: col - offset.to_u32(), row, kind, button, mods }
+            event = .Mouse { col: col.saturating_sub(offset.to_u32()), row, kind, button, mods }
         } else if kind == terminal.MOUSE_MOVE { return .None }
     }
     if nav {
@@ -228,6 +235,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
     if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
+        let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
         cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
         d.tabs.push_linear(move tab)
     }

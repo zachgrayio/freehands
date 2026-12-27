@@ -128,18 +128,32 @@ impl Terminal {
         Ok(tail)
     }
     #[allow(dead_code)] // The ACP fixture shares this module.
-    pub(crate) fn click_label(&mut self, label: &str) {
+    fn label_position(&self, label: &str) -> (usize, usize) {
         // Mouse events address physical rows, even when ConPTY joins wrapped lines.
         let screen = self.display.screen();
-        let (row, col) = screen
+        screen
             .rows(0, screen.size().1)
             .enumerate()
             .find_map(|(i, line)| {
                 line.split_once(label)
                     .map(|(before, _)| (i + 1, before.chars().count() + 1))
             })
-            .unwrap_or_else(|| panic!("missing {label:?} in {}", screen.contents()));
+            .unwrap_or_else(|| panic!("missing {label:?} in {}", screen.contents()))
+    }
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) fn click_label(&mut self, label: &str) {
+        let (row, col) = self.label_position(label);
         self.type_keys(&format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"));
+    }
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) fn cancel_drag(&mut self, label: &str) {
+        // Key input between drag and release cancels selection without touching
+        // the machine clipboard. The last key acknowledges release in the UI.
+        let (row, col) = self.label_position(label);
+        let end = col + 2;
+        self.type_keys(&format!(
+            "\x1b[<0;{col};{row}M\x1b[<32;{end};{row}Mq7x\x1b[<0;{end};{row}mz"
+        ));
     }
     #[allow(dead_code)] // The ACP fixture shares this module.
     pub(crate) fn screen(&self) -> String {

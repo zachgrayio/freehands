@@ -1,0 +1,39 @@
+namespace freehands
+
+test "drag selects wide continuation and combining marks once and omits the dock" {
+    let s = Chat { width: 12, height: 3, cwd: "/", folder: Project { root: "/", trusted: .Some(true), git: false } }
+    let g = terminal.new_grid(12,3)
+    let style = terminal.default_style()
+    let _ = terminal.put_str(mut g, 0, 0, "x界á  ", style)
+    let _ = terminal.put_str(mut g, 0, 2, "  end   ", style)
+    let _ = terminal.put_str(mut g, 8, 0, "dock", style)
+    let _ = terminal.put_str(mut g, 8, 1, "body", style)
+    for reverse in [false, true] {
+        let (a,b,c,d) = if reverse { (7u32,2u32,2u32,0u32) } else { (2u32,0u32,7u32,2u32) }
+        assert drag_start(mut s, drawer_mouse(a,b,terminal.MOUSE_PRESS), 8)
+        assert drag_event(mut s, drawer_mouse(c,d,terminal.MOUSE_DRAG))
+        paint_drag(mut s, mut g, .Mono)
+        assert s.copy is .None && s.drag is .Some(_)
+        assert terminal.cell_style(g, 1, 0).attr.eq(terminal.ATTR_REVERSE)
+        assert terminal.cell_style(g, 8, 0).attr.eq(terminal.ATTR_NONE)
+        assert drag_event(mut s, drawer_mouse(c,d,terminal.MOUSE_RELEASE))
+        paint_drag(mut s, mut g, .Truecolor)
+        assert s.copy.take() == .Some("界á\n\n  end")
+        assert s.drag is .None
+    }
+}
+
+test "a click, focus loss or resize cannot copy a previous frame" {
+    let s = Chat { width: 12, height: 3, cwd: "/", folder: Project { root: "/", trusted: .Some(true), git: false } }
+    let g = terminal.new_grid(11, 3)
+    assert drag_start(mut s, drawer_mouse(1,1,terminal.MOUSE_PRESS),12)
+    assert !drag_event(mut s, drawer_mouse(1,1,terminal.MOUSE_RELEASE))
+    assert s.drag is .None
+    assert drag_start(mut s, drawer_mouse(1,1,terminal.MOUSE_PRESS),12)
+    assert !drag_event(mut s, .Focus { gained: false })
+    assert s.drag is .None
+    assert drag_start(mut s, drawer_mouse(1,1,terminal.MOUSE_PRESS),12)
+    assert drag_event(mut s, drawer_mouse(3,2,terminal.MOUSE_RELEASE))
+    paint_drag(mut s, mut g, .Truecolor)
+    assert s.copy is .None && s.drag is .None
+}

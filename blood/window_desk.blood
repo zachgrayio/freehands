@@ -69,6 +69,7 @@ priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs } {
     if desk_index(d, id) is .None { return }
     if d.selected is .Some(old) && old != id && desk_index(d, old) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return
+        let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
         cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
         d.tabs.push_linear(move tab)
     }

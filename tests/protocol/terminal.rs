@@ -1653,6 +1653,11 @@ async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() 
     recv(&mut ws).await;
     send(&mut ws, done("done", say("Completed both."))).await;
     term.until("Worked for").await;
+    term.cancel_drag("▸ SQL [1]");
+    term.until_visible("q7xz").await;
+    assert!(term.screen().contains("▸ SQL [1]"));
+    assert!(!term.screen().contains("6/12 rows"));
+    term.type_keys("\x7f\x7f\x7f\x7f");
     term.click_label("▸ SQL [1]");
     term.until("6/12 rows").await;
     term.type_keys("/notebook\r");
