@@ -36,8 +36,18 @@ pub fn main() -> u8 {
             let cwd = std.sys.Fs.resolve(".") ?? { std.sys.Stdio.eprintln("Invalid working directory"); return 1 }
             child_path(cwd, dir)
         }
-        on_start(options, home)
-        try { run(options, home)? } catch {
+        try {
+            if options.command == .Tui {
+                if !options.gui && !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
+                provide { UiOutput } {
+                    on_start(options, home)
+                    exec_cli(options, home)?
+                }
+            } else {
+                on_start(options, home)
+                provide { NoUiOutput } { run(options, home)? }
+            }
+        } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
         }
     }

@@ -32,6 +32,7 @@ priv struct Chat {
     priv preferences: Option<Preferences> = .None
     priv pending_auto: Option<Route> = .None
     priv warnings: bool = false
+    priv diagnostics: WarningView = WarningView {}
     priv thinking: bool = false
     priv choices: Option<SettingPicker> = .None
     priv relocate_failed: bool = false
@@ -359,7 +360,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     .Redraw
 }
 
-priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let click = s.drag is .Some(_) && ev is .Mouse { kind: terminal.MOUSE_RELEASE, button: 0, .. }
@@ -393,7 +394,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if s.install is .Some(_) { return install_keys(mut e, mut s, ev) }
     if s.preferences is .Some(_) { return preferences_keys(mut e, mut s, ev, rx) }
     if s.warnings {
-        if ev is .Key { kind, .. } && kind != terminal.KEY_RELEASE { s.warnings = false }
+        if warning_input(mut s, e.defaults.modes.warnings, ev) {
+            let cmd = browser_command(NEW_ISSUE) ?? { s.notice = "Cannot open browser"; return .Redraw }
+            s.notice = if (try request_page(mut e, .Browser { cmd })) is .Ok { "Opening GitHub. No warnings included." } else { "Cannot open browser" }
+        }
         return .Redraw
     }
     if s.worksheet is .Some(index) { return worksheet_keys(mut e, mut s, index, ev, rx) }
@@ -455,7 +459,11 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
         if ctrl && code == 113 { return .Quit }
-        if code == terminal.KEY_F1 + 4 && !s.sid.is_empty() && s.pending is .None { s.warnings = true; return .Redraw }
+        if kind == terminal.KEY_PRESS && code == terminal.KEY_F1 + 4 && !s.sid.is_empty() && s.pending is .None {
+            s.diagnostics.log = WarningLog.text()
+            s.warnings = true
+            return .Redraw
+        }
         if ctrl && (code == 99 || code == 67 || code == 3) {
             if kind != terminal.KEY_PRESS { return .Redraw }
             let now = std.sys.Clock.now()
@@ -604,7 +612,7 @@ priv fn prepare_panel(mut p: ChatPanel) needs { std.sys.Threads, std.sys.Clock, 
     if p.app.chat.picker is .None { prepare_chat(mut p.app.editor, mut p.app.chat, p.app.editor.defaults.modes.clone(), .Startup)? }
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { WarningLog, ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {
@@ -644,7 +652,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         if !panel.app.chat.startup_error.is_empty() { fail provider_error(panel.app.chat.startup_error.clone()) }
         (result, panel.app.chat.sid.clone(), panel.app.chat.cwd.clone())
     }
-    saved_hint(home, sid, here == final_cwd)
+    provide { std.sys.SystemStdio } { saved_hint(home, sid, here == final_cwd) }
     if status != 0 { fail provider_error("Terminal I/O failed (status $status)") }
     0
 }

@@ -1773,7 +1773,12 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.until("Auto · 1/2").await;
     term.type_keys("\x1b[15~");
     term.until("missing_provider:").await;
-    term.type_keys("\x1b");
+    term.until_visible("Copy to clipboard").await;
+    term.until_visible("Submit Issue").await;
+    term.until_visible("Auto skipped these providers:").await;
+    // Navigation and ordinary typing must not dismiss the warning pane or
+    // reach the underlying composer. F5 toggles it without reporting data.
+    term.type_keys("\x1b[Hq\x1b[F\x1b[15~");
     term.until("Ask anything").await;
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
     assert_eq!(saved["auto_providers"], json!(["bash", "missing_provider"]));

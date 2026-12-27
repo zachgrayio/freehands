@@ -42,7 +42,7 @@ priv fn copy_message(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
     if !caps.can_write_clipboard() { return "Clipboard unavailable: terminal does not support OSC 52" }
     let seq = terminal.clip_seq_for(text, caps.mux)
     if seq.is_empty() { return "Clipboard unavailable: message too long" }
-    std.sys.Stdio.write_out(seq) ?? return "Clipboard unavailable: write failed"
+    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(seq) ?? return "Clipboard unavailable: write failed" }
     "Copied to clipboard"
 }
 

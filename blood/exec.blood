@@ -347,7 +347,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     fail ModelError.Steps
 }
 
-priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys, std.os.ExitCleanup,
+priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys, std.os.ExitCleanup,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
@@ -403,7 +403,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
         o.checkout = .Some(add_checkout(home, cwd, name, options.base)?)
         cfg = config(home)? // Includes the trust decision copied by worktree add.
     }
-    if options.command == .Acp { return serve_editor(home, o, endpoint, cfg, modes)? }
+    if options.command == .Acp { provide { std.sys.SystemStdio } { return serve_editor(home, o, endpoint, cfg, modes)? } }
     if options.gui {
         o.tool = launch_tool
         let defaults = EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }
@@ -412,7 +412,6 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
     let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
     if !plan(home, endpoint, o.auth, mode)? { let _ = api_key(endpoint)? }
     if options.command == .Tui {
-        if !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
         if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }
         o.tool = launch_tool // A resumed session is not a launch override.
         return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?

@@ -1,0 +1,118 @@
+/// ui/chat/warnings.rs. The report is local. Even a single diagnostic can
+/// contain private paths, so the issue button must never prefill a report.
+namespace freehands
+
+priv const NEW_ISSUE: str = "https://github.com/zachgrayio/freehands/issues/new"
+
+priv struct WarningView {
+    priv offset: u64 = 0
+    priv log: str = ""
+}
+
+priv fn warning_report(log: str, providers: Vec<str>) -> str {
+    let text = terminal.sanitize(log)
+    if !providers.is_empty() {
+        if !text.is_empty() { text.push("\n\n") }
+        text.push("Auto skipped these providers:\n")
+        text.push(terminal.sanitize(std.text.join(providers, "\n")))
+        text.push("\nCheck /settings or repair the installation and restart Freehands.")
+    }
+    text
+}
+
+priv fn warning_labels(width: u64, providers: bool, top: bool) -> (str, str) {
+    let label = if top {
+        if width >= 50 && !providers { " Warnings · stdout / stderr " } else { " Warnings " }
+    } else if width >= 56 { " ↑↓ scroll · End latest · F5/Esc close " } else if width >= 28 { " Esc close " } else { "" }
+    let button = if !top { " Submit Issue " } else if width >= 32 { " Copy to clipboard " } else { " Copy " }
+    (label.clone(), if std.text.str_width(label) + button.len + 2 <= width { button.clone() } else { "" })
+}
+
+priv fn warning_input(mut s: Chat, providers: Vec<str>, ev: terminal.Event) -> bool {
+    let page = s.height.saturating_sub(2)
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if kind == terminal.KEY_PRESS && (code == terminal.KEY_ESCAPE || code == terminal.KEY_F1 + 4) {
+            s.warnings = false
+            s.diagnostics.offset = 0
+        } else if kind == terminal.KEY_PRESS && mods & (terminal.MOD_CTRL | terminal.MOD_SUPER) != 0 && (code == 99 || code == 67 || code == 3) {
+            s.copy = .Some(warning_report(s.diagnostics.log, providers))
+        } else if code == terminal.KEY_HOME { s.diagnostics.offset = 65535 }
+        else if code == terminal.KEY_END { s.diagnostics.offset = 0 }
+        else if code == terminal.KEY_UP { s.diagnostics.offset += 1 }
+        else if code == terminal.KEY_DOWN { s.diagnostics.offset = s.diagnostics.offset.saturating_sub(1) }
+        else if code == terminal.KEY_PAGE_UP { s.diagnostics.offset += page }
+        else if code == terminal.KEY_PAGE_DOWN { s.diagnostics.offset = s.diagnostics.offset.saturating_sub(page) }
+    }
+    if ev is .Mouse { kind, row, col, button, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { s.diagnostics.offset += 3 }
+        if kind == terminal.MOUSE_SCROLL_DOWN { s.diagnostics.offset = s.diagnostics.offset.saturating_sub(3) }
+        if kind == terminal.MOUSE_PRESS && button == 0 {
+            let last = row.to_u64()+1 == s.height
+            if row != 0 && !last { let _ = drag_start(mut s, ev, s.width); return false }
+            let (_, label) = warning_labels(s.width, !providers.is_empty(), row == 0)
+            if !label.is_empty() && col.to_u64() < s.width && col.to_u64() >= s.width - label.len {
+                if row != 0 { return true }
+                s.copy = .Some(warning_report(s.diagnostics.log, providers))
+            }
+        }
+    }
+    false
+}
+
+priv fn draw_warnings(mut d: WarningView, providers: Vec<str>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = v.width().to_u64()
+    let page = v.height().to_u64().saturating_sub(2)
+    let lines: Vec<str> = []
+    let text = warning_report(d.log, providers)
+    chat_tail(text.replace("\t", "    "), std.num.max(1u64, width), mut lines)
+    let last = lines.len().saturating_sub(page)
+    d.offset = std.num.min(d.offset, last)
+    let start = last - d.offset
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        for top in [true, false] {
+            let (label, button) = warning_labels(width, !providers.is_empty(), top)
+            v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+                v.text(label, width: .Fill, foreground: t.warn.foreground, bold: true)
+                if !button.is_empty() { v.text(button, foreground: t.base, background: t.accent.foreground, bold: true) }
+            }
+            if top {
+                v.col(width: .Fill, height: .Fill) { mut v =>
+                    for i in start..std.num.min(lines.len(), start + page) { v.text_untrusted(lines[i]) }
+                }
+            }
+        }
+    }
+}
+
+/// Share one bounded output stream between all tabs on the UI thread.
+/// Do not replace OS descriptors: the terminal renderer, clipboard and
+/// worker protocols need to keep their original streams. Headless commands
+/// never install this layer.
+priv shareable service WarningLog {
+    fn text() -> str
+}
+
+priv layer NoUiOutput: WarningLog {
+    fn text() -> str { "" }
+}
+
+priv fn append_warning(log: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>>, bytes: [u8]) {
+    let limit = 32768u64
+    std.sync.Shared.with_mutex<std.bytes.Bytes, ()>(log, |mut b: std.bytes.Bytes| {
+        let size = std.num.min(bytes.len(), limit)
+        b.consume((b.len() + size).saturating_sub(limit))
+        b.push_bytes(bytes[bytes.len()-size..bytes.len()])
+    })
+}
+
+priv layer UiOutput: std.sys.Stdio, WarningLog {
+    let log: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    fn text() -> str {
+        std.sync.Shared.with_mutex<std.bytes.Bytes, str>(log, |mut b: std.bytes.Bytes| std.text.from_utf8_lossy(b.view_of()))
+    }
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Invalid, "Interactive input belongs to the renderer") }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { append_warning(log, bytes) }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { append_warning(log, bytes) }
+    fn eprintln(s: str) { append_warning(log, "$s\n") }
+    fn is_tty(_fd: i32) -> bool { false }
+}

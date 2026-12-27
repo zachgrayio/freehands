@@ -206,7 +206,7 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
 }
 
 priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, move event: terminal.Event, rx: [u8], offset: u16) -> tui.Action needs {
-    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if d.nav.cleanup is .Some(_) {
@@ -271,7 +271,7 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
 }
 
 priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut d: WindowDesk, ev: ui.engine.HostEvent) -> tui.Action needs {
-    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
@@ -316,7 +316,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
 }
 
 priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs {
-    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
     let sh = open_window()?

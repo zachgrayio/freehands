@@ -209,13 +209,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         return
     }
     if s.warnings {
-        let t = appearance(s.theme, v.color_depth())
-        v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-            v.text("Warnings", foreground: t.title.foreground, bold: true)
-            if e.defaults.modes.warnings.is_empty() { v.text("No warnings", foreground: t.quiet.foreground) }
-            for warning in e.defaults.modes.warnings { v.text_untrusted(warning, foreground: t.warn.foreground) }
-            v.text("Esc back", foreground: t.quiet.foreground)
-        }
+        draw_warnings(mut s.diagnostics, e.defaults.modes.warnings, appearance(s.theme, v.color_depth()), mut v)
         return
     }
     if s.worksheet is .Some(i) {

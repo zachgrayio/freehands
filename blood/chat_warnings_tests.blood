@@ -1,0 +1,30 @@
+namespace freehands
+
+test "F5 scrolls and copies without committing the draft or attaching private diagnostics to an issue" {
+    let s = Chat { cwd: "/w", folder: Project { root: "/w", git: false, trusted: .Some(true) }, warnings: true }
+    let warnings: Vec<str> = ["cpp: missing SDK"]
+    s.draft.set_text("untouched")
+    s.diagnostics.log = "private/path\x1b[2J"
+    let _ = warning_input(mut s, warnings, .Key { code: terminal.KEY_PAGE_UP, kind: terminal.KEY_PRESS, mods: 0 })
+    assert s.diagnostics.offset == 22 && s.warnings
+    let _ = warning_input(mut s, warnings, .Key { code: 99, kind: terminal.KEY_PRESS, mods: terminal.MOD_CTRL })
+    let text = s.copy.take() ?? fail Usage {}
+    assert text.contains("private/path") && !text.contains("\x1b") && text.contains("Auto skipped these providers:\ncpp: missing SDK")
+    assert warning_input(mut s, warnings, .Mouse { button: 0, kind: terminal.MOUSE_PRESS, col: 74, row: 23, mods: 0, sub_x: 0, sub_y: 0 })
+    assert s.copy is .None && NEW_ISSUE == "https://github.com/zachgrayio/freehands/issues/new"
+    let _ = warning_input(mut s, warnings, .Key { code: terminal.KEY_ESCAPE, kind: terminal.KEY_PRESS, mods: 0 })
+    assert !s.warnings && s.diagnostics.offset == 0 && s.draft.text() == "untouched"
+}
+
+test "interactive stdout and stderr share a 32 KiB tail without changing parent streams" {
+    provide { UiOutput } {
+        let large = ""
+        for _ in 0..32769u64 { large.push("x") }
+        std.sys.Stdio.write_out(large)?
+        std.sys.Stdio.write_out("hidden out\n")?
+        std.sys.Stdio.eprintln("hidden err")
+        let report = WarningLog.text()
+        assert report.len == 32768 && report.ends_with("hidden out\nhidden err\n")
+    }
+    provide { UiOutput } { assert WarningLog.text().is_empty() }
+}
