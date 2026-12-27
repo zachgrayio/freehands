@@ -3,14 +3,21 @@
 /// Build on disclosure, filtering or a new sample, not every rendered frame.
 namespace freehands
 
+priv enum ProcessMetric { Empty, Unknown, Percent(f64), Memory(u64), Heading { name: str, sorted: bool } }
+
+priv fn process_percent(value: Option<f64>) -> ProcessMetric {
+    if value is .Some(n) { .Percent(n) } else { .Unknown }
+}
+
 priv struct ProcessLine {
     priv task: str
     priv sid: str = ""
     priv name: str
     priv state: str = ""
     priv elapsed: str = ""
-    priv cpu: str = ""
-    priv ram: str = ""
+    priv cpu: ProcessMetric = .Empty
+    priv ram: ProcessMetric = .Empty
+    priv failed: bool = false
     priv saved_at: Option<u64> = .None
     priv detail: str = ""
     priv info: str = ""
@@ -72,11 +79,12 @@ priv fn append_job(mut rows: Vec<ProcessLine>, task: Running, sid: str, parent: 
     let name = "$prefix$edge${process_mark(branch,expanded)}${tool_title(task.command)}"
     let index = rows.len()
     let state = if !task.finished { "running" } else if task.status.is_empty() { "done" } else { task.status.clone() }
+    let failed = state.starts_with("exit ") && state != "exit 0"
     rows.push(ProcessLine { task: task.id.clone(), sid: sid.clone(), name, state, elapsed: process_elapsed(task.elapsed),
-        parent: .Some(parent), branch, expanded, prefix: std.text.str_width(prefix)+4, live: !task.finished,
+        parent: .Some(parent), branch, expanded, failed, prefix: std.text.str_width(prefix)+4, live: !task.finished,
         detail: single(task.command), saved_at: if task.finished { .Some(task.recent) } else { .None },
         info: if task.finished { "last sample · CPU and RAM % of system" } else { "Running · latest sample · CPU and RAM % of system" },
-        cpu: utilization(task.report.cpu), ram: utilization(task.report.ram) })
+        cpu: process_percent(task.report.cpu), ram: process_percent(task.report.ram) })
     if !expanded { return }
     let keys: Vec<JobOrder> = []
     for i in 0..members.len() {
@@ -91,7 +99,7 @@ priv fn append_job(mut rows: Vec<ProcessLine>, task: Running, sid: str, parent: 
         let stem = if i+1 == keys.len() { "└─" } else { "├─" }
         rows.push(ProcessLine { task: "${task.id}/pid/${m.pid}/${m.created}", sid: sid.clone(), parent: .Some(index),
             name: "$prefix$indent$stem  ${m.pid} ${member_name(m.image)}", live: m.running, state: if m.running { "running" } else { "last seen" },
-            cpu: utilization(m.cpu), ram: if m.bytes is .Some(n) { process_memory(n) } else { "—" },
+            cpu: process_percent(m.cpu), ram: if m.bytes is .Some(n) { .Memory(n) } else { .Unknown },
             elapsed: if m.duration_s is .Some(s) { process_elapsed(s) } else { "" }, detail: single(m.image),
             info: "Member · CPU average per core · RAM working set (MiB/GiB)" })
     }
@@ -118,7 +126,7 @@ priv fn append_group(mut lines: Vec<ProcessLine>, group: ProcessGroup, key: JobO
     lines.push(ProcessLine { task: id.clone(), sid: id.clone(), name: "$mark$dot${preview_chars(id,8)}  $title", branch: true,
         live: key.live, expanded, prefix: 2, detail: "${group.cwd}  ·  $id", info: "Session · highest matching job per metric",
         state: if key.live { "${current.len()} live" } else { "${group.jobs.len()} jobs" },
-        cpu: utilization(key.cpu), ram: utilization(key.ram) })
+        cpu: process_percent(key.cpu), ram: process_percent(key.ram) })
     if !expanded { return }
     let history = key.live && !active && !group.jobs.is_empty()
     let parent = root

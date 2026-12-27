@@ -5,6 +5,7 @@ namespace freehands
 
 @derive(Copy)
 priv struct Ink {
+    priv frozen: bool = false
     priv gutter: bool = false
     priv tone: syntax.Tone = .Plain
     priv bold: bool = false
@@ -351,8 +352,13 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
         .Property | .Parameter | .Variable => t.link.foreground
         _ => t.text.foreground
     }
+    let color = if ink.gutter { t.border } else if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg }
+    if ink.frozen && color.raw >> 24 == ui.tokens.COLOR_TAG_RGB {
+        let level = (((color.raw >> 16 & 255) + (color.raw >> 8 & 255) + (color.raw & 255))/3).to_u8()
+        color = tui.Color.rgb(level,level,level)
+    }
     tui.Style {
-        foreground: if ink.gutter { t.border } else if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg },
+        foreground: color,
         background: if ink.found { t.warn.foreground } else { tui.Color {} },
         bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link > 0, strike: ink.strike,
     }

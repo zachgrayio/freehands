@@ -177,22 +177,69 @@ priv fn metric_width(width: u64) -> u64 {
     if width < 37 { 0 } else if width < 84 { 9 } else if width < 104 { 14 } else { 18 }
 }
 
-priv fn process_metric(text: str, width: u64) -> str {
-    if width > 9 && text.ends_with("%") { return "${"━".repeat(width-9)}${process_number(text,8)}" }
-    process_number(text,width-1)
+/// Do not round the sample to one decimal place before scaling the bar.
+/// Even a job consuming less than 0.05% has a visible tick. PID memory
+/// is a quantity (not a fraction of the machine), so it never gets a bar.
+priv fn process_metric(mut line: Body, metric: ProcessMetric, width: u64, tone: syntax.Tone) {
+    let slots = width
+    let ink = Ink { tone }
+    let label = match metric {
+        .Heading { name, sorted } => {
+            ink.tone = if sorted { .Type } else { .Comment }
+            if sorted { "$name ↓" } else { name.clone() }
+        }
+        .Percent(value) => {
+            if width > 9 { gauge(mut line,value,width-9,ink,false); slots = 9 }
+            utilization(.Some(value))
+        }
+        .Memory(bytes) => process_memory(bytes)
+        .Unknown => { ink.tone = .Comment; "—" }
+        .Empty => ""
+    }
+    ink_text(mut line,"${process_number(label,slots-1)} ",ink)
 }
 
-priv fn process_table(row: ProcessLine, width: u64) -> str {
-    let cols = width+1
-    let state = if cols >= 51 { 11u64 } else { 0u64 }
-    let elapsed = if cols >= 68 { 10u64 } else { 0u64 }
-    let data = metric_width(cols)
+priv fn process_table(row: ProcessLine, width: u64) -> Body {
+    let state = if width >= 51 { 11u64 } else { 0u64 }
+    let elapsed = if width >= 68 { 10u64 } else { 0u64 }
+    let data = metric_width(width)
     let room = width.saturating_sub(state+elapsed+2*data)
-    let text = grid_fit(row.name,room,false)
-    if state > 0 { text.push(" ${process_number(row.state,state-1)}") }
-    if elapsed > 0 { text.push(" ${process_number(row.elapsed,elapsed-1)}") }
-    if data > 0 { text.push(" ${process_metric(row.cpu,data)} ${process_metric(row.ram,data)}") }
-    text
+    let line = Body {}
+    let muted = Ink { tone: .Comment }
+    let name = cell_prefix(single(row.name),room)
+    let lead = cell_prefix(name,row.prefix)
+    ink_text(mut line,lead,muted)
+    let heading = row.cpu is .Heading { .. }
+    let root = row.parent is .None && !heading
+    ink_text(mut line,name[lead.len()..name.len()],Ink { tone: if heading { .Comment } else if root { .Type } else { .Plain } })
+    ink_text(mut line," ".repeat(room.saturating_sub(std.text.str_width(name))))
+    if state > 0 {
+        let status = cell_prefix(single(row.state),state-1)
+        let ink = if row.live { Ink { tone: .Addition } } else if row.failed { Ink { tone: .Deletion } } else { muted }
+        ink_text(mut line,"${process_number(status,state-1)} ",ink)
+    }
+    if elapsed > 0 { ink_text(mut line,"${process_number(row.elapsed,elapsed-1)} ",muted) }
+    if data > 0 {
+        process_metric(mut line,row.cpu,data,.Number)
+        process_metric(mut line,row.ram,data,.Addition)
+    }
+    line
+}
+
+priv fn process_row(row: ProcessLine, width: u64, selected: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let line = process_table(row,width)
+    let bg = if selected { t.accent.foreground } else if row.parent is .None { t.raised } else { t.base }
+    v.rich(width: .Fill, background: bg) { mut v =>
+        let offset = 0u64
+        for span in line.spans {
+            let ink = ink_style(span.ink,t)
+            ink.background = bg
+            if selected { ink.foreground = if span.ink.gutter { bg } else { t.base } }
+            if offset < row.name.len() && !(row.cpu is .Heading { .. }) { ink.bold = selected || row.parent is .None }
+            v.span(line.text[offset..span.end],ink)
+            offset = span.end
+        }
+    }
 }
 
 priv fn process_caption(row: ProcessLine) -> str needs { std.sys.Clock } {
@@ -218,7 +265,7 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
     let stats = "● ${page.current.len()} active  ·  ${page.total} total "
     let start = if width >= 54 { 45u64 } else { 33u64 }
     let order = page.order
-    let headings = ProcessLine { name: " Session / Command / PID",state: "State",elapsed: "Elapsed",cpu: if order == 1 { "CPU ↓" } else { "CPU" },ram: if order == 2 { "RAM ↓" } else { "RAM" },task: "" }
+    let headings = ProcessLine { name: " Session / Command / PID",state: "State",elapsed: "Elapsed",cpu: .Heading { name: "CPU", sorted: order==1 },ram: .Heading { name: "RAM", sorted: order==2 },task: "" }
     v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
         v.row(width: .Fill,height: .Fixed { cells: 1 },background: t.base) { mut v =>
             if width >= 54 { v.text(" Processes  ",foreground: t.text.foreground,bold: true) }
@@ -233,7 +280,7 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
                 v.text("$gap$stats",foreground: if page.current.is_empty() { t.quiet.foreground } else { t.ok.foreground })
             }
         }
-        v.text(process_table(headings,width-1),width: .Fill,foreground: t.quiet.foreground,background: t.raised)
+        process_row(headings,width,false,t,mut v)
         v.col(width: .Fill,height: .Fill,clip: true) { mut v =>
             if lines.is_empty() {
                 let empty = if page.loading is .Some(_) { "Loading…" } else if !page.catalog.error.is_empty() { page.catalog.error.clone() }
@@ -242,12 +289,7 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
                 v.text("$pad$empty",foreground: t.quiet.foreground)
             }
             for i in page.first..std.num.min(lines.len(),page.first+page.height) {
-                let row = lines[i]
-                let selected = i == page.scroll
-                let root = row.parent is .None
-                let bg = if selected { t.accent.foreground } else if root { t.raised } else { t.base }
-                let fg = if selected { t.base } else if root { t.accent.foreground } else { t.text.foreground }
-                v.text_untrusted(process_table(row,width-1),width: .Fill,background: bg,foreground: fg,bold: selected || root)
+                process_row(lines[i],width,i == page.scroll,t,mut v)
             }
         }
         if !lines.is_empty() {
@@ -256,9 +298,12 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
             v.text_untrusted(" $detail",width: .Fill,foreground: t.text.foreground,background: t.raised)
             if height >= 16 { v.text_untrusted(" ${process_caption(row)}",width: .Fill,foreground: t.quiet.foreground,background: t.raised) }
         } else { v.text(""); if height >= 16 { v.text("") } }
-        v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
-            if !lines.is_empty() { v.text(" Open session ",underline: true,foreground: t.accent.foreground); v.text(" ") }
-            v.text(if busy { " ←→ fold · A active/all · C CPU · M RAM · Ctrl+C interrupt · Esc chat" } else { " ←→ fold · A active/all · R recent · C CPU · M RAM · Enter open · Esc chat" },foreground: t.quiet.foreground)
+        let hint = if busy { " ←→ fold · A active/all · C CPU · M RAM · Ctrl+C interrupt · Esc chat" }
+            else { " ←→ fold · A active/all · R recent · C CPU · M RAM · Enter open · Esc chat" }
+        v.rich(width: .Fill) { mut v =>
+            if !lines.is_empty() { v.span(" Open session ",tui.Style { underline: true,foreground: t.accent.foreground }); v.span(" ") }
+            let room = if lines.is_empty() { width } else { width.saturating_sub(15) }
+            v.span(cell_prefix(hint,room),tui.Style { foreground: t.quiet.foreground })
         }
     }
 }

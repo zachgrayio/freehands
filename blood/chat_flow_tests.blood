@@ -88,13 +88,14 @@ test "viewport: implicit links reindex only on demand and search reaches the unp
 }
 
 test "process tree drops columns at Rust breakpoints and retains the PID label" {
-    let line = ProcessLine { name: "123 bash",state: "Done",task: "test",elapsed: "2s",cpu: "15%",ram: "1%" }
+    let line = ProcessLine { name: "123 bash",state: "Done",task: "test",elapsed: "2s",cpu: .Percent(15.0),ram: .Percent(1.0) }
     for width in [36u64,37,50,51,67,68,83,84,100,104,140] {
-        let row = process_table(line,width-1)
-        assert row.contains("123 bash") && std.text.str_width(row) == width-1
+        let row = process_table(line,width).text
+        assert row.contains("123 bash") && std.text.str_width(row) == width
         assert row.contains("Done") == (width >= 51)
         assert row.contains("2s") == (width >= 68)
-        assert row.contains("15%") == (width >= 37)
+        assert row.contains("15.0%") == (width >= 37)
+        assert row.contains("━") == (width >= 84)
     }
 }
 

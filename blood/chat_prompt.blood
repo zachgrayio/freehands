@@ -152,7 +152,37 @@ priv fn menu_key(e: Dispatcher, mut s: Chat, key: tui.KeyEvent) -> bool needs { 
     true
 }
 
-priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<str>) {
+/// Preserve the actual span boundaries. A multibyte marker, a wide file
+/// name or a command longer than the alignment column must never be split
+/// at a fixed byte offset by the painter.
+priv struct TrayLine {
+    priv body: Body = Body {}
+    priv selected: bool = false
+}
+
+priv fn tray_item(mut rows: Vec<TrayLine>, name: str, detail: str = "", selected: bool = false) {
+    let line = TrayLine { selected }
+    ink_text(mut line.body,single(name),Ink { tone: if selected { .Keyword } else { .Plain } })
+    ink_text(mut line.body,single(detail),Ink { tone: .Comment, bold: selected })
+    rows.push(move line)
+}
+
+priv fn draw_tray(rows: Vec<TrayLine>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    for row in rows {
+        let bg = if row.selected { t.raised } else { t.base }
+        v.rich(width: .Fill, background: bg) { mut v =>
+            let start = 0u64
+            for span in row.body.spans {
+                let style = ink_style(span.ink,t)
+                style.background = bg
+                v.span(row.body.text[start..span.end],style)
+                start = span.end
+            }
+        }
+    }
+}
+
+priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<TrayLine>) {
     if height < 2 { return }
     if menu.help {
         let priority = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
@@ -179,21 +209,24 @@ priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<str>)
         ("?", "Hide shortcuts"),
         ]
         let columns = std.num.min(3u64, std.num.max(1u64, width / 26))
-        rows.push(" Shortcuts")
-        let line = ""
+        let line = TrayLine {}
+        ink_text(mut line.body," Shortcuts",Ink { bold: true })
+        rows.push(move line)
+        line = TrayLine {}
         for i in 0..keys.len() {
             let (key, hint) = keys[i]
             let left = 10u64.saturating_sub(std.text.str_width(key))
             let right = 14u64.saturating_sub(std.text.str_width(hint))
-            line.push(" $key"); line.push(" ".repeat(left + 1)); line.push(hint); line.push(" ".repeat(right))
-            if (i + 1) % columns == 0 || i + 1 == keys.len() { rows.push(line); line = "" }
+            ink_text(mut line.body," $key${" ".repeat(left + 1)}",Ink { tone: .Type })
+            ink_text(mut line.body,"$hint${" ".repeat(right)}",Ink { tone: .Comment })
+            if (i + 1) % columns == 0 || i + 1 == keys.len() { rows.push(move line); line = TrayLine {} }
             if rows.len() >= height { break }
         }
         return
     }
     if menu.choices.is_empty() { return }
     let limit = if menu.choices[0].starts_with("/code ") { 10u64 } else { 8u64 }
-    if height > 4 { rows.push("") }
+    if height > 4 { rows.push(TrayLine {}) }
     let count = std.num.min(limit, height - rows.len() - 1)
     let start = (menu.selected + 1).saturating_sub(count)
     for i in start..std.num.min(start + count, menu.choices.len()) {
@@ -201,9 +234,8 @@ priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<str>)
         let line = " $mark ${menu.choices[i]}"
         if width >= 40 && i < menu.descriptions.len() {
             line.push(" ".repeat(std.num.max(1u64, 19u64.saturating_sub(std.text.str_width(line)))))
-            line.push(menu.descriptions[i])
-        }
-        rows.push(line)
+            tray_item(mut rows,line,menu.descriptions[i],i == menu.selected)
+        } else { tray_item(mut rows,line,"",i == menu.selected) }
     }
-    rows.push(" ${menu.selected + 1} of ${menu.choices.len()}  ·  ↑↓ navigate  ·  Enter select  ·  Esc close")
+    tray_item(mut rows,""," ${menu.selected + 1} of ${menu.choices.len()}  ·  ↑↓ navigate  ·  Enter select  ·  Esc close")
 }

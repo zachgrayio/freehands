@@ -5,6 +5,7 @@ namespace freehands
 priv enum FeedRow { Help, Worked { duration: str }, Command { text: str }, Resume { caption: str }, Notice { text: str }, Answer { text: str, body: Body, starts: Vec<u64> }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
+    priv finished: bool = false
     priv resources: Option<ProcessReport> = .None
     priv processes: bool = false
     priv group: Option<u64>
@@ -203,6 +204,7 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
         let _ = (try f.running.swap_remove(j)).ok()
         let (body, isolated) = cell_body(output)
         f.cells[index].body = body.trim_end().clone()
+        f.cells[index].finished = true
         f.cells[index].isolated = isolated
         f.cells[index].title = single(summary)
         if f.cells[index].group is .Some(_) { f.cells[index].label = feed_label(summary) }
@@ -240,23 +242,69 @@ priv fn cell_preview(text: str, width: u64, all: bool, index: u64, source: bool,
     }
 }
 
-priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>) {
+/// The process inspector rounds up; compact notebook meters round to
+/// nearest and reserve one lit cell for any non-zero usage. Both retain
+/// the numeric value even when it exceeds the scale (multi-core jobs).
+priv fn gauge(mut out: Body, value: f64, cells: u64, ink: Ink, compact: bool) {
+    let scaled = cells.to_f64() * std.num.clamp(value,0.0,100.0)/100.0
+    let used = if compact && value > 0.0 { std.num.max(1u64,std.f64.round(scaled).to_u64()) }
+        else { std.f64.ceil(scaled).to_u64() }
+    ink_text(mut out,"━".repeat(used),ink)
+    ink_text(mut out,"━".repeat(cells-used),Ink { gutter: true, frozen: ink.frozen })
+}
+
+priv fn cell_meter(mut out: Body, label: str, value: Option<f64>, bars: bool, frozen: bool) {
+    let color: syntax.Tone = if frozen || value is .None { .Comment } else if label == "CPU" { .Number } else { .Addition }
+    let ink = Ink { tone: color, frozen: frozen && value is .Some(_) }
+    ink_text(mut out,"$label ",ink)
+    if bars {
+        gauge(mut out,value ?? 0.0,5,ink,true)
+        ink_text(mut out," ")
+    }
+    ink_text(mut out,"${process_number(utilization(value),5)}  ",ink)
+}
+
+/// Reserve the prefix, a useful preview and the elapsed column before
+/// choosing between bars, numeric samples and a status-only cell.
+priv fn cell_header(c: FeedCell, mark: str, width: u64) -> Body {
+    let line = Body {}
+    let muted = Ink { tone: .Comment }
+    ink_text(mut line," $mark ",muted)
+    ink_text(mut line,c.mode,Ink { tone: .Keyword })
+    let number = if c.number is .Some(n) { "[$n]" } else { "" }
+    ink_text(mut line," ${grid_fit(number,5,false)}   ",Ink { tone: .Type })
+    let prefix = std.text.str_width(line.text)
+    let remaining = width.saturating_sub(prefix)
+    let end = Body {}
+    let time = process_number(c.status,7)
+    let room = remaining.saturating_sub(time.len()+if c.description.is_empty() { 3u64 } else { 14u64 })
+    if room >= 22 && c.resources is .Some(r) && (r.cpu is .Some(_) || r.ram is .Some(_)) {
+        cell_meter(mut end,"CPU",r.cpu,room >= 34,c.finished)
+        cell_meter(mut end,"RAM",r.ram,room >= 34,c.finished)
+    }
+    if !c.status.is_empty() || !end.text.is_empty() {
+        ink_text(mut end,time,if c.status == "error" { Ink { tone: .Deletion } } else { muted })
+    }
+    let length = std.text.str_width(end.text)
+    let show = length > 0 && length+2 <= remaining
+    let space = if show { remaining-length-1 } else { remaining }
+    let label = if c.isolated { "${c.label} · isolated" } else { c.label.clone() }
+    if show {
+        ink_text(mut line,"${grid_fit(label,space,false)} ",muted)
+        let offset = 0u64
+        for span in end.spans { ink_text(mut line,end.text[offset..span.end],span.ink); offset = span.end }
+    } else { ink_text(mut line,ui.tokens.fit(label,space,.Right),muted) }
+    line
+}
+
+priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>, mut styles: Vec<StyledRow>, owner: u64) {
     let open = if notebook { c.expanded } else { c.classic }
     let mark = if open { "▾" } else { "▸" }
     hits.push(FeedHit { row: rows.len(), index, action: if notebook { .Cell } else { .Classic } })
     if notebook {
-        let number = if c.number is .Some(n) { "[$n]" } else { "" }
-        let kind = if c.isolated { " · isolated" } else { "" }
-        let status = if c.status.is_empty() { "" } else { "  ${c.status}" }
-        if c.resources is .Some(report) && (report.cpu is .Some(_) || report.ram is .Some(_)) {
-            let cpu = process_number(utilization(report.cpu),5)
-            let ram = process_number(utilization(report.ram),5)
-            status = "  CPU $cpu  RAM $ram  ${process_number(c.status,7)}"
-        }
-        let title = " $mark ${c.mode} ${grid_fit(number, 5, false)}   ${c.label}$kind"
-        let room = width.saturating_sub(std.text.str_width(status))
-        if room < 12 { rows.push(ui.tokens.fit(title, width, .Right)) }
-        else { rows.push("${grid_fit(title, room, false)}$status") }
+        let head = cell_header(c,mark,width)
+        styles.push(StyledRow { row: rows.len(), owner, spans: head.spans })
+        rows.push(head.text)
     } else {
         let end = c.code.find("\n") ?? c.code.len()
         let more = if end < c.code.len() { "…" } else { "" }
@@ -352,7 +400,7 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
                 rows.push(" ▸ ${single(text)}")
                 rows.push("")
             }
-            .Help => chat_tail(command_sheet(width), width, mut rows)
+            .Help => wrap_body(command_sheet(width),width,mut rows,mut f.styles,"",i)
             .Resume { caption } => {
                 let label = "── • Resumed · $caption "
                 rows.push("")
@@ -388,7 +436,7 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
             .Call { index } => {
                 let cell = f.cells[index]
                 if !notebook && cell.group is .Some(i) && !f.groups[i].open { continue }
-                cell_lines(cell, index, notebook, width, mut rows, mut f.hits)
+                cell_lines(cell, index, notebook, width, mut rows, mut f.hits, mut f.styles, i)
                 if f.reveal == .Some(index) { f.reveal_end = rows.len() }
             }
         }

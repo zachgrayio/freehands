@@ -288,12 +288,12 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     let lines = if searching { 1u64 } else if s.composer.active is .Some(i) { s.sheets[i].chat_code.line_count() } else { s.draft.line_count() }
     let help = !s.feed.lines.is_empty() && s.feed.lines[s.feed.lines.len()-1] is .Help
     let frame = chat_bounds(s.width, s.height, lines, reserved, help)
-    let tray: Vec<str> = []
+    let tray: Vec<TrayLine> = []
     if !searching && s.composer.active is .None {
         menu_rows(s.menu, frame.width, frame.available, mut tray)
         if s.choices is .Some(menu) { setting_lines(menu, mut tray) }
     } else if s.composer.active is .Some(i) && s.direct is .None && completion(s.sheets[i], e.defaults.modes.modes[i], true) is .Some(pair) {
-        tray.push("  Tab  ${pair.0}")
+        tray_item(mut tray,"  Tab  ${pair.0}")
     }
     if tray.len() > frame.available { tray.truncate(frame.available) }
     place_tray(mut frame, tray.len())
@@ -400,16 +400,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         draw_followups(mut s,queue,t,mut v)
         for _ in 0..frame.gap { v.text("") }
         draw_input(mut s, e.defaults.modes, t, mut v)
-        for line in tray {
-            let selected = line.starts_with(" › ") || line.starts_with("› ")
-            let bg = if selected { t.raised } else { t.base }
-            let instruction = line.ends_with("Esc close")
-            let split = if frame.width >= 40 && line.len() >= 19 && (selected || line.starts_with("   /")) && boundary(line, 19) { 19u64 } else { line.len() }
-            v.rich(width: .Fill, background: t.base) { mut v =>
-                v.span(line[0..split], tui.Style { foreground: if selected { t.accent.foreground } else if instruction { t.quiet.foreground } else { t.text.foreground }, bold: selected, background: bg })
-                if split < line.len() { v.span(line[split..line.len()], tui.Style { foreground: t.quiet.foreground, bold: selected, background: bg }) }
-            }
-        }
+        draw_tray(tray,t,mut v)
         draw_status(mut s, t, mut v)
         }
     }

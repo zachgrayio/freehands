@@ -32,7 +32,7 @@ test "cell process tree: parallel calls update independently and retain the last
     feed_complete(mut f, "2", "Second · exit 0 · 0.1s", "same", .None)
     feed_sample(mut f, "2", ProcessReport { cpu: .None, ram: .None })
     let summary = feed_snapshot(mut f, true)
-    assert summary.contains("CPU  2.5%  RAM  1.0%") && !summary.contains("Processes")
+    assert summary.contains("CPU ━━━━━  2.5%  RAM ━━━━━  1.0%") && !summary.contains("Processes")
     let second = f.hits[1].row
     assert feed_click(mut f, second)
     assert feed_snapshot(mut f, true).contains("Processes (1)")
@@ -91,7 +91,7 @@ test "process tree: cache unchanged sessions, open and fold by stable key, never
         receive_processes(mut page,2,move cached)
         rebuild_processes(mut page)
         assert page.total == 1 && page.visible.len() == 2
-        assert page.visible[0].cpu == "0.5%" && page.visible[0].ram == "2.0%"
+        assert process_table(page.visible[0],80).text.ends_with("0.5%     2.0% ")
         assert page.visible[1].name == "└─▸ echo samples" && page.visible[1].state == "exit 0"
         process_key(mut page,terminal.KEY_RIGHT)
         process_key(mut page,terminal.KEY_RIGHT)
@@ -125,11 +125,27 @@ test "process tree: completed samples never inflate live usage and history stays
     current.report.cpu = .Some(1.0)
     observe_foreground(mut page,move current)
     rebuild_processes(mut page)
-    assert page.visible.len() == 3 && page.visible[0].cpu == "1.0%" && page.total == 2
+    assert page.visible.len() == 3 && process_table(page.visible[0],80).text.contains("1.0%") && page.total == 2
     assert page.visible[2].name.contains("History · 1 commands")
     page.scroll = 2
     process_key(mut page,32)
     rebuild_processes(mut page)
     assert page.visible.len() == 4 && page.visible[3].name.contains("old")
     assert process_elapsed(302.0) == "5:02" && process_elapsed(3661.0) == "1h01m"
+}
+
+test "cell process tree: resize drops bars then metrics, never duration or disclosure" {
+    let f = ChatFeed {}
+    feed_start(mut f,"x","Bash","Check","date")
+    feed_sample(mut f,"x",ProcessReport { cpu: .Some(0.1),ram: .Some(101.0) })
+    feed_complete(mut f,"x","Check · exit 0 · 0.3s","",.None)
+    for (w,bars,show) in [(107u64,true,true),(68,false,true),(50,false,false)] {
+        let header = cell_header(f.cells[0],"▾",w)
+        assert header.text.starts_with(" ▾ Bash") && header.text.ends_with("0.3s")
+        assert std.text.str_width(header.text) == w
+        assert header.text.contains("━") == bars && header.text.contains("CPU") == show
+    }
+    let marks = Body {}
+    gauge(mut marks,0.1,5,Ink { tone: .Number },true)
+    assert marks.spans.len() == 2 && marks.spans[0].end == "━".len && marks.spans[1].ink.gutter
 }

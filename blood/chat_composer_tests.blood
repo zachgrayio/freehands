@@ -70,9 +70,9 @@ test "Ratatui 100x30 and 80x24: the slash tray displaces the composer, never the
     for (width,height,top,body) in [(100u64,30u64,22u64,19u64),(80u64,24u64,16u64,14u64)] {
         let frame = chat_bounds(width, height, 1, 0, false)
         assert frame.input == top && frame.body == body && frame.width == width - 4
-        let rows: Vec<str> = []
+        let rows: Vec<TrayLine> = []
         menu_rows(slash_names("/", Map.new()), frame.width, frame.available, mut rows)
-        assert rows.len() == 10 && rows[0].is_empty() && rows[1].starts_with(" › /help")
+        assert rows.len() == 10 && rows[0].body.text.is_empty() && rows[1].body.text.starts_with(" › /help")
         place_tray(mut frame, rows.len())
         assert frame.input == top-10 && frame.body == body-10
         assert frame.input + 5 + rows.len() == height - 3
@@ -91,9 +91,11 @@ test "badge measures completed draws only and forgets idle samples" {
 }
 
 test "long tray command has a separator before its description" {
-    let rows: Vec<str> = []
+    let rows: Vec<TrayLine> = []
     menu_rows(PromptMenu { choices: ["/theme phosphor-red"], descriptions: ["Ink black"] },80,10,mut rows)
-    assert rows[1] == " › /theme phosphor-red Ink black"
+    assert rows[1].body.text == " › /theme phosphor-red Ink black"
+    assert rows[1].selected && rows[1].body.spans[0].end == " › /theme phosphor-red ".len
+    assert rows[1].body.spans[1].ink.tone == .Comment
 }
 
 test "connection stats distinguish waiting, receiving, complete and interrupted responses" {
