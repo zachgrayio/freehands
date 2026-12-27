@@ -1,0 +1,293 @@
+/// src/peer/bus.rs. Protocol 2 embeds rkyv 0.8's little-endian 32-bit archive.
+/// The 192-byte Envelope is last, aligned to 8; owned strings and vectors are
+/// serialized depth-first before it. Offsets are relative to the field, not
+/// the envelope. Never cast a transport buffer to a native pointer.
+namespace freehands.peer
+
+priv const HEADER: u64 = 16
+priv const ROOT: u64 = 192
+priv const VARIANT: u64 = 56
+priv const LIMIT: u64 = 65536
+priv const PROTOCOL: u16 = 2
+
+@derive(Eq, Show, Copy)
+priv enum WireError { Size, Header, Workspace, Routing, Invalid, Privacy }
+
+@derive(Eq)
+priv struct Snapshot {
+    priv title: str = ""
+    priv phase: str = ""
+    priv task: str = ""
+    priv outbox_md: Option<str> = .None
+    priv edited: Vec<str> = []
+    priv share_transcript: bool = false
+}
+
+@derive(Eq)
+priv enum Message {
+    Hello { join: std.Uuid, reply_to: Option<std.Uuid>, epoch: u64, generation: u64, snapshot: Snapshot }
+    Status { snapshot: Snapshot }
+    Edited { epoch: u64, generation: u64, files: Vec<str>, before: str, after: str, summary: str }
+    Note { to: Option<std.Uuid>, text: str }
+    Bye { reason: Option<str> }
+    Relay { request: std.Uuid, target: std.Uuid, to: Option<std.Uuid>, text: str }
+    ContextReq { request: std.Uuid, target: std.Uuid, include_recent: bool }
+    ContextRes { request: std.Uuid, target: std.Uuid, epoch: u64, generation: u64, latest_seq: u64, snapshot: Snapshot,
+        active_paths: Vec<str>, notes: Vec<str>, excerpts: Vec<str> }
+}
+
+@derive(Eq)
+priv struct Envelope {
+    priv workspace: std.Uuid
+    priv session: std.Uuid
+    priv instance: std.Uuid
+    priv seq: u64
+    priv kind: Message
+}
+
+priv fn put_id(mut b: std.bytes.Bytes, at: u64, id: std.Uuid) {
+    b.put_u64_be(at, id.hi)
+    b.put_u64_be(at + 8, id.lo)
+}
+
+priv fn get_id(b: [u8], at: u64) -> std.Uuid {
+    std.Uuid { hi: std.bytes.load_u64_be(b, at), lo: std.bytes.load_u64_be(b, at + 8) }
+}
+
+priv fn put_optional_id(mut b: std.bytes.Bytes, at: u64, id: Option<std.Uuid>) {
+    if id is .Some(value) { b.set(at, 1); put_id(mut b, at + 1, value) }
+}
+
+priv fn flag(b: [u8], at: u64) -> bool fails { WireError } {
+    if b[at] > 1 { fail WireError.Invalid }
+    b[at] != 0
+}
+
+priv fn optional_id(b: [u8], at: u64) -> Option<std.Uuid> fails { WireError } {
+    if flag(b, at)? { .Some(get_id(b, at + 1)) } else { .None }
+}
+
+priv fn aligned(n: u64, width: u64) -> u64 { (n + width - 1) / width * width }
+
+/// Fixed variant storage is separate until all out-of-line fields are known.
+priv struct Archive {
+    priv data: std.bytes.Bytes = std.bytes.Bytes.zeroed(HEADER)
+    priv body: std.bytes.Bytes
+    priv references: Vec<(u64, u64)> = []
+}
+
+priv fn relative(at: u64, target: u64) -> u32 { (0x100000000u64 - (at - target)).to_u32() }
+
+priv fn save_text(mut data: std.bytes.Bytes, text: str) -> u64 fails { WireError } {
+    let start = data.len()
+    if text.len() > 8 {
+        if text.len() > LIMIT - ROOT - start { fail WireError.Size }
+        data.push_str(text)
+    }
+    start
+}
+
+priv fn text_cell(mut out: std.bytes.Bytes, at: u64, text: str) {
+    let n = text.len()
+    if n <= 8 {
+        out.copy_from_str(at, text, 0, n)
+        for i in n..8 { out.set(at + i, 255) }
+    } else {
+        // 10xxxxxx cannot begin a UTF-8 string. Bits 6 and 7 carry the tag.
+        out.put_u32_le(at, (128 | (n & 63) | ((n >> 6) << 8)).to_u32())
+    }
+}
+
+priv fn text_field(mut w: Archive, at: u64, text: str) fails { WireError } {
+    let pos = save_text(mut w.data, text)?
+    text_cell(mut w.body, at, text)
+    if text.len() > 8 { w.references.push((at + 4, pos + 4)) }
+}
+
+priv fn optional_text_field(mut w: Archive, at: u64, text: Option<str>) fails { WireError } {
+    if text is .Some(s) { w.body.set(at, 1); text_field(mut w, at + 4, s)? }
+}
+
+priv fn list_field(mut w: Archive, at: u64, items: Vec<str>) fails { WireError } {
+    if items.len() > (LIMIT - ROOT - w.data.len()) / 8 { fail WireError.Size }
+    let positions: Vec<u64> = []
+    for text in items { positions.push(save_text(mut w.data, text)?) }
+    let table = aligned(w.data.len(), 4)
+    let end = table + 8 * items.len()
+    if end > LIMIT - ROOT { fail WireError.Size }
+    w.data.resize(end, 0)
+    for i in 0..items.len() {
+        let slot = table + i * 8
+        text_cell(mut w.data, slot, items[i])
+        if items[i].len() > 8 { w.data.put_u32_le(slot + 4, relative(slot, positions[i])) }
+    }
+    w.references.push((at, table))
+    w.body.put_u32_le(at + 4, items.len().to_u32())
+}
+
+priv fn snapshot_field(mut w: Archive, at: u64, s: Snapshot) fails { WireError } {
+    text_field(mut w, at, s.title)?
+    text_field(mut w, at + 8, s.phase)?
+    text_field(mut w, at + 16, s.task)?
+    optional_text_field(mut w, at + 24, s.outbox_md)?
+    list_field(mut w, at + 36, s.edited)?
+    if s.share_transcript { w.body.set(at + 44, 1) }
+}
+
+priv fn put_rpc(mut w: Archive, tag: u8, request: std.Uuid, target: std.Uuid) {
+    w.body.set(0, tag)
+    put_id(mut w.body, 1, request)
+    put_id(mut w.body, 17, target)
+}
+
+priv fn encode(e: Envelope) -> std.bytes.Bytes fails { WireError } {
+    let w = Archive { body: std.bytes.Bytes.zeroed(ROOT - VARIANT) }
+    match e.kind {
+        .Hello { join, reply_to, epoch, generation, snapshot } => {
+            put_id(mut w.body, 1, join)
+            put_optional_id(mut w.body, 17, reply_to)
+            w.body.put_u64_le(40, epoch)
+            w.body.put_u64_le(48, generation)
+            snapshot_field(mut w, 56, snapshot)?
+        }
+        .Status { snapshot } => { w.body.set(0, 1); snapshot_field(mut w, 4, snapshot)? }
+        .Edited { epoch, generation, files, before, after, summary } => {
+            w.body.set(0, 2)
+            w.body.put_u64_le(8, epoch)
+            w.body.put_u64_le(16, generation)
+            list_field(mut w, 24, files)?
+            text_field(mut w, 32, before)?
+            text_field(mut w, 40, after)?
+            text_field(mut w, 48, summary)?
+        }
+        .Note { to, text } => { w.body.set(0, 3); put_optional_id(mut w.body, 1, to); text_field(mut w, 20, text)? }
+        .Bye { reason } => { w.body.set(0, 4); optional_text_field(mut w, 4, reason)? }
+        .Relay { request, target, to, text } => {
+            put_rpc(mut w, 5, request, target)
+            put_optional_id(mut w.body, 33, to)
+            text_field(mut w, 52, text)?
+        }
+        .ContextReq { request, target, include_recent } => {
+            put_rpc(mut w, 6, request, target)
+            if include_recent { w.body.set(33, 1) }
+        }
+        .ContextRes { request, target, epoch, generation, latest_seq, snapshot, active_paths, notes, excerpts } => {
+            put_rpc(mut w, 7, request, target)
+            w.body.put_u64_le(40, epoch)
+            w.body.put_u64_le(48, generation)
+            w.body.put_u64_le(56, latest_seq)
+            snapshot_field(mut w, 64, snapshot)?
+            list_field(mut w, 112, active_paths)?
+            list_field(mut w, 120, notes)?
+            list_field(mut w, 128, excerpts)?
+        }
+    }
+    let root = aligned(w.data.len(), 8)
+    for (at, target) in w.references { w.body.put_u32_le(at, relative(root + VARIANT + at, target)) }
+    w.data.resize(root + VARIANT, 0)
+    put_id(mut w.data, root, e.workspace)
+    put_id(mut w.data, root + 16, e.session)
+    put_id(mut w.data, root + 32, e.instance)
+    w.data.put_u64_le(root + 48, e.seq)
+    w.data.push_bytes(w.body.view_of())
+    w.data.copy_from_str(0, "FHIO", 0, 4)
+    w.data.put_u16_le(4, PROTOCOL)
+    w.data.put_u32_le(8, (root + ROOT - HEADER).to_u32())
+    w.data
+}
+
+/// Every referenced allocation must precede the root and follow its siblings.
+/// Consume each once, so a corrupt vector cannot amplify one string N times.
+priv fn pointee(b: [u8], base: u64, field: u64) -> u64 fails { WireError } {
+    let distance = 0x100000000u64 - std.bytes.load_u32_le(b, field).to_u64()
+    if distance > base { fail WireError.Invalid }
+    base - distance
+}
+
+priv fn read_text(b: [u8], at: u64, mut cursor: u64, limit: u64) -> str fails { WireError } {
+    if (b[at] & 192) != 128 {
+        let end = std.bytes.find_byte(b, at, at + 8, 255)
+        return std.text.from_utf8_slice(b[at..end]) ?? fail WireError.Invalid
+    }
+    let word = std.bytes.load_u32_le(b, at).to_u64()
+    let n = (word & 63) | ((word >> 8) << 6)
+    let start = pointee(b, at, at + 4)?
+    if start != cursor || n <= 8 || start + n > limit { fail WireError.Invalid }
+    cursor += n
+    std.text.from_utf8_slice(b[start..cursor]) ?? fail WireError.Invalid
+}
+
+priv fn read_optional(b: [u8], at: u64, mut cursor: u64) -> Option<str> fails { WireError } {
+    if !flag(b, at)? { return .None }
+    .Some(read_text(b, at + 4, mut cursor, b.len - ROOT)?)
+}
+
+priv fn read_list(b: [u8], at: u64, mut cursor: u64) -> Vec<str> fails { WireError } {
+    let table = pointee(b, at, at)?
+    let count = std.bytes.load_u32_le(b, at + 4).to_u64()
+    let end = table + count * 8
+    if table < cursor || table % 4 != 0 || end > b.len - ROOT { fail WireError.Invalid }
+    let items: Vec<str> = []
+    for i in 0..count { items.push(read_text(b, table + 8 * i, mut cursor, table)?) }
+    if aligned(cursor, 4) != table { fail WireError.Invalid }
+    cursor = end
+    items
+}
+
+priv fn read_snapshot(b: [u8], at: u64, mut cursor: u64) -> Snapshot fails { WireError } {
+    let title = read_text(b, at, mut cursor, b.len - ROOT)?
+    let phase = read_text(b, at + 8, mut cursor, b.len - ROOT)?
+    let task = read_text(b, at + 16, mut cursor, b.len - ROOT)?
+    let outbox_md = read_optional(b, at + 24, mut cursor)?
+    if outbox_md is .Some(note) && note.len() > 1024 { fail WireError.Privacy }
+    let edited = read_list(b, at + 36, mut cursor)?
+    Snapshot { title, phase, task, outbox_md, edited, share_transcript: flag(b, at + 44)? }
+}
+
+priv fn receive(b: [u8], workspace: std.Uuid, recipient: std.Uuid, rpc: bool) -> Envelope fails { WireError } {
+    if b.len < HEADER + ROOT || b.len > LIMIT || b.len % 8 != 0 { fail WireError.Size }
+    if !std.bytes.eq(b[0..4], b"FHIO") || std.bytes.load_u32_le(b, 4) != PROTOCOL.to_u32() ||
+        std.bytes.load_u32_le(b, 8).to_u64() != b.len - HEADER || std.bytes.load_u32_le(b, 12) != 0 { fail WireError.Header }
+    let root = b.len - ROOT
+    if get_id(b, root) != workspace { fail WireError.Workspace }
+    let at = root + VARIANT
+    let tag = b[at]
+    if tag > 7 { fail WireError.Invalid }
+    if (tag >= 5) != rpc || rpc && get_id(b, at + 17) != recipient { fail WireError.Routing }
+    let cursor = HEADER
+    let kind: Message = match tag {
+        0 => .Hello { join: get_id(b, at + 1), reply_to: optional_id(b, at + 17)?, epoch: std.bytes.load_u64_le(b, at + 40),
+            generation: std.bytes.load_u64_le(b, at + 48), snapshot: read_snapshot(b, at + 56, mut cursor)? }
+        1 => .Status { snapshot: read_snapshot(b, at + 4, mut cursor)? }
+        2 => {
+            let files = read_list(b, at + 24, mut cursor)?
+            let before = read_text(b, at + 32, mut cursor, root)?
+            let after = read_text(b, at + 40, mut cursor, root)?
+            let summary = read_text(b, at + 48, mut cursor, root)?
+            .Edited { epoch: std.bytes.load_u64_le(b, at + 8), generation: std.bytes.load_u64_le(b, at + 16), files, before, after, summary }
+        }
+        3 => {
+            let text = read_text(b, at + 20, mut cursor, root)?
+            if text.is_empty() || text.len() > 1024 { fail WireError.Invalid }
+            .Note { to: optional_id(b, at + 1)?, text }
+        }
+        4 => .Bye { reason: read_optional(b, at + 4, mut cursor)? }
+        5 => .Relay { request: get_id(b, at + 1), target: recipient, to: optional_id(b, at + 33)?, text: read_text(b, at + 52, mut cursor, root)? }
+        6 => .ContextReq { request: get_id(b, at + 1), target: recipient, include_recent: flag(b, at + 33)? }
+        7 => {
+            let snapshot = read_snapshot(b, at + 64, mut cursor)?
+            let active_paths = read_list(b, at + 112, mut cursor)?
+            let notes = read_list(b, at + 120, mut cursor)?
+            let excerpts = read_list(b, at + 128, mut cursor)?
+            let size: u64 = 0
+            for text in excerpts { size += text.len() }
+            if size > 8192 { fail WireError.Privacy }
+            .ContextRes { request: get_id(b, at + 1), target: recipient, epoch: std.bytes.load_u64_le(b, at + 40),
+                generation: std.bytes.load_u64_le(b, at + 48), latest_seq: std.bytes.load_u64_le(b, at + 56),
+                snapshot, active_paths, notes, excerpts }
+        }
+        _ => fail WireError.Invalid
+    }
+    if aligned(cursor, 8) != root { fail WireError.Invalid }
+    Envelope { workspace, session: get_id(b, root + 16), instance: get_id(b, root + 32), seq: std.bytes.load_u64_le(b, root + 48), kind }
+}

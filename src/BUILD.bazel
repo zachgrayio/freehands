@@ -3,7 +3,7 @@ load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("//bazel:host_test.bzl", "host_test")
 load("//code_modes:providers.bzl", "MODES")
 
-exports_files(["session/models.json"], visibility = ["//blood:__pkg__"])
+exports_files(["session/models.json", "peer/archive.hex"], visibility = ["//blood:__pkg__"])
 
 filegroup(
     name = "request_templates",
@@ -16,7 +16,7 @@ filegroup(
     crate_name = "freehands",
     rustc_env = {"FREEHANDS_BUNDLED_MODES": ",".join(MODES)},
     srcs = glob(["**/*.rs"]),
-    compile_data = [":request_templates", "session/models.json"],
+    compile_data = [":request_templates", "session/models.json", "peer/archive.hex"],
     crate_features = [] if headless else crate_data()["crate_features"],
     aliases = aliases(),
     deps = (["//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True)) if headless else all_crate_deps(normal = True),
