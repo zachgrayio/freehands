@@ -5,12 +5,11 @@ The native host is **not** the release binary. Use a disposable workspace and pr
 Run these from the repository root:
 
 ```sh
-bazel test //blood:test //blood:workers_test
+bazel test //blood:test
 bazel test //tests:blood_acp //tests:blood_state //tests:blood_mcp //tests:blood_protocol //tests:blood_peer_stress
 bazel run //blood:freehands -- worktree list  # status, active and recent sessions
 bazel run //blood:freehands -- sessions list --all
 bazel run //blood:freehands -- sessions export ID --html
-bazel run //blood:freehands -- sessions check ID   # inspect SELF recovery, no writes
 bazel run //blood:freehands -- code_mode list      # manifest-only
 bazel run //blood:freehands -- code_mode check ID  # launches a trusted worker
 bazel run //blood:freehands -- --all        # terminal browser
@@ -70,38 +69,29 @@ workers. `code_mode check` executes installed programs as the current user;
 only check trusted providers. Pending mise registrations are listed, never
 installed or executed by discovery.
 
-### Run a direct notebook
+### Test the native bundle
 
 `//blood:freehands` alone has no bundled workers. To try the same payload used
-by `//blood:workers_test` on a Unix host:
+by `//blood:test` on a Unix host:
 
 ```sh
 bazel build //tools/distribution:blood_archive
 preview=$(mktemp -d)
 tar -xf "$(bazel cquery --output=files //tools/distribution:blood_archive)" -C "$preview"
-printf '%s\n' '[{"action":"eval","code":"const x = 21"},{"action":"eval","code":"x * 2"}]' |
-  "$preview/freehands" --home "$preview/profile" notebook javascript
+"$preview/freehands" --home "$preview/profile" code_mode check javascript
 ```
 
-`notebook NAME` reads a JSON array of up to 512 cells (8 MiB) before running any.
-It emits one JSON line with `completed` metadata and `output` per finished cell.
-`eval` shares a live interpreter when supported, `inspect` uses a fresh process,
-and `stack` and `pop` require the corresponding capabilities. One batch owns a
-new temporary working directory and session. **This is not a sandbox**: only
-run trusted code and workers. Files outside the directory can be modified. The
-preview does not admit managed jobs, enforce editing declarations, or save
-notebook state. It aborts the worker group on exit or protocol failure rather
-than retrying a possibly side-effecting cell.
-
-The native archive smoke test checks the pending catalog and probes each bundled
-worker before actually evaluating cells. It checks JavaScript stack depth,
-inspection isolation, and DuckDB null cells, not just exit codes.
+The test probes all seven workers, exercises live and isolated interpreters,
+checks SQL nulls, bindings, stack depths and file changes, then drives the
+shipped `exec --json --sync` against an offline WebSocket fixture. The host
+writes the same SELF documents used by interactive sessions. No test-only
+command or alternate request format is required.
 
 `guidance.blood` builds the exec, TUI and ACP workspace context from the saved
 trust decision for the physical project root. Personal guidance is always
 considered. Only trusted projects contribute nested AGENTS.md and CLAUDE.md
 files and local skills or commands. Manual skills remain in the command
-index without advertising their bodies. The command picker is not ported yet.
+index without advertising their bodies. Use the slash menu for manual commands.
 
 ### Interactive chat and notebooks
 
@@ -176,71 +166,6 @@ successful build of this preview. Check behavioral compatibility in particular:
 * Interactive editing, streaming timeline, rendering and OS integrations on
   Linux, macOS and Windows; actual packages, install and provider checks.
 
-### Disposable notebook snapshots
-
-`notebook NAME --changes` adds a `changes` array to each completed cell, with
-`path`, Git-style `status`, a display `patch` and a `declared` flag.
-Cells may include `"editing":["relative/path"]`. Declarations are checked
-before starting the batch and before each cell. They describe intended writes,
-not permissions: an undeclared change is still reported. This opt-in works inside the
-new temporary `work/` only. Worker state lives under `session/`, and Git objects
-in `objects/`. All three are removed on normal exit. The host creates a baseline
-and a commit after each cell, including unsuccessful cells; it does not retry a
-cell if capture fails. This is a comparison of successive states, **not** proof
-of which process wrote a file. No project checkout or live undo history is used.
-
-The capture honors nested `.gitignore` rules and the default snapshot excludes.
-It skips new files over 1 MiB for the batch; files already captured stay tracked
-through ignore changes. The preview refuses scans beyond 64 levels, 100,000
-entries or 64 MiB of regular file data per scan. Patches over the display budget
-are marked omitted; they are not restore inputs. Nested Git repositories are
-not represented as submodule commits. Unlike the interactive host, the disposable runner
-does not retain history for undo.
-
-### Local model turns
-
-`ask MODEL --port N` sends a UTF-8 prompt from stdin to a **trusted local**
-Responses server at `http://127.0.0.1:N/v1/responses`. It does not use the
-profile's sign-in, send an API key, follow redirects, or write session history by default.
-This disposable HTTP fixture stays local. For verified remote WebSockets use
-`exec`, `tui` or `acp`. Neither protocol is Chat Completions.
-
-```sh
-printf '%s\n' 'Explain why leaves change color.' | \
-  bazel run //blood:freehands -- ask local-model --port 8080
-```
-
-The default has no tools. **`--allow-tool NAME` authorizes the server to run
-arbitrary code as you.** Only use it with a trusted provider and server. Use the
-extracted preview above for bundled code modes. Each turn uses a temporary
-working directory, not a sandbox. A persistent interpreter can span multiple
-model requests within that turn. No managed jobs or project access controls
-are provided. A completed call's output (up to 64 KiB) is returned to the model.
-
-The host sends `store:false` history, strips server-only IDs, preserves call IDs,
-and accepts calls only from a correlated `response.completed` event after
-validating the whole batch. It does not retry incomplete streams or calls.
-Responses are capped at 32 MiB (also subject to the HTTP package's SSE limits),
-with at most 32 requests and 128 calls per turn. `//blood:workers_test` runs a
-local fixture through the extracted executable and two real JavaScript cells,
-including response streaming, history replay and persistent bindings.
-
-Add `--save` to record the turn in a **new** SELF session. The host prints its
-UUID to stderr. The caller's directory is the session's listing location;
-worker files are still temporary and are not saved or restored. This option
-persists prompts, model responses, code and worker output in the selected
-profile. Use `--home DIR` to keep experiments separate.
-
-The writer creates a private directory and owns `session.lock` until exit.
-`session.json` is published only after the initial public journal and private
-transcript mirrors. Each batch of calls gets a `pending.json` anchored to the
-previous `last_good.json` before execution. Both paired checkpoints are
-published before clearing pending. A detected edit stops the turn rather than
-adopting a different history. This disposable `ask` fixture does not resume
-existing sessions, merge live edits, or estimate prices. `sessions check`
-can inspect a saved session without writing it. The archive test also reads,
-checks and exports the new session.
-
 ### Compatibility tests and registry commands
 
 `//tests:blood_acp`, `//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
@@ -275,7 +200,7 @@ OPENAI_API_KEY=local-test-only OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$previe
   --auth api --memory self --tool javascript --self-continuation=true exec 'Task'
 ```
 
-Unlike the disposable `ask` fixture, `exec` permits **unsandboxed execution in
+`exec` permits **unsandboxed execution in
 the current directory** and writes a new locked session. Use a disposable
 checkout and separate `FREEHANDS_HOME`. As in Rust, `exec` and `acp` send
 `OPENAI_API_KEY` as a bearer token and `session_id` during each WebSocket
@@ -330,7 +255,7 @@ CLI compatibility target separately. The original tests cover configuration,
 exported trees and empty-PATH worker calls, including a PCRE pipeline.
 
 `exec` handles worker-protocol spawn, poll, await and cancel, with an eight-job
-limit per live provider. Disposable `ask` and `notebook` still disallow jobs.
+limit per live provider.
 On Unix each job has a `--internal-job` supervisor with the same stdin lease,
 startup and completion frames, timeout grace and child accounting as the
 reference. Linux also adopts detached descendants. Windows uses the runtime's

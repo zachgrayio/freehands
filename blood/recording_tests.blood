@@ -1,9 +1,6 @@
 namespace freehands
 
-test "recording is opt-in and never reopens an existing directory" {
-    assert !parse(["ask", "fixture", "--port", "1"])?.save
-    assert parse(["ask", "fixture", "--port", "1", "--save"])?.save
-    assert (try parse(["sessions", "list", "--save"])) is .Err
+test "recording never reopens an existing directory" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         fixture(FIRST, "/repo", 3)?
         for id in [FIRST, "../not-a-session", ""] {
@@ -44,14 +41,13 @@ test "recorded calls recover once before dispatch and across both mirror renames
         let prefix = begin_save(writer, "hi")?
         let pending = std.path.join(writer.dir, "pending.json")
         let response = model_output(MODEL_CALL)?
-        let p = plugin(MANIFEST, "demo")?
-        let accepted = reply(response, [], .Some(p))?
+        let accepted = envelope(response, [])?
         begin_response(writer, mut prefix, response, accepted)?
         let interrupted = load_history(writer.dir)?
         assert interrupted.repaired == 1 && interrupted.items.len() == 3 && paired(interrupted.items)
         assert field(interrupted.items[1], "id") == "hidden"
         assert field(interrupted.items[2], "output") == "[interrupted before completion]"
-        let result = result_item("c", CellResult { completed: Completed { status: 0 }, output: "42" })
+        let result = tool_output("c", "42\n[cell 0]")
         prefix.items.push(result)
         let saved_batch = std.sys.Fs.read_text(pending)?
         let path = std.path.join(writer.dir, "transcript.json")
@@ -80,12 +76,12 @@ test "conflicting live edits are preserved before dispatch and while calls are o
         let edited = "[{\"role\":\"user\"}]"
         std.sys.write_text(path, edited)?
         let response = model_output(MODEL_CALL)?
-        let accepted = reply(response, [], .Some(plugin(MANIFEST, "demo")?))?
+        let accepted = envelope(response, [])?
         assert (try begin_response(writer, mut prefix, response, accepted)) is .Err(_)
         assert !std.sys.Fs.exists(pending)? && prefix.items.len() == 1
         std.sys.write_text(path, initial)?
         begin_response(writer, mut prefix, response, accepted)?
-        prefix.items.push(result_item("c", CellResult { completed: Completed { status: 0 }, output: "ok" }))
+        prefix.items.push(tool_output("c", "ok\n[cell 0]"))
         std.sys.write_text(path, edited)?
         assert (try finish_response(writer, mut prefix, UsageTotals {})) is .Err(_)
         assert std.sys.Fs.read_text(path)? == edited && std.sys.Fs.exists(pending)?
@@ -102,7 +98,7 @@ test "recording exports only public messages; model-only state stays out of jour
             {"type":"reasoning","encrypted_content":"private-token"},
             {"type":"message","role":"assistant","content":[{"text":"hello world"}]}
             """)?
-        let accepted = reply(response, [], .None)?
+        let accepted = envelope(response, [])?
         begin_response(writer, mut prefix, response, accepted)?
         finish_response(writer, mut prefix, UsageTotals { calls: 1 })?
         let md = export_session("/home", inventory("/home", .None)?[0], false)?

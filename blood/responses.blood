@@ -96,35 +96,6 @@ priv fn model_update(mut s: StreamState, event: std.json.Value, steering: bool =
     }
 }
 
-/// The only address admitted by this preview is the caller-selected local
-/// model. No DNS, redirects, inherited API key, account file or remote TLS.
-priv fn local_response(port: u16, body: str) -> (std.json.Value, bool) needs {
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio,
-} fails { ModelError, std.sys.IoError } {
-    if body.len() > 32 << 20 { fail ModelError.Limit }
-    provide { http.TlsNone } {
-        let req = http.ClientRequest.post("http://127.0.0.1:$port/v1/responses")
-            .with_json_body(body)
-            .with_timeout(http.ClientTimeout { headers_ms: 90_000, idle_ms: 90_000, total_ms: 600_000 })
-        let config = http.StreamConfig { max_body_bytes: .Some(32 << 20) }
-        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 15, nsec: 0 })) ?? fail ModelError.Connect
-        let stream = http.HttpStream.open_fd(move fd, req, config) ?? fail ModelError.Transport
-        defer http.HttpStream.close(move stream)
-        if !stream.is_ok() { fail ModelError.Http { status: stream.status() } }
-        let sse = http.SseParser.new()
-        let state = StreamState {}
-        loop {
-            let event = stream.next_sse(mut sse) ?? fail ModelError.Transport
-            let frame = event ?? fail ModelError.Truncated
-            match model_event(mut state, frame.data)? {
-                .Ignore => ()
-                .Text { delta } => std.sys.Stdio.write_out(terminal.sanitize(delta))?
-                .Complete { response } => return (response, state.streamed)
-            }
-        }
-    }
-}
-
 /// src/agent/transport: a plain, initial input rejection is not a generation.
 /// Context overflow belongs to compaction, never to transcript rollback.
 priv fn rejection_message(event: std.json.Value) -> str {

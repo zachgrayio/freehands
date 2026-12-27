@@ -199,7 +199,7 @@ priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) needs
     }
 }
 
-priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+priv fn provider_cli(home: str, name: str) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock,
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
@@ -220,7 +220,6 @@ priv fn provider_cli(home: str, name: str, run_cells: bool, report: bool) -> u8 
         }
         defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
         let cwd = std.sys.Fs.resolve(dir)?
-        if run_cells { return notebook_cli(mode, cwd, report)? }
         for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
             if kind == .Draft && !mode.capabilities.diagnostics { continue }
             if (try probe(mode, kind, cwd)) is .Err(error) {

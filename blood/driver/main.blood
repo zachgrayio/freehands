@@ -17,7 +17,7 @@ priv fn execute(program: str, args: Vec<str>, cwd: str, env: Vec<str>) needs { s
     let _ = std.sys.Process.run(cmd)?
 }
 
-priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let manifest = Map.new<str, str>()
     if std.sys.Env.var_non_empty("RUNFILES_MANIFEST_FILE") is .Some(path) {
         let contents = std.sys.Fs.read_text(path) ?? fail std.sys.IoError { kind: .Invalid, path }
@@ -33,14 +33,6 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     let tar = if std.os.target() is .Windows {
         std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? "C:\\Windows", "System32/tar.exe")
     } else { "tar" }
-    if operation == "workers" {
-        let unpack = std.sys.command(tar)
-        unpack.args = ["-xf", archive]
-        unpack.cwd = dir.clone()
-        let _ = std.sys.Process.run(unpack)?
-        smoke(dir, args)?
-        return
-    }
     let compiler = input(args[2], manifest)?
     // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
     let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
@@ -72,7 +64,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
         execute(tar, ["-xf", compiler], dir, env)?
         for i in sources..args.len() {
             let src = input(args[i], manifest)?
-            let name = std.path.file_name(src) ?? fail invalid(src)
+            let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
             let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, std.path.join(cwd, name))?
         }
         let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
@@ -103,9 +95,20 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
         sources += 1
     }
     if operation == "test" {
-        env.push("FH_TEST_HOST=${input(args[4], manifest)?}")
+        // The native runner otherwise sets an independent 30 s limit per
+        // case. Bazel owns the watchdog for the whole target, including setup.
+        if std.sys.Env.var_non_empty("TEST_TIMEOUT") is .Some(seconds) {
+            env.push("BLOOD_TEST_TIMEOUT_MS=${seconds}000")
+        }
+        let bundle = std.path.join(dir, "bundle")
+        std.sys.Fs.make_dir_all(bundle)?
+        execute(tar, ["-xf", input(args[4], manifest)?], bundle, env)?
+        let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
+        env.push("FH_TEST_BUNDLE=$bundle")
+        env.push("FH_TEST_HOST=${std.path.join(bundle, "freehands$suffix")}")
         env.push("FH_TEST_TREE=${input(args[sources], manifest)?}")
-        env.push("FH_TEST_JS=${input(args[sources + 1], manifest)?}")
+        env.push("FH_TEST_JS=${std.path.join(bundle, "freehands_javascript$suffix")}")
+        env.push("FH_TEST_MODES=${args[sources + 1]}")
         env.push("FH_TEST_ARCHIVE=${input(args[sources + 2], manifest)?}")
         env.push("FH_TEST_CORE=${input(args[sources + 3], manifest)?}")
         env.push("FH_TEST_REFERENCE=${input(args[sources + 4], manifest)?}")
@@ -137,14 +140,13 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     execute(compiler, ["load", "--stage-only", "."], cwd, env)?
     if operation == "test" {
         execute(compiler, ["test", "freehands/", "pkg/rustls/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
-        execute(input(args[4], manifest)?, ["--home", dir.clone(), "sessions", "list", "--all"], cwd, env)?
     } else {
         execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?
     }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Net.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
         let args = std.os.args()
         if args.len() < 5 { return 2 }
         let tmp = std.sys.Env.var_non_empty("TEST_TMPDIR") ?? std.sys.temp_dir()

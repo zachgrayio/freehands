@@ -45,7 +45,7 @@ test "interrupted tool after an accepted edit recovers the full edited base only
         assert apply_edits(writer.dir, mut prefix)?
         publish_history(writer.dir, mut prefix)?
         let response = model_output(MODEL_CALL)?
-        let accepted = reply(response, [], .Some(plugin(MANIFEST, "demo")?))?
+        let accepted = envelope(response, [])?
         begin_response(writer, mut prefix, response, accepted, true)?
         let pending = std.path.join(writer.dir, "pending.json")
         let batch = std.json.decode<Pending>(std.sys.Fs.read_text(pending)?)?

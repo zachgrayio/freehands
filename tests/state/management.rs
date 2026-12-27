@@ -25,6 +25,36 @@ fn success(run: Output) -> String {
     String::from_utf8(run.stdout).expect("command stdout should be valid UTF-8")
 }
 
+#[test]
+fn version_and_retired_commands_never_touch_a_profile() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("unused");
+    let run = |args: &[&str]| {
+        Command::new(crate::host::executable())
+            .current_dir(tmp.path())
+            .env("FREEHANDS_HOME", &home)
+            .env_remove("OPENAI_API_KEY")
+            .args(args)
+            .output()
+    };
+    for flag in ["--version", "-V"] {
+        let output = run(&[flag])?;
+        assert!(output.stderr.is_empty());
+        assert_eq!(success(output).trim_end(), "freehands 0.1.0");
+    }
+    for args in [
+        &["ask", "fixture", "--save"][..],
+        &["notebook", "javascript"],
+        &["sessions", "check", "123"],
+    ] {
+        let output = run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!home.exists());
+    Ok(())
+}
+
 #[tokio::test]
 async fn lists_by_folder_and_exports_journal_including_tool_output_and_patches()
 -> anyhow::Result<()> {

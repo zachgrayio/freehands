@@ -35,6 +35,9 @@ priv fn probe(dir: str, home: str, ids: Vec<str>, all: bool) needs { std.sys.Pro
     }
     cmd.env = .Some(env)
     if ids.len() > 1 {
+        cmd.args = ["--version"]
+        let version = std.sys.Process.run(cmd)?
+        if version.stdout.trim_end() != "freehands 0.1.0" || !version.stderr.is_empty() { fail invalid("Unexpected host version: ${version.stdout} ${version.stderr}") }
         cmd.args = ["code_mode", "list"]
         let listing = std.sys.Process.run(cmd)?
         let expected = ids.clone()

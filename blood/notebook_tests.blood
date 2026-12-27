@@ -23,21 +23,16 @@ test "catalog sorts installed modes and never selects optional or shadowed mise 
     }
 }
 
-test "notebook requests are explicit and never accept host paths, env or unsupported operations" {
-    assert parse(["notebook", "sql"])?.command == .Notebook
-    assert parse(["notebook", "sql", "--changes"])?.changes
-    assert (try parse(["sessions", "--changes"])) is .Err
+test "worker arguments never accept host paths, env or unsupported operations" {
     assert parse(["code-mode", "list"])?.command == .Providers
-    assert (try parse(["notebook", "auto"])).ok() is .None
-    let caps = Capabilities { persistent: true, inspect: true, stack: true, pop: true }
-    let input = """
-        [{"action":"eval","code":"a = 1"},{"action":"inspect","code":"a"},{"action":"stack"},{"action":"pop"}]
-        """
-    assert batch(caps, input)?.len() == 4
-    assert (try batch(Capabilities {}, input)) is .Err(WireError.Invalid)
-    for bad in ["[]", "[{}]", "[{\"action\":\"eval\"}]", input.replace("stack", "check"),
-        input.replace("a = 1", "x\",\"env\":[],\"output\":\"dir"), input.replace("pop\"", "pop\",\"code\":\"x\"")] {
-        assert (try batch(caps, bad)).ok() is .None
+    let p = plugin("$MANIFEST\n[capabilities]\npersistent = true\ninspect = true\nstack = true\npop = true", "demo")?
+    let r = Route { modes: [p], auto: false }
+    for text in [r#"{"action":"eval","code":"a = 1"}"#, r#"{"action":"inspect","code":"a"}"#, r#"{"action":"stack"}"#, r#"{"action":"pop"}"#] {
+        assert arguments(r, Invocation { id: "1", name: "demo", arguments: text.clone() }) is .Run { .. }
+    }
+    for bad in ["[]", "{}", r#"{"action":"eval"}"#, r#"{"action":"check"}"#,
+        r#"{"action":"eval","code":"a","env":[],"output":"dir"}"#, r#"{"action":"pop","code":"x"}"#] {
+        assert arguments(r, Invocation { id: "1", name: "demo", arguments: bad.clone() }) is .Invalid { .. }
     }
 }
 

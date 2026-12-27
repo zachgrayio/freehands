@@ -17,13 +17,6 @@ priv fn close_recording(move r: Recording) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move lock)
 }
 
-priv fn finish_recording(move recording: Option<Recording>) needs { std.sys.Fs } {
-    match move recording {
-        .Some(r) => close_recording(move r)
-        .None => ()
-    }
-}
-
 priv fn now_ms() -> u64 needs { std.sys.Clock } {
     std.num.max(0i64, std.sys.Clock.wall().ns / 1_000_000).to_u64()
 }
