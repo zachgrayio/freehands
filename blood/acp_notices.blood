@@ -4,6 +4,7 @@
 namespace freehands
 
 priv linear struct Subscription {
+    priv console: bool
     priv sid: str
     priv repo: Option<Snapshots>
     priv cursor: PeerTurns
@@ -68,6 +69,32 @@ priv fn drop_subscription(move s: Subscription) {
 
 priv fn observe_notices(move s: Subscription) needs { std.sys.Fs, std.os.Libc } {
     defer drop_subscription(move s)
+    if s.console {
+        // A chat switch joins this thread on the renderer. Never block it
+        // on a full UI queue, and never skip a revision carrying history.
+        loop {
+            let view = (s.input.recv() ?? return).clone()
+            loop {
+                match s.output.try_send(.Peers { sid: s.sid.clone(), view: view.clone() }) {
+                    .Ok => break
+                    .Err(.Closed { .. }) => return
+                    .Err(.Full { .. }) => ()
+                }
+                // Coalesce live updates while the renderer catches up. A
+                // full revision replaces the last, a status-only update
+                // still carries the latest undelivered activity snapshot.
+                match s.input.recv_timeout(20_000_000) {
+                    .Err(.Closed) => return
+                    .Err(.Timeout) => ()
+                    .Ok(next) => {
+                        let archive = view.archive.clone()
+                        view = next.clone()
+                        if view.archive is .None { view.archive = archive }
+                    }
+                }
+            }
+        }
+    }
     let view = (s.input.recv() ?? return).clone()
     loop {
         if s.cursor.retry == 0 {
@@ -91,12 +118,12 @@ priv fn observe_notices(move s: Subscription) needs { std.sys.Fs, std.os.Libc } 
     }
 }
 
-priv fn attach_notices(mut lane: Lane, out: std.sync.Sink<TurnEvent>, move input: std.sync.Channel<freehands.peer.PeerView>) needs {
+priv fn attach_notices(mut lane: Lane, out: std.sync.Sink<TurnEvent>, move input: std.sync.Channel<freehands.peer.PeerView>, console: bool = false) needs {
     std.sys.Fs, std.sys.Threads, std.sys.Env, std.sys.Clock, std.os.Libc,
 } {
     let since = std.sys.Clock.wall().ns.to_f64() / 1e9
-    let repo = snapshots(lane.record, std.sys.Env.vars())
-    let sub = Subscription { sid: lane.record.meta.id.clone(), cursor: PeerTurns { since }, repo, input: move input, output: out.share() }
+    let repo: Option<Snapshots> = if console { .None } else { snapshots(lane.record, std.sys.Env.vars()) }
+    let sub = Subscription { console, sid: lane.record.meta.id.clone(), cursor: PeerTurns { since }, repo, input: move input, output: out.share() }
     match std.sys.Thread.spawn(move sub, std.sys.Thread.Options {}, observe_notices) {
         .Ok(thread) => {
             if move std.mem.replace(mut lane.notices, .Some(move thread)) is .Some(old) { std.sys.Thread.join(move old) }

@@ -5,6 +5,10 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
 } {
     match move msg {
         .Frame { .. } => return .None
+        .Peers { sid, view } => {
+            if sid != s.sid { return .None }
+            drawer_update(mut s.drawer, move view)
+        }
         .Line { text } => { feed_push(mut s.feed, text); s.streaming = .None }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
         .Steered { text } => { feed_push(mut s.feed, "› $text"); s.streaming = .None; s.notice = "" }
@@ -77,7 +81,7 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
+priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
     s.width = v.width().to_u64()
     if s.worksheet is .Some(i) {
         s.tabs = visible_tabs(s, e.defaults.modes, i, v.width().to_u64(), v.height().to_u64())
@@ -86,6 +90,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
     let t = appearance(s.theme, v.color_depth())
+    if s.drawer.open { draw_activity(mut s.drawer, t, mut v); return }
     if s.processes.open { draw_processes(mut s.processes, s.started is .Some(_), t, mut v); return }
     if s.transcript.take() is .Some(page) {
         let active = page
@@ -110,7 +115,8 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     }
     let height = v.height().to_u64()
     let count = std.num.min(height / 2, s.draft.line_count())
-    let page = height.saturating_sub(count + 1)
+    let body = height.saturating_sub(count + 1)
+    let page = body - drawer_layout(mut s.drawer, s.width, body)
     let document = dock_layout(mut s.dock, s.notebook, s.width, page)
     let width = std.num.max(1u64, document.saturating_sub(1))
     let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, s.sheets) } else { [] }
@@ -140,6 +146,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     let (first, last) = feed_viewport(mut s.feed, rows.len(), page)
     s.draft.sync_scroll(std.num.max(1u64, s.width.saturating_sub(1)).to_u16(), count.to_u16())
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        draw_drawer(mut s.drawer, t, mut v)
         v.row(width: .Fill, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
             v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
                 for y in 0..page {

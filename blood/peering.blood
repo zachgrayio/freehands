@@ -43,14 +43,14 @@ priv fn publish_session(mut p: Peering, m: Meta, prefix: SavedPrefix, phase: str
     publish_status(p)?
 }
 
-priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: SavedPrefix, opts: ExecOptions, move watch: Option<std.sync.Sink<freehands.peer.PeerView>> = .None) -> str needs {
+priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: SavedPrefix, opts: ExecOptions, move watch: Option<std.sync.Sink<freehands.peer.PeerView>> = .None, timeline: bool = false) -> str needs {
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads, std.sys.Random,
 } fails { std.sys.IoError } {
     defer { if move watch is .Some(sink) { std.sync.Sink.release(move sink) } }
     let path = std.os.physical_path(home) ?? fail provider_error("Cannot resolve home")
     let root = std.os.physical_path(record.meta.cwd) ?? fail provider_error("Cannot resolve workspace")
     let id = std.Uuid.parse(record.meta.id) ?? fail provider_error("Invalid session ID")
-    let client = try { freehands.peer.connect(path, root, id, watch.take())? } catch {
+    let client = try { freehands.peer.connect(path, root, id, watch.take(), timeline)? } catch {
         freehands.peer.Failure.Unavailable => return "Roster opening timed out. Peering disabled for this session; avoid concurrent edits."
         e => fail provider_error("Cannot join workspace: $e")
     }

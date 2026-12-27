@@ -26,6 +26,7 @@ priv struct Chat {
     priv notice: str = ""
     priv feed: ChatFeed = ChatFeed {}
     priv notebook: bool = true
+    priv drawer: Drawer = Drawer {}
     priv dock: ChatDock = ChatDock {}
     priv armed: u64 = 0
     priv started: Option<u64> = .None
@@ -114,9 +115,12 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
         s.feed = feed
         move saved
     } else { fresh_lane(d.home, s.cwd, d.options, context, settings) ?? fail provider_error("Cannot open session") }
-    let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options)? } catch {
-        e => { release_lane(move lane); fail e }
+    let watch = std.sync.Channel.new<freehands.peer.PeerView>(1)
+    let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options, .Some(watch.sink()), true)? } catch {
+        e => { std.sync.Channel.release(move watch); release_lane(move lane); fail e }
     }
+    if lane.peering.client is .Some(_) { attach_notices(mut lane, e.output, move watch, true) }
+    else { std.sync.Channel.release(move watch) }
     if !warning.is_empty() { feed_push(mut s.feed, warning) }
     // The context inspector and every turn use the same registered prompt.
     // A route is scoped to one console session; refresh paths on resume.
@@ -211,7 +215,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 } {
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
-    if text == "/processes" || text == "/subprocesses" {
+    if text == "/peers" || text == "/outbox" {
+        open_activity(mut s.drawer)
+    } else if text == "/processes" || text == "/subprocesses" {
         s.processes.open = true
         s.processes.scroll = 0
     } else if text == "/context" {
@@ -263,8 +269,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         } else { return .None }
     }
     if !s.sid.is_empty() && s.pending is .None {
-        if s.notebook && dock_input(mut s.dock, mut s.feed, ev, rx) { return .Redraw }
-        if feed_input(mut s.feed, ev) { return .Redraw }
+        if drawer_input(mut s.drawer, ev) { return .Redraw }
+        let local = below_drawer(s.drawer, ev)
+        if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
+        if feed_input(mut s.feed, local) { return .Redraw }
     }
     if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {
         let at = span.off.to_u64()

@@ -31,6 +31,7 @@ priv linear struct OwnerTask {
     priv session: std.Uuid
     priv requests: std.sync.Channel<Request>
     priv replies: std.sync.Sink<Reply>
+    priv timeline: bool
     priv watch: Option<std.sync.Sink<PeerView>>
 }
 
@@ -168,6 +169,7 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
     // Start with the current value. A full channel coalesces further changes
     // until the subscriber is ready to receive the latest one.
     let shown = PeerView {}
+    let revision = 0u64
     if t.watch is .Some(watch) {
         shown = ep.view.clone()
         let _ = watch.try_send(shown.clone())
@@ -180,8 +182,10 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
             ep.peer.uncertain = true
             next = std.sys.Clock.now().saturating_add(100_000_000)
         }
-        if t.watch is .Some(watch) && shown != ep.view && watch.try_send(ep.view.clone()) is .Ok(_) {
-            shown = ep.view.clone()
+        if t.watch is .Some(watch) && (shown != ep.view || t.timeline && revision != ep.history.seq) {
+            let update = ep.view.clone()
+            if t.timeline && revision != ep.history.seq { update.archive = .Some(ep.history.clone()) }
+            if watch.try_send(move update) is .Ok(_) { shown = ep.view.clone(); revision = ep.history.seq }
         }
         // The native listener and a Blood channel have separate wake
         // domains. Bound the wait on the local queue, not the turn.
@@ -204,13 +208,13 @@ pub fn disconnect(move client: Client) {
     std.sys.Thread.join(move owner)
 }
 
-pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.sync.Sink<PeerView>> = .None) -> Client needs {
+pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.sync.Sink<PeerView>> = .None, timeline: bool = false) -> Client needs {
     Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { Failure } {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let sink = requests.sink()
-    let task = OwnerTask { watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
+    let task = OwnerTask { timeline, watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
     let owner = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_owner) {
         .Ok(thread) => thread
         .Err(error) => {

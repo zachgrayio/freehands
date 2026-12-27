@@ -18,6 +18,8 @@ pub struct Peer {
 
 @derive(Eq)
 pub struct PeerView {
+    /// Populated only on the local console watch, never a model or wire snapshot.
+    pub archive: Option<ArchiveView> = .None
     pub own: str = ""
     pub local: Peer = Peer { id: "", instance: "" }
     pub peers: Vec<Peer> = []
@@ -27,6 +29,7 @@ pub struct PeerView {
 @derive(Copy, Eq)
 pub enum ActivityKind { Outbox, Locked, Released, Edited }
 
+@derive(Eq)
 pub struct Activity {
     pub seq: u64
     pub message_index: Option<u64>
@@ -36,12 +39,14 @@ pub struct Activity {
     pub text: str
 }
 
-priv struct Source { priv id: str, priv items: Vec<Activity> = [] }
-priv struct ArchiveView {
-    priv seq: u64 = 0
-    priv messages: u64 = 0
-    priv plans: Vec<Source> = []
-    priv changes: Vec<Activity> = []
+@derive(Eq)
+pub struct Source { pub id: str, pub items: Vec<Activity> = [] }
+@derive(Eq)
+pub struct ArchiveView {
+    pub seq: u64 = 0
+    pub messages: u64 = 0
+    pub plans: Vec<Source> = []
+    pub changes: Vec<Activity> = []
 }
 
 priv fn record_activity(mut history: ArchiveView, id: str, kind: ActivityKind, text: str) -> Activity needs { std.sys.Clock } {

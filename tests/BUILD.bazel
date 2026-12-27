@@ -109,6 +109,8 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::notebook_dock_filters_live_bindings_and_jumps_to_source",
         "terminal::worksheet_retry_and_pop_keep_the_correct_draft",
         "terminal::worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call",
+        "terminal::peer_inspector_keeps_plans_and_edits_while_closed",
+        "terminal::terminals_discover_each_other_by_default_before_the_first_prompt",
         "terminal::resumed_peer_shutdown_does_not_chmod_wake_sockets",
         "terminal::starlark_inspector_sees_model_bindings_and_unlocks",
         "terminal::switch_session_code_mode",

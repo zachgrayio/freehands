@@ -1,0 +1,159 @@
+/// ui/chat/drawer.rs. Pinned to a physical peer instance, not a roster
+/// index. The public panes sit above (and outside) selectable chat history.
+namespace freehands
+
+priv struct Drawer {
+    priv view: freehands.peer.PeerView = freehands.peer.PeerView {}
+    priv history: freehands.peer.ArchiveView = freehands.peer.ArchiveView {}
+    priv own: bool = false
+    priv peer: bool = false
+    priv selected: u64 = 0
+    priv left: u64 = 0
+    priv right: u64 = 0
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv grip: u64 = 0
+    priv percent: u64 = 30
+    priv drag: bool = false
+    priv open: bool = false
+    priv feeds: Feeds = Feeds {}
+}
+
+priv fn drawer_update(mut d: Drawer, move view: freehands.peer.PeerView) {
+    let selected = if d.selected < d.view.peers.len() { d.view.peers[d.selected].instance.clone() } else { "" }
+    d.selected = 0
+    for i in 0..view.peers.len() {
+        if view.peers[i].instance == selected { d.selected = i; break }
+    }
+    if view.peers.is_empty() || view.peers[d.selected].instance != selected { d.right = 0 }
+    let changed = view.archive is .Some(_)
+    if view.archive.take() is .Some(history) { d.history = move history }
+    d.view = move view
+    if d.open { refresh_feeds(mut d, changed) }
+}
+
+priv fn drawer_layout(mut d: Drawer, width: u64, body: u64) -> u64 {
+    d.width = width
+    d.height = body
+    d.grip = 0
+    if body < 10 || !(d.own || d.peer) { d.drag = false; return 0 }
+    d.grip = std.num.min(body - 6, std.num.max(5u64, body * d.percent / 100))
+    d.grip + 1
+}
+
+priv fn drawer_input(mut d: Drawer, ev: terminal.Event) -> bool {
+    if d.open { return activity_input(mut d, ev) }
+    if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_F1 { d.own = !d.own; return true }
+        if code == terminal.KEY_F1 + 1 { d.peer = !d.peer; return true }
+        if code == terminal.KEY_F1 + 2 {
+            if !d.view.peers.is_empty() {
+                if d.peer { d.selected = (d.selected + 1) % d.view.peers.len() }
+                d.peer = true
+                d.right = 0
+            }
+            return true
+        }
+    }
+    if d.grip > 0 && ev is .Mouse { kind, button, col, row, .. } {
+        let y = row.to_u64()
+        if button == 0 && kind == terminal.MOUSE_PRESS && y == d.grip { d.drag = true; return true }
+        if d.drag && kind == terminal.MOUSE_RELEASE { d.drag = false; return true }
+        if d.drag && kind == terminal.MOUSE_DRAG {
+            d.percent = std.num.min(70u64, std.num.max(15u64, y * 100 / d.height))
+            return true
+        }
+        if y >= d.grip { return y == d.grip }
+        if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+            let own = d.own && (!d.peer || col.to_u64() < d.width / 2)
+            let n = if own { d.left } else { d.right }
+            let next = if kind == terminal.MOUSE_SCROLL_UP { n.saturating_sub(3) } else { n.saturating_add(3) }
+            if own { d.left = next } else { d.right = next }
+        }
+        return true
+    }
+    false
+}
+
+priv fn below_drawer(d: Drawer, ev: terminal.Event) -> terminal.Event {
+    if d.grip > 0 && ev is .Mouse { kind, button, col, row, mods, sub_x, sub_y } {
+        return .Mouse { kind, button, col, row: row.saturating_sub((d.grip + 1).to_u32()), mods, sub_x, sub_y }
+    }
+    ev
+}
+
+priv fn public_note(p: freehands.peer.Peer) -> str {
+    if !p.markdown.trim().is_empty() { p.markdown.clone() }
+    else if !p.task.trim().is_empty() { "Task: ${p.task}" }
+    else { "Outbox empty" }
+}
+
+priv fn claim_rows(p: freehands.peer.Peer, width: u64, height: u64) -> Vec<str> {
+    if p.paths.is_empty() { return ["No locked files"] }
+    let paths = p.paths.clone()
+    paths.sort_by(|a,b| a.cmp(b))
+    let cols = std.num.min(4u64, std.num.max(1u64, width / 24))
+    let cap = cols * std.num.min(3u64, std.num.max(1u64, height / 3))
+    let size = width / cols
+    let rows: Vec<str> = []
+    for i in 0..std.num.min(cap, paths.len()) {
+        if i % cols == 0 { rows.push("") }
+        let text = if paths.len() > cap && i + 1 == cap { "+${paths.len()-i} more" }
+            else { "🔒 ${notice_path(paths[i])}" }
+        let label = ui.tokens.fit(text, size.saturating_sub(1), .Middle)
+        rows[i/cols].push(label)
+        rows[i/cols].push(" ".repeat(size.saturating_sub(std.text.str_width(label))))
+    }
+    rows
+}
+
+priv fn pane_lines(d: Drawer, own: bool, width: u64, mut offset: u64) -> Vec<str> {
+    let n = d.view.peers.len()
+    if !own && n == 0 { return [" No live peers "] }
+    let p = if own { d.view.local.clone() } else { d.view.peers[d.selected].clone() }
+    let id = preview_chars(p.id, 8)
+    let rows: Vec<str> = []
+    let body: Vec<str> = []
+    if n == 0 {
+        let size = if d.view.own.is_empty() { "empty" } else { "${d.view.own.len()} B / 1 KiB" }
+        rows.push(" Outbox · outbox.md   $size")
+        chat_tail(d.view.own, width, mut body)
+    } else {
+        let label = if own { "Self $id" } else { "Peer $id (${d.selected+1}/$n)" }
+        let hint = if !own && n > 1 { "   F3 next" } else { "" }
+        rows.push(" ● $label · ${p.phase} · Outbox$hint")
+        for line in claim_rows(p, width, d.grip.saturating_sub(2)) { rows.push(line.clone()) }
+        rows.push("─".repeat(width))
+        chat_tail(public_note(p), width, mut body)
+    }
+    let room = d.grip.saturating_sub(rows.len())
+    offset = std.num.min(offset, body.len().saturating_sub(room))
+    for i in offset..std.num.min(offset + room, body.len()) { rows.push(body[i].clone()) }
+    rows
+}
+
+priv fn draw_pane(rows: Vec<str>, width: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    v.col(width: .Fixed { cells: width.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
+        for i in 0..rows.len() {
+            v.text_untrusted(rows[i], width: .Fill, foreground: if i == 0 { t.accent.foreground } else { t.text.foreground }, bold: i == 0)
+        }
+    }
+}
+
+priv fn draw_drawer(mut d: Drawer, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    if d.grip == 0 { return }
+    let w = if d.own && d.peer { d.width / 2 } else { d.width }
+    let width = std.num.max(1u64, w.saturating_sub(1))
+    let left = d.left
+    let right = d.right
+    let a = if d.own { pane_lines(d, true, width, mut left) } else { [] }
+    let b = if d.peer { pane_lines(d, false, width, mut right) } else { [] }
+    d.left = left
+    d.right = right
+    v.row(width: .Fill, height: .Fixed { cells: d.grip.to_u16() }, clip: true) { mut v =>
+        if d.own { draw_pane(a, w, t, mut v) }
+        if d.peer { draw_pane(b, w, t, mut v) }
+    }
+    let edge = "─".repeat(d.width.saturating_sub(14) / 2)
+    v.text("${edge}═══ ↕ drag ═══$edge", foreground: if d.drag { t.accent.foreground } else { t.quiet.foreground })
+}
