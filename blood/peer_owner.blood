@@ -45,13 +45,20 @@ pub linear struct Client {
     priv owner: std.sys.Thread<()>
 }
 
-priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { IpcError, Invalid, WireError, std.sys.IoError } {
+priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads } fails { IpcError, Invalid, WireError, std.sys.IoError } {
     match r {
         .View => {
             drain(mut ep)?
             .View(ep.view.clone())
         }
-        .Fence(own) => { fence(ep.peer, own)?; .Done }
+        .Fence(own) => {
+            // The editor may have departed during the last liveness scan.
+            // Recheck that inconclusive scan now, not on the next wake. A
+            // missing monitor, a writer or another revision still fails closed.
+            if ep.peer.uncertain && sweep(mut ep.peer)? != .Healthy { fail Invalid.Busy }
+            fence(ep.peer, own)?
+            .Done
+        }
         .Writers(id) => {
             if id == 0 || ep.peer.state.command != id { fail Invalid.Command }
             match ep.writers {

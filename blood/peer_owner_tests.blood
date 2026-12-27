@@ -112,6 +112,7 @@ test "worktree fence sees unregistered nodes and survives the returning editor l
                 }
                 exclusive(owner, .Some(returning))?
             }
+            exclusive(owner)?
             let pending = open_ports(home, home, newcomer, std.sys.Env.vars())?
             defer drop_ports(move pending)
             assert refused_join(mut pending)?
@@ -121,6 +122,30 @@ test "worktree fence sees unregistered nodes and survives the returning editor l
         let joined = connect(home, home, newcomer)?
         defer disconnect(move joined)
         assert alone(prepare(joined)?.0)
+    }
+}
+
+test "worktree fence rechecks an interrupted scan but still refuses a pending join" {
+    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let ep = endpoint(home, home, repeated(1), std.sys.Env.vars())?
+        defer drop_endpoint(move ep)
+        register_endpoint(mut ep)?
+        defer retire(mut ep)
+        let seen = watermark(ep.peer, .Fixed)?
+        let id = command_id()?
+        assert try_claim(mut ep.peer, seen, id, workspace())? == .Clear
+        {
+            let pending = open_ports(home, home, repeated(2), std.sys.Env.vars())?
+            defer drop_ports(move pending)
+            ep.peer.uncertain = true
+            let blocked = try { let _ = dispatch(mut ep, .Fence(.None))?; false } catch { Invalid.Busy => true, _ => ? }
+            assert blocked
+        }
+        ep.peer.uncertain = true
+        assert dispatch(mut ep, .Fence(.None))? is .Done
+        finish_claim(mut ep.peer, id, .None)?
     }
 }
 

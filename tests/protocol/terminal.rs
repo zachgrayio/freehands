@@ -814,7 +814,7 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     term.type_keys("/worktree finish -d\r");
     term.until("Merged").await;
     assert_eq!(fs::read(repo.join("proof"))?, b"linked");
-    assert!(!wt.exists());
+    assert!(!wt.exists(), "{}", term.screen());
     assert_eq!(
         freehands::session::list(home.path(), &layout.main)?.len(),
         1

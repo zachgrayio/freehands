@@ -121,6 +121,10 @@ impl Terminal {
             .unwrap_or_else(|| panic!("missing {label:?} in {}", screen.contents()));
         self.type_keys(&format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m"));
     }
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) fn screen(&self) -> String {
+        self.display.screen().contents()
+    }
     pub(crate) fn type_keys(&mut self, text: &str) {
         self.input
             .write_all(text.as_bytes())
