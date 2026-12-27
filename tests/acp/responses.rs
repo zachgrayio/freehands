@@ -18,7 +18,7 @@ fn calls(dir: &Path) -> anyhow::Result<Value> {
 
 // An unexpected request on either the current socket or a new one is a
 // failure, not something for the test to leave waiting on a model reply.
-async fn rejected(peer: &mut Peer, ws: &mut Ws, server: &TcpListener, id: u32) {
+pub(super) async fn rejected(peer: &mut Peer, ws: &mut Ws, server: &TcpListener, id: u32) {
     let reply = tokio::select! {
         reply = peer.reply(id) => reply,
         _ = server.accept() => panic!("unexpected automatic replay"),
@@ -134,5 +134,165 @@ async fn service_error_is_not_mistaken_for_completion() -> anyhow::Result<()> {
     rejected(&mut peer, &mut ws, &server, 3).await;
     peer.close().await;
     assert_eq!(calls(&root.path().join("home/sessions").join(sid))?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_error_cannot_trigger_edit_rollback_and_resubmission() -> anyhow::Result<()> {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let dir = root.path().join("home/sessions").join(&sid);
+    let live = dir.join("transcript.json");
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    fs::write(&live, r#"[{"role":"user","content":"edit"}]"#)?;
+    send(&mut ws, completed("command", json!([edit()]))).await;
+    assert_eq!(request(&mut ws).await["input"][1]["content"], "edit");
+    send(
+        &mut ws,
+        json!({"type":"response.output_text.delta","delta":"started"}),
+    )
+    .await;
+    send(
+        &mut ws,
+        json!({"type":"error","status":422,"error":{"message":"rejected"}}),
+    )
+    .await;
+    rejected(&mut peer, &mut ws, &server, 3).await;
+    peer.close().await;
+    let doc: Value = serde_json::from_slice(&fs::read(live)?)?;
+    assert_eq!(doc["items"][0]["content"], "edit");
+    assert_eq!(fs::read_to_string(root.path().join("marker"))?, "x");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_after_tool_preserves_the_result_without_replaying_bash() -> anyhow::Result<()>
+{
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let dir = root.path().join("home/sessions").join(&sid);
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    send(&mut ws, completed("write", json!([edit()]))).await;
+    let delta = request(&mut ws).await;
+    assert_eq!(delta["previous_response_id"], "write");
+    assert_eq!(delta["input"][0]["type"], "function_call_output");
+    send(
+        &mut ws,
+        json!({"type":"error", "status":503,"error":{"message":"Service temporarily unavailable"}}),
+    )
+    .await;
+    drop(ws);
+    let mut ws = tokio::select! {
+        socket = accept(&server) => socket,
+        reply = peer.reply(3) => panic!("expected a retry, got {reply}"),
+    };
+    let full = request(&mut ws).await;
+    assert!(full.get("previous_response_id").is_none());
+    finish(&mut ws, "recovered").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    let doc: Value = serde_json::from_slice(&fs::read(dir.join("transcript.json"))?)?;
+    for rows in [&full["input"], &doc["items"]] {
+        let outputs: Vec<_> = rows
+            .as_array()
+            .expect("history")
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .collect();
+        assert_eq!(outputs, [&delta["input"][0]]);
+    }
+    assert_eq!(fs::read_to_string(root.path().join("marker"))?, "x");
+    assert!(
+        fs::read_to_string(dir.join("events.jsonl"))?
+            .lines()
+            .any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|e| e["kind"] == "api_error" && e["data"]["status"] == 503)
+            })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_then_empty_reply_preserves_context_cache_usage_and_reasoning() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let home = root.path().join("home");
+    let mut peer = Peer::launch(
+        root.path(),
+        &home,
+        &server,
+        &["--tool", "bash", "--model", "model"],
+    );
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let dir = home.join("sessions").join(&sid);
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let with_usage = |id, output| {
+        let mut body = completed(id, output);
+        body["response"]["usage"] =
+            json!({"input_tokens":8,"output_tokens":5,"input_tokens_details":{"cached_tokens":4}});
+        body
+    };
+    let message = |text: &str| json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}]);
+    let first = request(&mut ws).await;
+    let params = &first["tools"][0]["parameters"];
+    assert_eq!(params["additionalProperties"], false);
+    assert_eq!(params["required"], json!(["action"]));
+    let limit = &params["properties"]["timeout_s"];
+    assert_eq!(limit["minimum"].as_f64(), Some(1.));
+    assert_eq!(limit["maximum"].as_f64(), Some(86400.));
+    send(
+        &mut ws,
+        with_usage(
+            "tool",
+            json!([{"type":"reasoning","id":"internal","encrypted_content":"opaque"},edit()]),
+        ),
+    )
+    .await;
+    let delta = request(&mut ws).await;
+    assert_eq!(first["prompt_cache_key"], delta["prompt_cache_key"]);
+    assert_eq!(delta["previous_response_id"], "tool");
+    send(&mut ws, with_usage("empty", message(" \n\t"))).await;
+    let full = request(&mut ws).await;
+    assert!(full.get("previous_response_id").is_none());
+    let items = full["input"].as_array().expect("full input");
+    assert_eq!(items[0], first["input"][0]);
+    assert_eq!(
+        items[3],
+        json!({"type":"reasoning","encrypted_content":"opaque"})
+    );
+    assert_eq!(json!(&items[5..]), delta["input"]);
+    let output = items[5]["output"].as_str().expect("tool output");
+    let meter = items[6]["content"][0]["text"]
+        .as_str()
+        .expect("usage meter");
+    assert!(meter.contains("context 8 / 272000 tokens"), "{meter}");
+    assert!(meter.contains("fallback window"));
+    assert!(meter.contains(&format!(
+        "new tool output ~{} tokens",
+        output.chars().count().div_ceil(4)
+    )));
+    send(&mut ws, with_usage("answer", message("done"))).await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    let meta: Value = serde_json::from_slice(&fs::read(dir.join("session.json"))?)?;
+    assert_eq!(meta["calls"], 3);
+    assert_eq!(meta["output"], 15);
+    assert_eq!(meta["cached"], 12);
+    assert_eq!(fs::read_to_string(root.path().join("marker"))?, "x");
+    assert_eq!(
+        fs::read_to_string(dir.join("journal.jsonl"))?
+            .matches("assistant")
+            .count(),
+        1
+    );
     Ok(())
 }

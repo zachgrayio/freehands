@@ -260,3 +260,37 @@ async fn stored_reset_survives_interrupted_tool_exchange_until_clean_answer() ->
     peer.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_api_schema_omits_transcript_and_rejects_bash_calls() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = Peer::with_memory(
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--tool", "ocaml", "--advertise-editing", "false"],
+        Stdio::inherit(),
+        "api",
+    );
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let body = request(&mut ws).await;
+    let prompt = body["instructions"].as_str().context("instructions")?;
+    assert!(prompt.contains("OCaml notebook"));
+    assert!(prompt.contains("Prefer native OCaml"));
+    assert!(prompt.contains("module Data = struct"));
+    assert!(prompt.contains("large intermediate values in notebook modules"));
+    assert!(!prompt.contains("transcript.json"));
+    assert_eq!(body["tools"][0]["name"], "ocaml");
+    assert!(body["tools"][0]["parameters"]["properties"]["editing"].is_null());
+    let answer = cell(&mut ws, "rejected", "bash", "echo hello >> marker").await?;
+    assert!(answer.contains("Unknown tool: use ocaml"), "{answer}");
+    finish(&mut ws, "done").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.close().await;
+    assert!(!root.path().join("marker").exists());
+    Ok(())
+}

@@ -275,3 +275,30 @@ async fn service_restart_does_not_replay_stored_history() -> anyhow::Result<()> 
     assert!(metadata(&dir)?["clean"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn compaction_never_replaces_remote_memory() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let mut peer = stored(root.path(), &server);
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    let dir = root.path().join("home/sessions").join(&sid);
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    assert_eq!(request(&mut ws).await["store"], true);
+    complete(&mut ws, "clean", answer(), 8).await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    peer.ask(4, &sid).await;
+    assert_eq!(request(&mut ws).await["previous_response_id"], "clean");
+    send(
+        &mut ws,
+        json!({"type":"error","code":"context_length_exceeded"}),
+    )
+    .await;
+    super::responses::rejected(&mut peer, &mut ws, &server, 4).await;
+    peer.close().await;
+    assert_eq!(metadata(&dir)?["clean"], "clean");
+    assert!(!std::fs::read_to_string(dir.join("events.jsonl"))?.contains("compaction_start"));
+    Ok(())
+}

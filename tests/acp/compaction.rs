@@ -415,3 +415,55 @@ async fn overflow_with_generation_evidence_never_replays() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+// Same two measured pilot turns as tests/protocol/compaction.rs. A measured
+// context can cross 64k long before the synthetic text is that large.
+#[tokio::test]
+async fn pilot_self_compaction_is_opt_in_at_64k() -> anyhow::Result<()> {
+    for tokens in [66_223, 65_383] {
+        for enabled in [false, true] {
+            let root = tempfile::tempdir()?;
+            let home = root.path().join("home");
+            fs::create_dir_all(&home)?;
+            fs::write(
+                home.join("config.json"),
+                json!({"compaction":{"enabled":enabled,"threshold_tokens":64000,"keep_recent_tokens":1}}).to_string(),
+            )?;
+            let server = TcpListener::bind("127.0.0.1:0").await?;
+            let mut peer = Peer::launch(
+                root.path(),
+                &home,
+                &server,
+                &["--tool", "bash", "--model", "gpt-6.3-astra"],
+            );
+            peer.init().await;
+            let sid = peer.new_session(root.path(), json!([])).await;
+            let dir = home.join("sessions").join(&sid);
+            peer.send(3, "session/prompt", json!({"sessionId":sid,"prompt":[{"type":"text","text":"old history ".repeat(500)}]})).await;
+            let mut ws = accept(&server).await;
+            let first = request(&mut ws).await;
+            assert_eq!(first["tools"][0]["name"], "bash");
+            assert_eq!(first["reasoning"]["context"], "all_turns");
+            assert_eq!(first["text"], json!({"verbosity":"low"}));
+            measured(&mut ws, "one", "first answer", tokens).await;
+            assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+            assert_eq!(read(&dir, "session.json")?["context"], tokens);
+            peer.ask(4, &sid).await;
+            let mut next = request(&mut ws).await;
+            if enabled {
+                assert_eq!(next["tools"], json!([]));
+                measured(&mut ws, "summary", "pilot handoff", 300).await;
+                next = request(&mut ws).await;
+            }
+            assert_eq!(next["tools"][0]["name"], "bash");
+            assert_eq!(next["input"].to_string().contains("pilot handoff"), enabled);
+            measured(&mut ws, "two", "done", 500).await;
+            assert_eq!(peer.reply(4).await["result"]["stopReason"], "end_turn");
+            peer.close().await;
+            let events = fs::read_to_string(dir.join("events.jsonl"))?;
+            assert_eq!(events.contains("compaction_start"), enabled);
+            assert!(!events.contains("compaction_failed"));
+        }
+    }
+    Ok(())
+}
