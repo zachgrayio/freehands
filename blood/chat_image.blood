@@ -1,5 +1,5 @@
-/// ui/chat/feed/images and images/decode. Decode only user-selected files
-/// under the trusted root, on the same bounded reader as Markdown pages.
+/// ui/chat/feed/images and images/decode. Files under a trusted root use
+/// the same bounded background reader as Markdown pages.
 namespace freehands
 
 priv fn picture_kind(path: str) -> bool {

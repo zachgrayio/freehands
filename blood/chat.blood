@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct Chat {
+    priv images: bool = true
     priv theme: str = DEFAULT_THEME
     priv width: u64 = 80
     priv height: u64 = 24
@@ -535,6 +536,7 @@ priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
+    if window is .None { chat.images = console_images() }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let inbox = std.sync.Channel.new<TurnEvent>(32)
@@ -581,7 +583,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
         prepare_panel(mut panel)?
         let result = tui.run(mut rt, mut panel.app, config, wake, panel.inbox,
-            { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v, screen) },
+            { mut state, mut v => draw_chat(mut state.editor, mut state.chat, mut v, screen) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx =>
                 let action = chat_keys(mut state.editor, mut state.chat, ev, rx)

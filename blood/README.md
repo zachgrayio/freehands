@@ -123,6 +123,16 @@ its own draft and live interpreters; only the selected session receives input.
 [Desktop conversation](../docs/images/blood/window.png) ·
 [Live worksheet](../docs/images/blood/window-worksheet.png)
 
+In a trusted workspace, click local links to preview Markdown, highlighted
+source, PNG, JPEG, WebP or SVG. Scroll or follow document-relative links;
+Esc returns to your draft. For images, use `1` for actual size, `0` for fit,
+`+`/`-` to zoom and the arrow keys or wheel to pan. Markdown image captions
+are searchable. Only visible local previews are decoded, on a background
+reader; Markdown never downloads remote images. Closed SVG fences can also
+render inline. The desktop uses GPU textures, the console uses half blocks.
+Set `FREEHANDS_IMAGES=off` to disable console image previews (also disabled
+under tmux and screen). Text previews still work with images off.
+
 The folder trust prompt controls project guidance, **not** sandboxing. Tools
 can run arbitrary code in the selected workspace. Do not share it with other
 agents. Use Enter to submit, Ctrl+C to interrupt, `/code NAME` to switch workers

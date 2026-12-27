@@ -1,0 +1,201 @@
+/// Previews belong to a paragraph, not to the string copied from a turn.
+/// Keep measured heights after eviction so scrolling doesn't reflow history.
+namespace freehands
+
+@derive(Copy)
+priv struct Media {
+    priv start: u64 = 0
+    priv end: u64 = 0
+    priv link: u64 = 0
+    priv slot: u64 = 0
+}
+priv struct Thumbnail {
+    priv source: str
+    priv vector: bool
+    priv failed: bool = false
+    priv cols: u64 = 0
+    priv rows: u64 = 1
+    priv id: u64 = 0
+    priv image: Option<image.Image> = .None
+}
+@derive(Copy)
+priv struct ImageArea { priv slot: u64, priv first: u64, priv last: u64 }
+priv struct Gallery {
+    priv gpu: bool = false
+    priv visible_frame: bool = false
+    priv root: str = ""
+    priv base: str = ""
+    priv slots: Map<str,u64> = Map.new()
+    priv items: Vec<Thumbnail> = []
+    priv areas: Vec<ImageArea> = []
+    priv pending: Option<(u64,u64)> = .None
+    priv width: u64 = 0
+    priv cell: (u64,u64) = preview_cell()
+    priv visible: Vec<ImageArea> = []
+    priv first: u64 = 0
+    priv top: u64 = 0
+    priv page: u64 = 0
+}
+
+priv fn preview_cell() -> (u64,u64) { (10,20) }
+
+priv fn console_images() -> bool needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    std.sys.Env.var("FREEHANDS_IMAGES") != .Some("off") && std.sys.Env.var("TMUX") is .None &&
+        std.sys.Env.var("STY") is .None && std.sys.Env.var("TERM_PROGRAM") != .Some("tmux") &&
+        !term.starts_with("tmux") && !term.starts_with("screen") && term != "dumb" && term != "linux"
+}
+
+priv fn svg_label(info: str) -> bool {
+    let n = 0u64
+    while n < info.len() && !std.text.is_ascii_space(info.byte(n)) { n += 1 }
+    std.text.eq_ignore_ascii_case(info[0..n], "svg")
+}
+
+priv fn bind_media(mut g: Gallery, mut b: Body, owner: u64) {
+    for j in 0..b.media.len() {
+        let m = b.media[j]
+        let key = "$owner/$j"
+        let svg = m.link == 0
+        let value = if svg { b.text[m.start..m.end].clone() } else { b.links[m.link-1].clone() }
+        let i = g.slots.get_cloned_str(key) ?? g.items.len()
+        b.media[j].slot = i
+        if i == g.items.len() {
+            g.slots.put(key, i)
+            g.items.push(Thumbnail { source: value, vector: svg })
+        } else if g.items[i].source != value || g.items[i].vector != svg {
+            if g.pending is .Some((_, slot)) && slot == i { g.pending = .None }
+            g.items[i] = Thumbnail { source: value, vector: svg }
+        }
+    }
+}
+
+priv fn gallery_layout(mut g: Gallery, root: str, width: u64, metrics: Option<tui.gpu.Options>) -> bool {
+    g.gpu = metrics is .Some(_)
+    let cell = if metrics is .Some(m) { (std.num.max(1u64, m.width.to_u64()), std.num.max(1u64, m.height.to_u64())) } else { (10u64,20u64) }
+    let room = std.num.min(1440u64, width.saturating_sub(4) * cell.0)
+    if g.root == root && g.width == room && g.cell == cell { return false }
+    for i in 0..g.items.len() {
+        g.items[i].image = .None
+        if g.root != root { g.items[i].failed = false; g.items[i].rows = 1 }
+    }
+    g.visible.clear()
+    g.pending = .None
+    g.cell = cell
+    g.width = room
+    g.root = root.clone()
+    true
+}
+
+priv fn image_rows(mut g: Gallery, m: Media, width: u64, owner: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>) -> bool {
+    if g.root.is_empty() || g.width == 0 || m.slot >= g.items.len() { return false }
+    let item = g.items[m.slot]
+    if item.failed { return false }
+    let first = rows.len()
+    let last = first + item.rows
+    g.areas.push(ImageArea { slot: m.slot, first, last })
+    for i in first..last {
+        if m.link != 0 && item.image is .Some(_) {
+            let hit = LinkHit { left: 4, right: std.num.min(width, 4+item.cols), id: m.link }
+            styles.push(StyledRow { row: i, hits: [hit], owner })
+        }
+        rows.push("")
+    }
+    true
+}
+
+/// This runs on the inspector reader. Never resolve a URI as a network
+/// request. File reads take the same pinned local path as the viewer.
+priv fn thumbnail(root: str, base: str, source: str, svg: bool, width: u64, height: u64) -> Option<image.Image> needs { std.sys.Fs, std.os.Libc } {
+    if root.is_empty() || width == 0 || height == 0 { return .None }
+    let scalable = svg
+    let bitmap = if svg { decode_picture(source, true) ?? return .None } else {
+        let name = local_link(root, base, source) ?? return .None
+        if !picture_kind(name) { return .None }
+        scalable = name.lower().ends_with(".svg")
+        read_picture(root, name) ?? return .None
+    }
+    let scale = std.num.min(width.to_f64()/bitmap.w.to_f64(), height.to_f64()/bitmap.h.to_f64())
+    if scale == 1.0 || !scalable && scale > 1.0 { return .Some(move bitmap) }
+    let w = std.num.max(1u32, std.f64.round(bitmap.w.to_f64()*scale).to_u32())
+    let h = std.num.max(1u32, std.f64.round(bitmap.h.to_f64()*scale).to_u32())
+    (try image.resize(bitmap, w, h)).ok()
+}
+
+priv fn finish_thumbnail(mut g: Gallery, id: u64, move bitmap: Option<image.Image>) {
+    let (request, i) = g.pending ?? return
+    if request != id { return }
+    g.pending = .None
+    if bitmap is .Some(pic) {
+        g.items[i].id = id
+        g.items[i].cols = (pic.w.to_u64()+g.cell.0-1)/g.cell.0
+        g.items[i].rows = (pic.h.to_u64()+g.cell.1-1)/g.cell.1
+        g.items[i].image = move bitmap
+    } else { g.items[i].failed = true }
+}
+
+priv fn visible_images(mut g: Gallery, first: u64, last: u64, top: u64) -> Option<u64> {
+    let old = std.mem.replace(mut g.visible, [])
+    g.visible_frame = true
+    g.first = first
+    g.top = top
+    g.page = last-first
+    let next: Option<u64> = .None
+    for a in g.areas {
+        if a.first >= last { break }
+        if a.last <= first { continue }
+        g.visible.push(a)
+        if next is .None && g.items[a.slot].image is .None { next = .Some(a.slot) }
+    }
+    for a in old {
+        let seen = false
+        for b in g.visible { if b.slot == a.slot { seen = true; break } }
+        if !seen { g.items[a.slot].image = .None }
+    }
+    if g.pending is .Some((_,i)) {
+        for b in g.visible { if b.slot == i { return .None } }
+        g.pending = .None
+    }
+    next
+}
+
+priv fn request_images(mut e: Dispatcher, mut g: Gallery, first: u64, last: u64, top: u64) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let i = visible_images(mut g, first, last, top) ?? return
+    let read = ReadPage.Thumbnail { root: g.root.clone(), base: g.base.clone(), source: g.items[i].source.clone(), svg: g.items[i].vector,
+        width: g.width, height: std.num.min(800u64, 36*g.cell.1) }
+    if (try request_page(mut e, move read)).ok() is .Some(id) { g.pending = .Some((id,i)) }
+}
+
+priv fn thumbnail_pixel(pic: image.Image, x: u64, y: u64, bg: tui.Color) -> tui.Color {
+    let w = pic.w.to_u64()
+    if x >= w || y >= pic.h.to_u64() { return bg }
+    let at = 4*(y*w+x)
+    let p = pic.pixels.view_of()
+    tui.Color.tint(bg, tui.Color.rgb(p[at],p[at+1],p[at+2]),p[at+3])
+}
+
+priv fn paint_thumbnail(g: Gallery, i: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) -> bool {
+    for a in g.visible {
+        if i < a.first || i >= a.last { continue }
+        let item = g.items[a.slot]
+        if g.gpu { v.text(" "); return true }
+        if item.image is .Some(img) { paint_blocks(img, item.cols, g.cell, i-a.first, t, mut v); return true }
+    }
+    false
+}
+
+priv fn paint_blocks(img: image.Image, cols: u64, cell: (u64,u64), row: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let (cw,ch) = cell
+    let y = row*ch
+    v.rich(width: .Fill) { mut v =>
+        v.span("    ", tui.Style {})
+        for j in 0..cols {
+            let x = j*cw+cw/2
+            let upper = thumbnail_pixel(img, x, y+ch/4, t.base)
+            let lower = thumbnail_pixel(img, x, y+ch*3/4, t.base)
+            v.span("▀", tui.Style { foreground: upper, background: lower })
+        }
+    }
+}

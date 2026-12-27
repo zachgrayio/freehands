@@ -181,6 +181,40 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn inline_image_opens_at_fit_and_closes_back_to_the_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    // Different luminance in the two halves guarantees a visible upper
+    // half-block, even in terminals that encode flat fills with spaces.
+    fs::write(
+        dir.path().join("plot.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="960" height="20"><rect width="960" height="10" fill="#ffffff"/><rect y="10" width="960" height="10" fill="#000000"/></svg>"##,
+    )?;
+    let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("y");
+    term.until("Ask anything").await;
+    term.type_keys("plot\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    send(&mut ws, done("response", say("![Plot](plot.svg)"))).await;
+    term.until_visible("▀▀▀").await;
+    term.type_keys("hold draft");
+    term.until_visible("hold draft").await;
+    term.click_label("▀▀▀");
+    term.until_visible("Fit 104%").await;
+    term.until_gone("hold draft").await;
+    term.click_label("[100%]");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("+");
+    term.until_visible("125%").await;
+    term.type_keys("\x1b");
+    term.until_visible("hold draft").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
 async fn viewer_links_keep_chat_draft_and_follow_relative_documents() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = tempfile::tempdir()?;

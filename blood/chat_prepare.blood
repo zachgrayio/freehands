@@ -58,7 +58,7 @@ priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move m
             s.notice = notice
         }
         .Session { cwd, folder, trusted, resume, options, cfg } => {
-            let next = Chat { notebook: s.notebook, theme: configured_theme(cfg), cwd, folder, resume }
+            let next = Chat { images: s.images, notebook: s.notebook, theme: configured_theme(cfg), cwd, folder, resume }
             let previous = std.mem.replace(mut e.defaults.modes, modes)
             let original = std.mem.replace(mut e.defaults.options, options)
             let old_cfg = std.mem.replace(mut e.defaults.cfg, cfg)

@@ -50,6 +50,16 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Rows { id, reply } => show_grid(mut s, id, move reply)
         .Page { id, page } => show_page(mut s, id, move page)
         .BrowserError => s.notice = "Cannot open browser"
+        .Thumbnail { id, bitmap } => {
+            if s.feed.gallery.pending is .Some((request, _)) && request == id {
+                finish_thumbnail(mut s.feed.gallery, id, move bitmap)
+            } else if s.viewer.take() is .Some(page) {
+                let doc = page
+                finish_thumbnail(mut doc.gallery, id, move bitmap)
+                doc.width = 0
+                s.viewer = .Some(move doc)
+            }
+        }
         .Picture { id, bitmap } => show_picture(mut s, id, move bitmap)
         .Document { id, body } => show_document(mut s, id, move body)
         .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
@@ -132,7 +142,9 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { std.sys.Clock } {
+priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    s.feed.gallery.visible_frame = false
+    let image_root = if s.images && s.folder.trusted == .Some(true) { s.cwd.clone() } else { "" }
     let elapsed: Option<u64> = .None
     if s.started is .Some(start) {
         let age = v.now().saturating_sub(start)
@@ -144,7 +156,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     s.height = v.height().to_u64()
     if s.viewer.take() is .Some(page) {
         let doc = page
-        draw_document(mut doc, appearance(s.theme, v.color_depth()), mut v, metrics)
+        draw_document(mut e, mut doc, image_root, appearance(s.theme, v.color_depth()), mut v, metrics)
         s.viewer = .Some(move doc)
         return
     }
@@ -237,6 +249,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, s.sheets) } else { [] }
     let rows: Vec<str> = ["Freehands  v0.1.0", s.model.clone(), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
+    let _ = gallery_layout(mut s.feed.gallery, image_root, width, metrics)
     let searching = s.feed.search is .Some(_)
     if !searching { feed_layout(mut s.feed, s.notebook, width, mut rows) }
     if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
@@ -264,6 +277,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     }
     let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
         else { feed_viewport(mut s.feed, rows.len(), page) }
+    request_images(mut e, mut s.feed.gallery, first, last, body-page)
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         draw_drawer(mut s.drawer, t, mut v)
         v.row(width: .Fill, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
@@ -275,6 +289,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
                 for y in 0..page {
                     let i = first + y
                     while marker < patches.len() && patches[marker].1 <= i { marker += 1 }
+                    if paint_thumbnail(s.feed.gallery, i, t, mut v) { continue }
                     let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
                     let banner = !searching && i == 0
                     let text = if i < last { rows[i].clone() } else { "" }

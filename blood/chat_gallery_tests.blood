@@ -1,0 +1,118 @@
+namespace freehands
+
+priv fn test_diagram() -> str {
+    "<svg width='120' height='120'><rect width='120' height='60' fill='#ff0000'/><rect y='60' width='120' height='60' fill='#0000ff'/></svg>"
+}
+
+priv fn preview_frame(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>, root: str = "/work") -> Option<u64> {
+    rows.clear()
+    let _ = gallery_layout(mut f.gallery, root, width, .None)
+    feed_layout(mut f, false, width, mut rows)
+    let (first,last) = feed_viewport(mut f, rows.len(), page)
+    visible_images(mut f.gallery, first, last, 0)
+}
+
+test "thumbnail reader clips a nested Markdown banner and never fetches URLs" {
+    provide { std.sys.SystemEnv, std.os.Libc, std.sys.SystemFs } {
+        let root = std.os.temp_dir(std.sys.temp_dir(), "preview")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let svg = test_diagram()
+        let full = thumbnail(root, "", svg, true, 180, 720) ?? fail std.NotFound {}
+        assert full.w == 180 && full.h == 180
+        let file = child_path(root, "banner.png")
+        let data = image.png_encode(full)?
+        std.sys.Fs.write(file, data)?
+        std.sys.Fs.make_dir_all(child_path(root,"docs"))?
+        let nested = "docs/guide.md"
+        std.sys.write_text(child_path(root,nested),"![](../banner.png)\n\n# Guide Title\n\nBody paragraph below banner.")?
+        let body = load_document(root,nested) ?? fail std.NotFound {}
+        assert body.text.contains("Guide Title") && body.text.contains("Body paragraph below banner.")
+        let img = thumbnail(root, "docs", body.links[0], false, 200, 300) ?? fail std.NotFound {}
+        assert img.w == 180 && img.h == 180
+        let small = thumbnail(root, "docs", body.links[0], false, 72, 300) ?? fail std.NotFound {}
+        assert small.w == 72 && small.h == 72
+        for target in ["https://example.org/x.png", "../x.svg", "/tmp/x.png", "C:/file.jpg", "//host/x.webp", "file:///x.png", "invalid.txt"] {
+            assert thumbnail(root, "", target, false, 400, 200) is .None
+        }
+    }
+}
+
+test "streamed SVG needs a closing fence and preserves copy, zoom and scroll" {
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    let svg = test_diagram()
+    let open = "```svg\n$svg\n"
+    feed_answer(mut f, open)
+    assert preview_frame(mut f, 22,5,mut rows) is .None
+    assert rows[0].starts_with("<svg")
+    for _ in 0..2 {
+        feed_append(mut f,"`")
+        assert preview_frame(mut f, 22,5,mut rows) is .None
+    }
+    feed_append(mut f,"`\n")
+    assert preview_frame(mut f, 22,5,mut rows) == .Some(0u64)
+    assert f.gallery.items[0].source == svg
+    f.gallery.pending = .Some((1,0))
+    finish_thumbnail(mut f.gallery,1,decode_picture(svg,true))
+    assert preview_frame(mut f, 22,5,mut rows) is .None
+    assert f.first == 1 && rows.len() == 6
+    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,115,tui.Color.default()) == tui.Color.rgb(0,0,255)
+    f.scroll = 20
+    assert preview_frame(mut f, 22,5,mut rows) is .None && f.first == 0
+    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,15,tui.Color.default()) == tui.Color.rgb(255,0,0)
+    assert preview_frame(mut f, 16,12,mut rows) == .Some(0u64)
+    assert message_text(f.lines[0]) == .Some("$open```\n")
+}
+
+test "missing previews collapse to captions and invalid SVG falls back to its source" {
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, "~~~SVG\n<not-an-svg>\n~~~\n\n![Trend](missing.png)")
+    feed_push(mut f,"after")
+    for i in 0..2 {
+        assert preview_frame(mut f, 40,10,mut rows) == .Some(i)
+        f.gallery.pending = .Some((1,i))
+        finish_thumbnail(mut f.gallery,1,.None)
+    }
+    assert preview_frame(mut f, 40,10,mut rows) is .None
+    assert rows == ["<not-an-svg>","","[img] Trend","after"]
+}
+
+test "previews stay lazy and searchable inside lists and stale completions cannot replace them" {
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, "- ![**Trend**](./chart.png)")
+    feed_answer(mut f, "Other\n\n".repeat(16))
+    assert preview_frame(mut f,42,10,mut rows) is .None && f.gallery.visible.is_empty()
+    let query = FeedSearch {}
+    query.query.set_text("trend")
+    f.search = .Some(query)
+    let (first,last) = search_layout(mut f,42,10,mut rows)
+    assert rows[0] == "• [img] Trend"
+    assert visible_images(mut f.gallery,first,last,0) == .Some(0u64)
+    f.gallery.pending = .Some((7,0))
+    assert visible_images(mut f.gallery,first,last,0) is .None
+    finish_thumbnail(mut f.gallery,6,.None)
+    assert f.gallery.pending == .Some((7u64,0u64))
+    finish_thumbnail(mut f.gallery,7,decode_picture(test_diagram(),true))
+    f.search = .None
+    assert preview_frame(mut f,42,10,mut rows) is .None
+    assert f.gallery.items[0].image is .None && f.gallery.items[0].rows == 6
+}
+
+test "inline images leave literal and untrusted blocks alone; empty labels have clickable placeholders" {
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f,"```markdown\n![example](file.png)\n```")
+    assert preview_frame(mut f,40,10,mut rows) is .None
+    feed_answer(mut f,"![](chart.png)")
+    assert preview_frame(mut f,40,10,mut rows,"") is .None && f.gallery.areas.is_empty()
+    assert preview_frame(mut f,40,10,mut rows) == .Some(0u64)
+    f.gallery.pending = .Some((1,0))
+    finish_thumbnail(mut f.gallery,1,decode_picture(test_diagram(),true))
+    assert preview_frame(mut f,40,10,mut rows) is .None
+    let s = Chat { feed: move f, cwd: "/work", folder: Project { trusted: .Some(true), root: "/work", git: false } }
+    assert link_at(s,0,1) == .Some("chart.png")
+    assert link_at(s,4,2) == .Some("chart.png") && link_at(s,16,2) is .None
+    assert preview_frame(mut s.feed,40,10,mut rows,"") is .None && s.feed.gallery.areas.is_empty()
+}

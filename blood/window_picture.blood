@@ -66,9 +66,46 @@ priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, tab: WindowTab
     .None
 }
 
-priv fn draw_texture(mut view: ui.View<u8>, pos: TexturePlacement) {
+priv fn draw_texture(mut view: ui.View<u8>, pos: TexturePlacement, index: u64) {
     let pad = ui.Insets { left: pos.left, top: pos.top, right: 0.0, bottom: 0.0 }
-    view.col("preview", ui.Box { w: .Fill, h: .Fill, pad }) { mut view =>
+    view.col("preview-$index", ui.Box { w: .Fill, h: .Fill, pad }) { mut view =>
         view.image("pixels", ui.Size { w: pos.width, h: pos.height }, pos.handle)
+    }
+}
+
+/// Source rows are contiguous in RGBA memory. Clip before uploading: both
+/// a scrolled first row and the bottom edge stop exactly at the feed bounds.
+priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut placements: Vec<TexturePlacement>, tab: u64, g: Gallery, metrics: tui.gpu.Options) needs { ui.WindowHost } {
+    if !g.visible_frame { return }
+    let (cw,ch) = g.cell
+    for a in g.visible {
+        let item = g.items[a.slot]
+        if item.image is .Some(pic) {
+            let w = pic.w.to_u64()
+            let top = g.first.saturating_sub(a.first)*ch
+            let bottom = std.num.min(pic.h.to_u64(), (g.first+g.page-a.first)*ch)
+            if bottom <= top { continue }
+            let height = bottom-top
+            let key = TextureKey { tab, request: item.id, left: 0, top, width: w, height }
+            let i = placements.len()
+            if i == active.len() { active.push(WindowPicture {}) }
+            if active[i].key != .Some(key) {
+                release_picture(mut sh, mut active[i])
+                let data = pic.pixels.view_of()
+                let handle = sh.upload_image(data[top*w*4..bottom*w*4],w,height)
+                if handle.is_none() { continue }
+                active[i] = WindowPicture { key: .Some(key), handle }
+            }
+            let start = g.top + a.first.saturating_sub(g.first)
+            placements.push(TexturePlacement { handle: active[i].handle, left: 4.0*metrics.width,
+                top: start.to_f32()*metrics.height, width: w.to_f32()*metrics.width/cw.to_f32(), height: height.to_f32()*metrics.height/ch.to_f32() })
+        }
+    }
+}
+
+priv fn trim_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, count: u64) needs { ui.WindowHost } {
+    while active.len() > count {
+        let img = active.pop() ?? break
+        release_picture(mut sh, mut img)
     }
 }

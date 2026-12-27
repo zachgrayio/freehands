@@ -134,7 +134,7 @@ priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>
         q.count += 1
         match f.lines[i] {
             .Prompt { text, .. } => wrap_body(Body { text: "› ${terminal.sanitize(text)}" }, width, mut rows, mut f.styles, needle)
-            .Answer { body, .. } => wrap_body(body, width, mut rows, mut f.styles, needle)
+            .Answer { body, .. } => wrap_media(body, width, mut rows, mut f.styles, needle, i, mut f.gallery)
             _ => ()
         }
     }

@@ -16,7 +16,7 @@ priv struct Ink {
 
 @derive(Copy)
 priv struct InkRange { priv end: u64, priv ink: Ink }
-priv struct Body { priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
+priv struct Body { priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
 priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
@@ -48,7 +48,13 @@ priv fn inline_markdown(mut b: Body, mut parser: md.Inlines, text: [u8], heading
                 stack.push(style)
                 match tag { .Em => style.italic = true, .Strong => style.bold = true, .Del => style.strike = true }
             }
-            .Link { dest, .. } | .Image { dest, .. } => { stack.push(style); style.link = keep_link(mut b, dest) }
+            .Link { dest, .. } => { stack.push(style); style.link = keep_link(mut b, dest) }
+            .Image { dest, .. } => {
+                stack.push(style)
+                style.link = keep_link(mut b, dest)
+                ink_text(mut b, "[img] ", style)
+                if style.link != 0 { b.media.push(Media { link: style.link }) }
+            }
             .Close { .. } | .EndImage | .EndLink => style = stack.pop() ?? Ink {}
             .Break { kind } => ink_text(mut b, if kind == .Soft { " " } else { "\n" }, style)
             .Text { text: data } | .Html { text: data } => ink_text(mut b, md_clean(data), style)
@@ -115,7 +121,8 @@ priv fn markdown_body(source: str) -> Body {
     let quote = 0u64
     let list_start = false
     md.parse_events(terminal.sanitize(source), .Gfm) { batch, mut parser =>
-        for block in batch.events {
+        for idx in 0..batch.events.len {
+            let block = batch.events[idx]
             match block {
                 .Quote { count } => { quote += count; continue }
                 .EndQuote { count } => { quote = quote.saturating_sub(count); continue }
@@ -141,15 +148,27 @@ priv fn markdown_body(source: str) -> Body {
             let bar = "│ ".repeat(std.num.min(12u64, quote))
             ink_text(mut b, "$pad$bar$prefix", Ink { tone: .Info })
             prefix = ""
+            let before = b.media.len()
             match block {
                 .Heading { text, .. } => inline_markdown(mut b, mut parser, text.slice(batch.text), true)
                 .Para { text, .. } => inline_markdown(mut b, mut parser, text.slice(batch.text), false)
                 .Rule => ink_text(mut b, "────────", Ink { tone: .Comment })
-                .Code { info, text } => code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), md_clean(info.slice(batch.text)))
+                .Code { info, text } => {
+                    let label = md_clean(info.slice(batch.text)).trim()
+                    let start = b.text.len()
+                    code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), label)
+                    // CommonMark also emits a block at EOF for an open fence.
+                    // Only a real closing delimiter may replace the source.
+                    if quote == 0 && lists.is_empty() && svg_label(label) &&
+                        b.text.len() > start && b.text.len()-start <= 512 << 10 && batch.source_span(text).end < batch.sources[idx].end {
+                        b.media.push(Media { start })
+                    }
+                }
                 .Raw { text } => ink_text(mut b, md_clean(text.slice(batch.text)))
                 .Table { text, layout } => markdown_table(mut b, mut parser, text.slice(batch.text), batch.columns, layout)
                 _ => ()
             }
+            for j in before..b.media.len() { b.media[j].end = b.text.len() }
         }
     }
     b
@@ -181,12 +200,26 @@ priv fn mark_matches(text: str, needle: str) -> Vec<(u64,u64)> {
 }
 
 priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str = "", owner: u64 = 0) {
+    let empty = Gallery {}
+    wrap_media(b, width, mut rows, mut styles, needle, owner, mut empty)
+}
+
+priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str, owner: u64, mut g: Gallery) {
+    let media = 0u64
     let marks = mark_matches(b.text, needle)
     let m = 0u64
     let k = 0u64
     let at = 0u64
     while at <= b.text.len() {
         let line = ui.tokens.next_wrapped_line(b.text, width, mut at)
+        if media < b.media.len() && b.media[media].link == 0 && b.media[media].start == line.start {
+            let item = b.media[media]
+            media += 1
+            if image_rows(mut g, item, width, owner, mut rows, mut styles) {
+                at = item.end + 1
+                continue
+            }
+        }
         let row = StyledRow { row: rows.len(), owner }
         let x = 0u64
         let measured = line.start
@@ -211,6 +244,10 @@ priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Style
         }
         if !row.spans.is_empty() { styles.push(row) }
         rows.push(b.text[line.start..line.end].clone())
+        while media < b.media.len() && b.media[media].end < at {
+            let _ = image_rows(mut g, b.media[media], width, owner, mut rows, mut styles)
+            media += 1
+        }
     }
 }
 

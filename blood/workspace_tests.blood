@@ -1,0 +1,105 @@
+/// tests/state/workspace.rs. Use the production checkout, renderer and
+/// prompt builder; the Rust tests also exercise an older in-memory scanner.
+namespace freehands
+
+test "trust_is_scoped_to_repository_and_unknown_values_prompt_again" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.Fs.make_dir_all(child_path(p.repo.root, ".git"))?
+        let sub = child_path(p.repo.root, "sub")
+        std.sys.Fs.make_dir_all(sub)?
+        let initial = project(sub, config(p.dir)?)
+        assert initial.root == p.repo.root && initial.trusted is .None
+        let _ = decide(p.dir, initial.root, true)?
+        assert project(p.repo.root, config(p.dir)?).trusted == .Some(true)
+        let _ = decide(p.dir, p.repo.root, false)?
+        assert project(sub, config(p.dir)?).trusted == .Some(false)
+        let invalid = "{\"projects\":{${std.json.encode(p.repo.root)}:\"oops\"}}"
+        std.sys.write_text(child_path(p.dir, "config.json"), invalid)?
+        assert project(sub, config(p.dir)?).trusted is .None
+    }
+}
+
+test "mcp_discovery_advertises_names_not_configuration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let cfg = """
+        {"mcp_servers":{"example-docs":{"url":"https://example.org/private-path", "headers":{"X-Test":"private-header"}}}}
+        """
+        std.sys.write_text(child_path(p.dir, "config.json"), cfg)?
+        let context = solo_context(Route { auto: true }, p.dir, p.repo.root, config(p.dir)?)?
+        assert context.contains("example-docs") && context.contains("mcp tools") && context.contains("mcp call")
+        assert !context.contains("private-header") && !context.contains("private-path")
+    }
+}
+
+test "workspace_index_preserves_names_while_excluding_ignored_and_dependency_files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let done = std.sync.Channel.new<()>(1)
+        defer std.sync.Channel.release(move done)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.log\n")?
+        for name in ["node_modules/sub", ".cache", ".git"] { std.sys.Fs.make_dir_all(child_path(p.repo.root, name))? }
+        for name in ["two words.txt", "naïve.rs", "ignored.log", "node_modules/sub/file", ".cache/x", ".git/HEAD"] { std.sys.write_text(child_path(p.repo.root, name), "test")? }
+        assert scan_names(p.repo.root, done, .None) == [".gitignore", "naïve.rs", "two words.txt"]
+        done.close()
+        assert scan_names(p.repo.root, done, .None).is_empty()
+    }
+}
+
+priv fn workspace_patch(move turn: SnapshotTurn, paths: Vec<str>) -> str needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let before = Boundary { before: turn.row.commit.clone() }
+    let _ = verify_command(mut turn, before, paths)?
+    finish_checkpoint(move turn)?.patch.text
+}
+
+test "diff_is_relative_to_the_turn_including_untracked_files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, "dirty"), "old")?
+        std.sys.write_text(child_path(p.repo.root, "delete"), "gone")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        std.sys.Fs.remove(child_path(p.repo.root, "delete"))?
+        std.sys.write_text(child_path(p.repo.root, "new"), "one\ntwo\n")?
+        let patch = workspace_patch(move turn, ["delete", "new"])?
+        let diff = parse_diff("Turn edits", patch, false, false, Map.new())
+        assert diff.files.len() == 2 && diff.plus == 2 && diff.minus == 1
+        assert !patch.contains("dirty") && patch.contains("@@")
+    }
+}
+
+test "rescan_checks_content_even_when_length_and_timestamp_are_unchanged" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, "same"), "test")?
+        std.sys.write_text(child_path(p.repo.root, "changed"), "abcd")?
+        let file = child_path(p.repo.root, "changed")
+        let stamp = std.sys.Fs.stat(file)?.modified
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        std.sys.write_text(child_path(p.repo.root, "changed"), "dcba")?
+        std.sys.Fs.set_times(file, .Omit, .At { value: stamp })?
+        let patch = workspace_patch(move turn, ["changed"])?
+        assert patch.contains("M changed +1 -1") && !patch.contains("same")
+        assert patch.contains("-abcd") && patch.contains("+dcba")
+    }
+}
+
+test "diff_keeps_the_tail_and_later_files_beyond_half_a_mib" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        std.sys.write_text(child_path(p.repo.root, "a"), "a long line of text\n".repeat(20000))?
+        std.sys.write_text(child_path(p.repo.root, "b"), "another line of text\n".repeat(20000))?
+        std.sys.write_text(child_path(p.repo.root, "z"), "last line\n")?
+        let patch = workspace_patch(move turn, ["a", "b", "z"])?
+        assert patch.len() > 512 << 10 && patch.contains("+last line")
+        let diff = parse_diff("Turn edits", patch, false, false, Map.new())
+        assert diff.files.len() == 3 && diff.plus == 40001
+    }
+}

@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct DocumentView {
+    priv gallery: Gallery = Gallery {}
     priv id: u64
     priv name: str
     priv picture: Option<Picture> = .None
@@ -20,6 +21,8 @@ priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
     if doc.id == id && doc.loading {
         doc.loading = false
         doc.body = move body ?? Body { text: "Cannot preview file. Choose a UTF-8 file up to 1 MiB in this workspace." }
+        if (try doc.name.rfind("/")).ok() is .Some(i) { doc.gallery.base = doc.name[0..i].clone() }
+        bind_media(mut doc.gallery, mut doc.body, 0)
     }
     s.viewer = .Some(move doc)
 }
@@ -44,25 +47,29 @@ priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
         doc.width = cols
         doc.rows.clear()
         doc.styles.clear()
-        wrap_body(doc.body, cols, mut doc.rows, mut doc.styles)
+        doc.gallery.areas.clear()
+        wrap_media(doc.body, cols, mut doc.rows, mut doc.styles, "", 0, mut doc.gallery)
     }
     doc.top = std.num.min(doc.top, doc.rows.len().saturating_sub(doc.page))
 }
 
-priv fn draw_document(mut doc: DocumentView, t: tui.Theme, mut v: tui.View<TurnEvent>, metrics: Option<tui.gpu.Options>) {
+priv fn draw_document(mut e: Dispatcher, mut doc: DocumentView, root: str, t: tui.Theme, mut v: tui.View<TurnEvent>, metrics: Option<tui.gpu.Options>) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
     if doc.picture.take() is .Some(img) {
         let p = img
         paint_picture(mut p, doc.name, t, mut v, metrics)
         doc.picture = .Some(move p)
         return
     }
+    if gallery_layout(mut doc.gallery, root, v.width().to_u64().saturating_sub(1), metrics) { doc.width = 0 }
     document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
+    request_images(mut e, mut doc.gallery, doc.top, doc.top+doc.page, 1)
     v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
         v.text_untrusted(" ${doc.name}", width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
         let k = 0u64
         for i in doc.top..doc.top+doc.page {
             while k < doc.styles.len() && doc.styles[k].row < i { k += 1 }
-            if doc.loading && i == 0 { v.text("  Loading…", foreground: t.quiet.foreground) }
+            if paint_thumbnail(doc.gallery, i, t, mut v) { continue }
+            if doc.loading && i == 0 { v.text(if picture_kind(doc.name) { "  Loading image…" } else { "  Loading…" }, foreground: t.quiet.foreground) }
             else if k < doc.styles.len() && doc.styles[k].row == i { paint_body(doc.rows[i], doc.styles[k], t, mut v) }
             else { v.text(" ") }
         }
@@ -111,6 +118,7 @@ priv fn follow_link(mut e: Dispatcher, mut s: Chat, target: str) needs {
     let base = ""
     if s.viewer is .Some(doc) && (try doc.name.rfind("/")).ok() is .Some(i) { base = doc.name[0..i].clone() }
     let name = local_link(s.cwd, base, target) ?? { s.notice = "Not a workspace file or HTTP(S) link"; return }
+    if !s.images && picture_kind(name) { s.notice = "Image previews are disabled"; return }
     let read = ReadPage.Document { root: s.cwd.clone(), name: name.clone() }
     let id = request_page(mut e, move read) ?? { s.notice = "History reader busy"; return }
     s.viewer = .Some(DocumentView { id, name })

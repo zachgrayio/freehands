@@ -28,6 +28,7 @@ priv struct FeedCell {
 priv enum Disclosure { Processes, Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
+    priv gallery: Gallery = Gallery {}
     priv diffs: Vec<FeedDiff> = []
     priv load: Option<u64> = .None
     priv patch_rows: Vec<(u64, u64, bool)> = []
@@ -230,6 +231,7 @@ priv fn prepare_messages(mut f: ChatFeed) {
             .Answer { text, .. } => {
                 let body = markdown_body(text)
                 mark_files(mut body, f.project)
+                bind_media(mut f.gallery, mut body, index)
                 .Answer { text, body }
             }
             .Prompt { text, .. } => .Prompt { text, body: literal_body("› $text", f.project) }
@@ -239,6 +241,7 @@ priv fn prepare_messages(mut f: ChatFeed) {
     }
     f.dirty_messages.clear()
     f.styles.clear()
+    f.gallery.areas.clear()
 }
 
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
@@ -262,7 +265,7 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
                 if body.links.is_empty() { chat_tail(body.text, width, mut rows) }
                 else { wrap_body(body, width, mut rows, mut f.styles, "", i) }
             }
-            .Answer { body, .. } => wrap_body(body, width, mut rows, mut f.styles, "", i)
+            .Answer { body, .. } => wrap_media(body, width, mut rows, mut f.styles, "", i, mut f.gallery)
             .Tasks { index } => {
                 if notebook { continue }
                 let g = f.groups[index]
