@@ -97,3 +97,105 @@ test "plan scope is required when granted scopes are present" {
     assert (try token_response(r#"{"access_token":"a","expires_in":1,"scope":"openid"}"#)) is .Err
     assert token_response(r#"{"access_token":"a","expires_in":1}"#)?.refresh_token is .None
 }
+
+priv fn fixture_token(claims: str) -> Token {
+    let payload = std.enc.base64_str(claims, .UrlNoPad)
+    Token { access_token: "access-test", refresh_token: .Some("refresh-test"), expires_in: 3600, id_token: .Some("header.$payload.signature") }
+}
+
+test "authorize uses a stable installation urn before registration" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "install-id")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let id = installation_id(home)?
+        assert std.Uuid.parse(std.text.strip_prefix(id, "urn:uuid:")?)?.version() == 4
+        assert std.sys.Fs.read_text(child_path(home, "host_id"))? == "$id\n"
+        for state in ["attempt1", "attempt2"] {
+            // RFC 7636 Appendix B: verify both URL encoding and S256, never emit the verifier.
+            let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+            let url = authorize_url(installation_id(home)?, state, "nonce", verifier)
+            assert !url.contains(verifier)
+            let query = std.text.strip_prefix(url, "$ISSUER/api/accounts/authorize?")?
+            assert std.url.query_param(query, "ext_agent_host_id")? == id
+            assert std.url.query_param(query, "state")? == state
+            assert std.url.query_param(query, "client_id")? == DYNAMIC_CLIENT
+            assert std.url.query_param(query, "code_challenge")? == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+            assert std.url.query_param(query, "code_challenge_method")? == "S256"
+            assert std.url.query_param(query, "redirect_uri")? == REDIRECT
+            assert std.url.query_param(query, "resource")? == API_BASE
+        }
+    }
+}
+
+test "callback rejects stray, ambiguous and malformed requests" {
+    for request in ["GET / HTTP/1.1", "POST /auth/callback?state=s HTTP/1.1", "GET /auth/callback?state=wrong HTTP/1.1",
+        "GET /auth/callback?state=s&state=other HTTP/1.1", "GET /auth/callback?state=s&code=x&code=y HTTP/1.1",
+        "GET /auth/callback?state=s&client_id=%ZZ HTTP/1.1"] { assert callback_query(request, "s") is .None }
+    let err = callback_query("GET /auth/callback?state=s&error=access_denied HTTP/1.1", "s") ?? fail std.NotFound {}
+    assert err.code.is_empty() && err.client.is_empty()
+    for endpoint in ["https://auth.openai.com.invalid/path", "http://auth.openai.com/path", "https://auth.openai.com@other.invalid/path", "/revoke"] {
+        assert (try revocation_url("{\"revocation_endpoint\":\"$endpoint\"}")) is .Err
+    }
+    assert revocation_url("{\"revocation_endpoint\":\"$ISSUER/revoke\"}")? == "$ISSUER/revoke"
+}
+
+test "claims must identify the issuer, nonce, subject and issued client before expiration" {
+    let claims = r#"{"iss":"https://auth.openai.com","nonce":"n","aud":"issued","sub":"test","exp":100}"#
+    let t = fixture_token(claims)
+    assert registered_login(t, "issued", "n", 99)?.expires_at == 3699
+    assert (try registered_login(t, "issued", "n", 100)) is .Err
+    assert (try registered_login(t, "wrong", "n", 99)) is .Err
+    assert (try registered_login(t, "issued", "other", 99)) is .Err
+    for invalid in [claims.replace("openai.com", "other.invalid"), claims.replace("\"test\"", "1"), claims.replace("\"issued\"", "[\"other\"]")] {
+        assert (try registered_login(fixture_token(invalid), "issued", "n", 99)) is .Err
+    }
+    t.refresh_token = .None
+    assert (try registered_login(t, "issued", "n", 99)) is .Err
+}
+
+priv fn callback_fixture(port: u16, state: str) -> http.Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let socket = http.Socket.from_fd(move fd)?
+    errdefer socket.close()
+    socket.write_all("GET /auth/callback?state=$state&client_id=issued&code=a%2Bb%26c HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n\r\n", std.u64.MAX) ?? fail provider_error("callback write")
+    move socket
+}
+
+test "loopback registration ignores wrong state; logout removes local login before best-effort revoke" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "callback")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let id = installation_id(home)?
+        let path = child_path(home, "auth.json")
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let stray = callback_fixture(port, "bad")?
+        defer stray.close()
+        let browser = callback_fixture(port, "correct")?
+        defer browser.close()
+        let grant = await_registration(listener, "correct")?
+        assert grant.client == "issued" && grant.code == "a+b&c"
+        for bad in [BrowserGrant { client: "dynamic_agent_client", code: "code" }, BrowserGrant { client: "issued", code: "" }] {
+            assert (try complete_registration(home, bad, "verifier", "n", |_form: str| { assert false; .Err(provider_error("unexpected exchange")) })) is .Err
+        }
+        let claims = r#"{"iss":"https://auth.openai.com","nonce":"n","aud":["another","issued"],"sub":"test","exp":4102444800}"#
+        complete_registration(home, grant, "verifier", "n", |form: str| {
+            assert form.contains("grant_type=authorization_code") && form.contains("code_verifier=verifier")
+            assert form.contains("code=a%2Bb%26c") && form.contains("client_id=issued")
+            .Ok(fixture_token(claims))
+        })?
+        let saved = std.sys.Fs.read_text(path)?
+        assert std.json.decode<Login>(saved)?.access_token == "access-test"
+        assert !saved.contains("verifier") && !saved.contains("id_token")
+        assert (try complete_registration(home, grant, "verifier", "other", |_form: str| .Ok(fixture_token(claims)))) is .Err
+        assert std.sys.Fs.read_text(path)? == saved
+        assert logout(home, |old: Login| {
+            assert old.refresh_token == "refresh-test" && old.client_id == "issued"
+            assert (try std.sys.Fs.stat(path)) is .Err
+            false
+        })? == .Some(false)
+        assert logout(home, |_old: Login| true)? is .None
+        assert installation_id(home)? == id
+    }
+}

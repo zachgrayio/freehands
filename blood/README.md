@@ -260,8 +260,10 @@ scoped proxy token in this mode.
 There is no insecure retry, certificate bypass, or redirect. `doctor` checks
 model discovery. `--auth auto` prefers a saved ChatGPT login only for SELF
 at the default endpoint; `--auth chatgpt` requires that route. Refresh uses
-the same `auth.lock` and `auth.json` as Rust. For testing, keep profiles
-separate. Browser sign-in, HTTP/2 fallback, peer coordination and solo exec
+the same `auth.lock` and `auth.json` as Rust. `login` prints the authorization
+URL and tries to open it in a browser; the callback listens on 127.0.0.1:1455.
+`login --logout` removes local credentials before attempting issuer revocation.
+Keep test profiles separate. HTTP/2 fallback, peer coordination and solo exec
 snapshots are not yet supported here.
 
 Bazel links the pinned upstream rustls-ffi static archive from the Blood

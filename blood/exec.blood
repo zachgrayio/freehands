@@ -32,6 +32,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             }
             "-c" | "--continue" if !o.picker && o.prefix.is_empty() && !o.latest => o.latest = true
             "--allow-private-http" if action == "exec" => e.allow_private_http = true
+            "--logout" if action == "login" => action = "logout"
             "--json" => e.json = true
             "--sync" => e.sync = true
             "--notebook" | "--notebook=true" | "--notebook=false" if e.notebook is .None => e.notebook = .Some(flag != "--notebook=false")
@@ -61,7 +62,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 }
             }
             "fork" if action.is_empty() && !o.picker && o.prefix.is_empty() && !o.latest => action = flag.clone()
-            "doctor" | "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
+            "login" | "doctor" | "exec" | "acp" | "tui" if action.is_empty() => action = flag.clone()
             _ if action == "fork" && !o.latest && !flag.starts_with("-") && !flag.is_empty() => {
                 if o.prefix.is_empty() { o.prefix = flag.clone() }
                 else if e.prompt.is_empty() { e.prompt = flag.clone() }
@@ -89,6 +90,8 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     }
     if action.is_empty() || action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
     if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
+    if action == "login" { o.command = .Login }
+    if action == "logout" { o.command = .Logout }
     if action == "doctor" { o.command = .Doctor }
     if action == "acp" { o.command = .Acp }
     if action == "tui" { o.command = .Tui }

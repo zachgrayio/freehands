@@ -52,7 +52,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::switch_replaces_only_generated_environment_and_mcp_instructions",
         "notebook::stored_reset_survives_interrupted_tool_exchange_until_clean_answer",
     ]),
-    ("state", _BLOOD, ["management::", "credentials::doctor_cli"]),
+    ("state", _BLOOD, ["management::", "credentials::doctor_cli", "credentials::logout_cli"]),
     ("mcp", _BLOOD, []),
     ("protocol", _BLOOD, ["--exact"] + ["notebook::plugins::" + case for case in [
         "directory_add_reads_the_manifest_without_running_the_worker",

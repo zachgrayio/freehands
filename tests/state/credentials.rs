@@ -170,3 +170,27 @@ async fn doctor_cli_routes_and_filters_without_disclosing_credentials() -> anyho
     server.abort();
     Ok(())
 }
+
+#[test]
+fn logout_cli_removes_broken_registration_without_forgetting_installation() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let auth = home.path().join("auth.json");
+    let id = home.path().join("host_id");
+    let host = "urn:uuid:17940e2b-99d9-4cd3-bfa0-15ca66cf0541\n";
+    fs::write(&id, host)?;
+    // No issuer requests: the file cannot be decoded, then it is absent.
+    fs::write(&auth, r#"{"access_token":"synthetic-token"}"#)?;
+    for missing in [false, true] {
+        let output = std::process::Command::new(crate::host::executable())
+            .current_dir(home.path())
+            .env("FREEHANDS_HOME", home.path())
+            .args(["login", "--logout"])
+            .output()?;
+        assert!(!auth.try_exists()?);
+        assert_eq!(fs::read_to_string(&id)?, host);
+        assert_eq!(output.status.success(), missing);
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8(output.stderr)?.contains("synthetic-token"));
+    }
+    Ok(())
+}
