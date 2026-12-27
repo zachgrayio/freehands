@@ -452,6 +452,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             }
         }
         finish_response(r, mut prefix, usage)?
+        if pending { predict_inspectors(jobs, r, modes, pending_calls, limit) }
         if !pending {
             recorded(jobs, accepted.recorded)
             let streamed = !segments[segments.len() - 1].deltas.is_empty()

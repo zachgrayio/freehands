@@ -129,6 +129,7 @@ priv fn peer_admission(r: Recording, kind: str, start: u64, answer: freehands.pe
 priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, commands: u64 = 1) -> Option<str> needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
 } fails { ModelError, std.sys.IoError } {
+    jobs.reserved_read = false
     if jobs.peering.client is .None { return .None }
     if jobs.peering.command != 0 { fail ModelError.Worker }
     if user {
@@ -149,6 +150,7 @@ priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, comma
         if !freehands.peer.alone(seen) { peer_admission(r, "reader", start, .Clear, commands)? }
         return .None
     }
+    jobs.reserved_read = true
     let kind = if all { "workspace" } else { "declared" }
     let paths = if all { freehands.peer.workspace() } else {
         freehands.peer.paths(jobs.peering.root, jobs.peering.mode, cell.editing, .Declaration) ?? return .Some("Cannot reserve workspace: Invalid edit path")

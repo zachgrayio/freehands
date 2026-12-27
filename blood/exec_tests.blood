@@ -106,3 +106,21 @@ test "inspections group across help and providers, never across stateful or inva
     assert wave_end(calls, 0) == 0 && wave_end(calls, 1) == 4
     assert wave_end(calls, 4) == 4 && wave_end(calls, 5) == 6 && wave_end(calls, 6) == 6
 }
+
+test "inspector demand follows only the last admitted read wave and is capped across providers" {
+    let js = Plugin { name: "javascript", command: "js", protocol: 1, capabilities: Capabilities { inspect: true }, prewarm_inspect: true }
+    let sql = js.clone()
+    sql.name = "sql"
+    sql.prewarm_inspect = false
+    let modes = Route { auto: true, modes: [js, sql] }
+    let read = Dispatch.Run { index: 0, cell: Cell { action: .Inspect, code: "read" }, seconds: 1 }
+    let cold = Dispatch.Run { index: 1, cell: Cell { action: .Inspect, code: "cold" }, seconds: 1 }
+    let eval = Dispatch.Run { index: 0, cell: Cell { action: .Eval, code: "write" }, seconds: 1 }
+    let help = Dispatch.Help { index: 1 }
+    assert inspector_demand(modes, [help.clone()], 2, false) is .None
+    assert inspector_demand(modes, [read.clone(), eval.clone()], 2, false) == .Some([])
+    assert inspector_demand(modes, [read.clone(), cold.clone()], 1, false) == .Some([])
+    assert inspector_demand(modes, [read.clone()], 2, true) == .Some([])
+    let wave: Vec<Dispatch> = [eval, read.clone(), cold, help, read.clone(), read]
+    assert inspector_demand(modes, wave, 2, false) == .Some(["javascript", "javascript"])
+}

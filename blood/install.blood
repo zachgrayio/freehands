@@ -127,6 +127,9 @@ priv fn resolved_manifest(text: str, p: Plugin, dir: str) -> str needs { std.sys
     resolve_plugin(mut ready, dir, false) ?? fail provider_error("Missing plugin executable ${p.command}")
     let updated = toml.set_string_with(text, "command", ready.command, .V1_0) ?? fail provider_error("Invalid plugin command")
     updated = toml.set_value(updated, "args", std.json.encode(ready.args)) ?? fail provider_error("Invalid plugin arguments")
+    // Publish explicit inspection policy, including the default opt-out.
+    updated = toml.set_value(updated, "prewarm_inspect", std.json.encode(ready.prewarm_inspect)) ?? fail provider_error("Invalid prewarm policy")
+    updated = toml.set_value(updated, "capabilities.inspect", std.json.encode(ready.capabilities.inspect)) ?? fail provider_error("Invalid inspection capability")
     let parsed = plugin(updated, p.name) ?? fail provider_error("Invalid resolved manifest")
     if parsed.command != ready.command || parsed.args != ready.args { fail provider_error("Invalid resolved command") }
     updated

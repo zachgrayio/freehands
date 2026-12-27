@@ -184,9 +184,11 @@ priv fn cell_interpreter(jobs: Jobs, p: Plugin, cwd: str, session: str) -> Inter
 
 priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc } fails { WireError } {
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
-    let child = cell_interpreter(jobs, p, cwd, session)?
+    let cached: Option<Interpreter> = if cell.action == .Inspect { prewarmed(jobs, p, end)? } else { .None }
+    let ready = cached is .Some(_)
+    let child = move cached ?? cell_interpreter(jobs, p, cwd, session)?
     defer stop_interpreter(move child)
-    start_interpreter(p, mut child, end, { => stopping(jobs) })?
+    if !ready { start_interpreter(p, mut child, end, { => stopping(jobs) })? }
     submit(mut jobs, mut child, p, cwd, session, cell, output, end)?
 }
 

@@ -27,6 +27,8 @@ priv linear struct Job {
 }
 
 priv linear struct Jobs {
+    priv inspectors: Inspectors
+    priv reserved_read: bool = false
     priv peering: Peering = Peering {}
     priv env: Vec<(str, str)>
     priv watch: Option<std.sys.SignalWatcher>
@@ -40,8 +42,9 @@ priv linear struct Jobs {
     priv home: str = ""
 }
 
-priv fn job_pool(move watch: Option<std.sys.SignalWatcher>, move env: Vec<(str, str)>, move stop: Option<std.sync.Channel<()>> = .None, move editor: Option<Updates> = .None) -> Jobs {
-    Jobs { env: move env, watch: move watch, stop: move stop, editor: move editor, pending: Vec.new_linear<Job>(), slots: Vec.new_linear<McpSlot>() }
+priv fn job_pool(move watch: Option<std.sys.SignalWatcher>, move env: Vec<(str, str)>, move stop: Option<std.sync.Channel<()>> = .None, move editor: Option<Updates> = .None, move pool: Option<Inspectors> = .None) -> Jobs {
+    let inspectors = move pool ?? Inspectors { budget: inspector_budget() }
+    Jobs { inspectors: move inspectors, env: move env, watch: move watch, stop: move stop, editor: move editor, pending: Vec.new_linear<Job>(), slots: Vec.new_linear<McpSlot>() }
 }
 
 // One turn owns one signal watcher. Observe it on the host thread, never in
@@ -188,7 +191,8 @@ priv fn end_job(move job: Job) {
 }
 
 priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
-    let Jobs { pending, watch, stop, editor, slots, peering, starting, .. } = move jobs
+    let Jobs { inspectors, pending, watch, stop, editor, slots, peering, starting, .. } = move jobs
+    close_inspectors(move inspectors)
     if move starting is .Some(t) { let _ = std.sys.Thread.join(move t) }
     close_peer(move peering)
     release_slots(move slots)

@@ -1,0 +1,198 @@
+/// src/shell/notebook/pool.rs. A turn has a fixed cwd, session and route.
+/// Only pending and ready launches count against the dispatcher-wide limit.
+/// No checkout can return a used interpreter to this pool.
+namespace freehands
+
+priv fn inspector_budget() -> std.sync.Shared<std.sync.Semaphore> {
+    std.sync.Shared.new(std.sync.Semaphore.new(4))
+}
+
+priv linear struct InspectorStart {
+    priv provider: Plugin
+    priv cwd: str
+    priv dir: str
+    priv env: Vec<(str, str)>
+    priv writers: Option<std.Uuid>
+    priv ready: std.sync.Sink<()>
+    priv stop: std.sync.Channel<()>
+}
+
+priv linear struct InspectorSlot {
+    priv name: str
+    priv ready: std.sync.Channel<()>
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<Option<Interpreter>>
+}
+
+priv linear struct Idle {
+    priv slots: Vec<InspectorSlot> = Vec.new_linear<InspectorSlot>()
+    priv failed: Vec<str> = []
+}
+
+priv linear struct Inspectors {
+    priv budget: std.sync.Shared<std.sync.Semaphore>
+    priv idle: std.sync.Shared<std.sync.Mutex<Idle>> = std.sync.Shared.new_mutex(Idle {})
+}
+
+priv fn share_inspectors(pool: Inspectors) -> Inspectors {
+    Inspectors { budget: pool.budget.share(), idle: pool.idle.share() }
+}
+
+priv fn release_start(move t: InspectorStart) {
+    let InspectorStart { ready, stop, .. } = move t
+    std.sync.Channel.release(move stop)
+    std.sync.Sink.release(move ready)
+}
+
+priv fn launch_inspector(move t: InspectorStart) -> Option<Interpreter> needs { std.sys.Process, std.os.Libc, std.sys.Clock } {
+    defer release_start(move t)
+    if t.stop.is_closed() { return .None }
+    let p = t.provider
+    let end = std.sys.Clock.now().saturating_add(std.num.clamp(p.startup_timeout_s, 1, 60) * 1_000_000_000)
+    let worker = open_interpreter(p, t.cwd, t.dir, t.env, "", t.writers) ?? return .None
+    if (try start_interpreter(p, mut worker, end, { => t.stop.is_closed() })) is .Err(_) || t.stop.is_closed() {
+        stop_interpreter(move worker)
+        return .None
+    }
+    let _ = t.ready.send(())
+    .Some(move worker)
+}
+
+priv fn return_permit(budget: std.sync.Shared<std.sync.Semaphore>) {
+    budget.with(|s: std.sync.Semaphore| { s.release(1) })
+}
+
+priv fn speculate(jobs: Jobs, p: Plugin, r: Recording) -> Option<InspectorSlot> needs { std.sys.Threads, std.sys.Process, std.sys.Clock, std.os.Libc } {
+    // A peered read is still a member of the session job on Windows.
+    let writers: Option<std.Uuid> = if std.os.target() is .Windows && jobs.peering.client is .Some(c) {
+        let grant = freehands.peer.grant(c, 0) ?? return .None
+        .Some(grant.session)
+    } else { .None }
+    if !jobs.inspectors.budget.with(|s: std.sync.Semaphore| s.try_acquire_one()) { return .None }
+    let ready = std.sync.Channel.new<()>(1)
+    let stop = std.sync.Channel.new<()>(1)
+    let cancel = stop.sink()
+    let t = InspectorStart { provider: p.clone(), cwd: r.meta.cwd.clone(), dir: r.dir.clone(), env: jobs.env.clone(), writers,
+        ready: ready.sink(), stop: move stop }
+    match std.sys.Thread.spawn(move t, std.sys.Thread.Options {}, launch_inspector) {
+        .Ok(thread) => .Some(InspectorSlot { name: p.name.clone(), ready: move ready, stop: move cancel, thread: move thread })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            release_start(move arg)
+            std.sync.Channel.release(move ready)
+            std.sync.Sink.release(move cancel)
+            return_permit(jobs.inspectors.budget)
+            .None
+        }
+    }
+}
+
+priv fn join_inspector(budget: std.sync.Shared<std.sync.Semaphore>, move slot: InspectorSlot) -> Option<Interpreter> {
+    let InspectorSlot { ready, stop, thread, .. } = move slot
+    stop.close()
+    std.sync.Sink.release(move stop)
+    std.sync.Channel.release(move ready)
+    defer return_permit(budget)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn retire_inspectors(budget: std.sync.Shared<std.sync.Semaphore>, move slots: Vec<InspectorSlot>) needs { std.sys.Process } {
+    for s in slots.view_linear() { s.stop.close() }
+    for slot in move slots { discard_worker(join_inspector(budget, move slot)) }
+}
+
+priv fn close_inspectors(move pool: Inspectors) needs { std.sys.Process } {
+    let Inspectors { budget, idle } = move pool
+    defer std.sync.Shared.release(move budget)
+    std.sync.Shared.release_mutex_with(move idle) { move state =>
+        let Idle { slots, .. } = move state
+        retire_inspectors(budget, move slots)
+    }
+}
+
+priv fn claim_inspector(mut pool: Idle, name: str) -> Option<InspectorSlot> {
+    // Claim under the mutex, then drop it before any wait or OS operation.
+    let pending: Option<u64> = .None
+    for i in 0..pool.slots.len_linear() {
+        let s = pool.slots.view_linear()[i]
+        if s.name != name { continue }
+        if s.ready.len() != 0 { pending = .Some(i); break }
+        if pending is .None { pending = .Some(i) }
+    }
+    let i = pending ?? return .None
+    (try pool.slots.swap_remove(i)).ok()
+}
+
+priv fn prewarmed(jobs: Jobs, p: Plugin, end: u64) -> Option<Interpreter> needs { std.sys.Process, std.sys.Clock } fails { WireError } {
+    if jobs.peering.command != 0 || !p.prewarm_inspect || !p.capabilities.inspect { return .None }
+    let pool = jobs.inspectors
+    loop {
+        let slot = pool.idle.with_mutex(|mut state: Idle| claim_inspector(mut state, p.name)) ?? return .None
+        while !slot.thread.is_finished() {
+            let left = end.saturating_sub(std.sys.Clock.now())
+            if left == 0 || stopping(jobs) {
+                discard_worker(join_inspector(pool.budget, move slot))
+                if left == 0 { fail WireError.Io { kind: .TimedOut } }
+                fail WireError.Interrupted
+            }
+            if !(slot.ready.recv_timeout(std.num.min(left, INTERRUPT_SLICE)) is .Err(.Timeout)) { break }
+        }
+        if move join_inspector(pool.budget, move slot) is .Some(worker) {
+            if (try worker.child.try_wait()) is .Ok(.None) {
+                if !stopping(jobs) { return .Some(move worker) }
+                stop_interpreter(move worker)
+                fail WireError.Interrupted
+            }
+            stop_interpreter(move worker)
+        }
+        pool.idle.with_mutex(|mut state: Idle| { state.failed.push(p.name.clone()) })
+        continue
+    }
+}
+
+/// Only predict the final, admitted, unreserved read wave. None means that
+/// host-only help must leave the previous prediction unchanged.
+priv fn inspector_demand(modes: Route, calls: Vec<Dispatch>, limit: u64, reserved: bool) -> Option<Vec<str>> {
+    let demand: Vec<str> = []
+    let only_help = true
+    for call in calls {
+        if call is .Help { .. } { continue }
+        only_help = false
+        if call is .Run { index, cell, .. } && cell.action == .Inspect && cell.editing.is_empty() && !reserved {
+            if limit == 1 { demand.clear() }
+            let p = modes.modes[index]
+            if demand.len() < limit && p.prewarm_inspect && p.capabilities.inspect { demand.push(p.name.clone()) }
+        } else { demand.clear() }
+    }
+    if only_help { .None } else { .Some(demand) }
+}
+
+priv fn predict_inspectors(jobs: Jobs, r: Recording, modes: Route, calls: Vec<Dispatch>, limit: u64) needs {
+    std.sys.Threads, std.sys.Process, std.sys.Clock, std.os.Libc,
+} {
+    let demand = inspector_demand(modes, calls, limit, jobs.reserved_read) ?? return
+    // inspect_wave joins every parallel caller before returning. Extract
+    // the state so launches and retirements never run under the mutex.
+    let state = jobs.inspectors.idle.with_mutex(|mut pool: Idle| std.mem.replace(mut pool, Idle {}))
+    let retired = Vec.new_linear<InspectorSlot>()
+    for s in move std.mem.replace(mut state.slots, Vec.new_linear<InspectorSlot>()) {
+        if s.thread.is_finished() && s.ready.len() == 0 { state.failed.push(s.name.clone()) }
+        else if (try demand.index_of(s.name)) is .Ok(i) {
+            let _ = try demand.remove(i)
+            state.slots.push_linear(move s)
+            continue
+        }
+        retired.push_linear(move s)
+    }
+    retire_inspectors(jobs.inspectors.budget, move retired)
+    for p in modes.modes {
+        if state.failed.contains(p.name) { continue }
+        for name in demand {
+            if name != p.name || stopping(jobs) { continue }
+            let slot = speculate(jobs, p, r) ?? break
+            state.slots.push_linear(move slot)
+        }
+    }
+    let Idle { slots, .. } = move jobs.inspectors.idle.with_mutex(|mut pool: Idle| std.mem.replace(mut pool, move state))
+    retire_inspectors(jobs.inspectors.budget, move slots)
+}

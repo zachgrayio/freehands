@@ -19,6 +19,7 @@ priv fn wave_end(pending: Vec<Dispatch>, first: u64) -> u64 {
 priv struct TimedOutcome { priv result: Outcome, priv elapsed: u64 }
 
 priv linear struct Inspection {
+    priv inspectors: Inspectors
     priv writers: Option<freehands.peer.Grant>
     priv slot: u64
     priv at: u64
@@ -44,10 +45,10 @@ priv linear struct RunningRead {
 priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
     CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
-    let Inspection { writers, slot, at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
+    let Inspection { inspectors, writers, slot, at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
     defer std.sync.Sink.release(move finished)
     defer { let _ = finished.send(at) }
-    let jobs = job_pool(.None, move env, .Some(move stop))
+    let jobs = job_pool(.None, move env, .Some(move stop), .None, .Some(move inspectors))
     defer close_jobs(move jobs)
     jobs.home = home
     jobs.peering.writers = writers
@@ -120,7 +121,7 @@ priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, m
                 }
                 let stop = std.sync.Channel.new<()>(1)
                 let cancel = stop.sink()
-                let task = Inspection { writers: jobs.peering.writers, slot, at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
+                let task = Inspection { inspectors: share_inspectors(jobs.inspectors), writers: jobs.peering.writers, slot, at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
                     cwd: r.meta.cwd.clone(), dir: r.dir.clone(), path,
                     seconds, stop: move stop, finished: notify.share() }
                 slot += 1
@@ -128,7 +129,8 @@ priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, m
                     .Ok(handle) => handle
                     .Err(error) => {
                         let std.sys.Thread.SpawnError { arg, .. } = move error
-                        let Inspection { stop, slots, finished: sink, .. } = move arg
+                        let Inspection { inspectors, stop, slots, finished: sink, .. } = move arg
+                        close_inspectors(move inspectors)
                         release_slots(move slots)
                         std.sync.Sink.release(move sink)
                         std.sync.Sink.release(move cancel)
