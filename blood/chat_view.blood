@@ -1,5 +1,26 @@
 namespace freehands
 
+priv fn publish_cell(mut s: Chat, move result: SheetResult) {
+    let SheetResult { id, title, output, cell } = move result
+    let i = cell.index
+    feed_complete(mut s.feed, id, title, output, cell.completed)
+    record_sheet(mut s.sheets[i], move cell, output)
+}
+
+/// A direct cell owns the editor until the journal and interpreter handoff
+/// finish. Publishing its bindings earlier makes Escape cancel an apparently
+/// finished evaluation. Model cells still stream throughout their turn.
+priv fn receive_cell(mut s: Chat, move result: SheetResult) {
+    if s.direct.take() is .Some(request) {
+        request.result = .Some(move result)
+        s.direct = .Some(move request)
+    } else {
+        s.activity = "Thinking"
+        s.preview = ""
+        publish_cell(mut s, move result)
+    }
+}
+
 priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
@@ -93,22 +114,20 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .ToolEnd { id, title, output, cell } => {
             ensure_sheets(mut s, e.defaults.modes)
-            let i = cell.index
-            s.activity = "Thinking"
-            s.preview = ""
-            feed_complete(mut s.feed, id, title, output, cell.completed)
-            record_sheet(mut s.sheets[i], move cell, output)
+            receive_cell(mut s, SheetResult { id, title, output, cell })
         }
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped, final_text, updates, patch } => {
             if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
+            let direct = s.direct.take()
+            if direct is .Some(request) && request.result is .Some(result) { publish_cell(mut s, result.clone()) }
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             for update in updates { feed_git(mut s.feed, update) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
-            if s.direct.take() is .Some(request) {
+            if direct is .Some(request) {
                 if request.in_chat {
                     if failed {
                         feed_push(mut s.feed, if stopped { "Interrupted" } else { error.clone() })

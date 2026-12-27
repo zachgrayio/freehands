@@ -3,7 +3,13 @@
 namespace freehands
 
 priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
-priv struct PendingCell { priv index: u64, priv pop: bool, priv in_chat: bool }
+priv struct PendingCell {
+    priv index: u64
+    priv pop: bool
+    priv in_chat: bool
+    priv result: Option<SheetResult> = .None
+}
+priv struct SheetResult { priv id: str, priv title: str, priv output: str, priv cell: CellDisplay }
 priv struct CellDisplay {
     priv table_file: Option<str> = .None
     priv checkpoints: bool = true

@@ -116,3 +116,18 @@ test "a non-stack worksheet counts successes even after previews roll over" {
     record_sheet(mut b, CellDisplay { index: 0, checkpoints: false, action: .Eval, code: "exit()", completed: .None, reset: true }, "")
     assert b.depth == 0
 }
+
+test "worksheet bindings and the completed cell appear together at handoff, model cells stream immediately" {
+    for direct in [true, false] {
+        let s = Chat { cwd: "/w", folder: Project { root: "/w", trusted: .Some(true), git: false }, sheets: [Sheet {}] }
+        if direct { s.direct = .Some(PendingCell { index: 0, pop: false, in_chat: false }) }
+        feed_start(mut s.feed, "c1", "starlark", "Evaluate", "total = 42")
+        let done = Completed { status: 0, depth: .Some(1), bindings: [["Values", "total", "int = 42"]] }
+        let cell = CellDisplay { index: 0, action: .Eval, code: "total = 42", completed: .Some(done), reset: false }
+        receive_cell(mut s, SheetResult { id: "c1", title: "Evaluate · exit 0 · 0.1s", output: "", cell })
+        assert s.sheets[0].bindings.is_empty() == direct && s.feed.running.is_empty() != direct
+        if s.direct.take() is .Some(request) { publish_cell(mut s, request.result ?? fail Usage {}) }
+        assert s.feed.running.is_empty() && s.sheets[0].cells.len() == 1
+        assert s.sheets[0].bindings[0][2] == "int = 42"
+    }
+}
