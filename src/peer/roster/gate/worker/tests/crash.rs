@@ -163,8 +163,13 @@ async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()
         .await;
     assert!(blocked.is_err_and(|e| e.to_string().contains("timed out")));
     drop(lock);
+    // Unlocking permits verification; it doesn't finish it. Wait for the
+    // worker to publish retirement, then demand an immediate stale verdict.
+    let retired = victim.to_string();
+    view.wait_for(|v| v.departures.iter().any(|(_, sid)| sid == &retired))
+        .await?;
     let stale = survivor
-        .reserve(&old, Paths::workspace(), WAIT, &cancel, || {})
+        .reserve(&old, Paths::workspace(), Duration::ZERO, &cancel, || {})
         .await;
     assert!(stale.is_err_and(|e| e.to_string().contains("invalidated")));
     let fresh = survivor.observe().await?;
