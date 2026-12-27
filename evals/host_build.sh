@@ -11,7 +11,7 @@ cd "$out/source"
 for host in blood rust; do
     case "$host" in
         blood) target=//blood:host; path=blood/freehands-blood.exe ;;
-        rust) target=//tools/distribution:executables; path=src/bin/freehands ;;
+        rust) target=//evals:rust_host; path=src/bin/freehands ;;
     esac
     base=$(mktemp -d "$out/$host-XXXXXXXX")
     echo "Building $target (log: $out/$host.log)"

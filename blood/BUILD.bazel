@@ -200,6 +200,7 @@ blood_build(
 alias(
     name = "freehands",
     actual = "//src/bin:blood",
+    visibility = ["//visibility:public"],
 )
 
 # Upstream deliberately compiles a no-window stub when headers are missing.
@@ -221,14 +222,14 @@ genrule(
 native_test(
     name = "test",
     size = "medium",
-    args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", "//tools/distribution:blood_archive"]] + select({
+    args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", "//tools/distribution:archive"]] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
         "//conditions:default": [],
     }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath @iceoryx2_src//:iceoryx2_ffi_c)"] + select({
         "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
         "//conditions:default": [],
     }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
-    data = ["@blood_source//file", ":compiler", "//tools/distribution:blood_archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands"] + NATIVE + select({
+    data = ["@blood_source//file", ":compiler", "//tools/distribution:archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands"] + NATIVE + select({
         "//bazel:linux_x86_64": [":desktop_link_check"],
         "//conditions:default": [],
     }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],

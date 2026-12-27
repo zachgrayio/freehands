@@ -10,9 +10,9 @@
 
 ### Build from source
 
-Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build fetches the prebuilt [OCaml SDK](../code_modes/ocaml/README.md#build-once) and V8 library.
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches the pinned Blood compiler sources and bootstrap binary, Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build fetches the prebuilt [OCaml SDK](../code_modes/ocaml/README.md#build-once) and V8 library.
 
-- **Linux x86-64:** See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies. *(For a [full-source OCaml SDK build](../bazel/README.md#full-source-build-ocaml-sdk), also install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`.)*
+- **Linux x86-64:** The executable links Wayland client, XCB, xkbcommon, Fontconfig, HarfBuzz and FreeType. Install those runtime libraries even on headless machines. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies. *(For a [full-source OCaml SDK build](../bazel/README.md#full-source-build-ocaml-sdk), also install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`.)*
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, Visual Studio C++ tools and the Windows SDK. Review the [SDK and runtime license settings](../bazel/README.md) before building. Close installed copies of Freehands before reinstalling.
 
@@ -155,5 +155,7 @@ Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. T
 bazel test //...
 bazel run //tools/distribution:package -- --check
 ```
+
+For just the archive, `bazel build -c opt //tools/distribution:archive` writes the platform ZIP or tarball under `bazel-bin/tools/distribution/` using `rules_pkg`.
 
 `--check` extracts the Bazel-built archive and verifies each provider with and without its siblings, without copying the archive to the workspace root. To keep a release archive, use `bazel run -c opt //tools/distribution:package`.

@@ -1,7 +1,8 @@
-# Freehands in Blood — development preview
+# Freehands in Blood
 
-The native host is **not** the release binary. Use a disposable workspace and profile;
-`//:freehands` and the distribution targets remain the reference implementation.
+On this branch, `//:freehands` and the `rules_pkg` release archive use the Blood
+host. The Rust executable (`//src/bin:freehands`) remains a test and benchmark
+reference. Use a disposable workspace and profile when comparing the two.
 Run these from the repository root:
 
 ```sh
@@ -77,9 +78,9 @@ payload: seven workers, manifests, optional mise definitions and Clang SDK.
 `rules_pkg` archive used by `//blood:test` on a Unix host:
 
 ```sh
-bazel build //tools/distribution:blood_archive
+bazel build //tools/distribution:archive
 preview=$(mktemp -d)
-tar -xf "$(bazel cquery --output=files //tools/distribution:blood_archive)" -C "$preview"
+tar -xf "$(bazel cquery --output=files //tools/distribution:archive)" -C "$preview"
 "$preview/freehands" --home "$preview/profile" code_mode check javascript
 ```
 
@@ -97,7 +98,7 @@ index without advertising their bodies. Use the slash menu for manual commands.
 
 ### Interactive chat and notebooks
 
-With the extracted preview, a trusted Responses server, and a test API key
+With the extracted archive, a trusted Responses server, and a test API key
 in `OPENAI_API_KEY` for this loopback example:
 
 ```sh
@@ -105,7 +106,7 @@ in `OPENAI_API_KEY` for this loopback example:
 "$preview/freehands" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --gui
 ```
 
-With no subcommand, the preview opens terminal chat. Use `--gui` for the
+With no subcommand, Freehands opens terminal chat. Use `--gui` for the
 workspace chooser, or `--gui -c` to continue here. The chooser needs neither
 an API key nor an installed worker. Click a folder to start a session or a
 conversation to open it. F8 focuses the sidebar (type to filter by folder or
@@ -187,8 +188,7 @@ rely on undo for ignored files, unverified edits or unsaved editor buffers.
 
 The Rust suites remain enabled. The starting tree at `ed6413c` contains 771
 Rust `#[test]` / `#[tokio::test]` declarations (not a coverage percentage).
-Do not switch the release binary or discard the reference tests based on a
-successful build of this preview. Check behavioral compatibility in particular:
+Keep the reference tests enabled throughout migration. Check behavioral compatibility in particular:
 
 * Session locks, staged live/last-good documents and pending suffixes, SELF edit
   rollback, clean API boundaries, compaction, usage and pricing.
@@ -321,7 +321,7 @@ or model output order. Both hosts run the same OCaml barrier fixture.
 `--auth api --memory self --tool bash acp` serves ACP v1 over stdio with
 `OPENAI_BASE_URL=http://127.0.0.1:PORT/v1` or an HTTPS base URL. As in `exec`, only use a trusted
 server and disposable workspaces: **model tools run unsandboxed**. This is
-not yet a replacement for the production host. ACP tests use the complete shared suite,
+a local stdio service. ACP tests use the complete shared suite,
 including peered sessions and negotiated live editor notices.
 
 Each lane retains its own persistent notebook workers across prompts. Jobs
@@ -444,20 +444,19 @@ These reports are display data, never handles for stopping a process.
 
 `pkg_files` maps the host, workers, manifests, resources and notices directly into
 `pkg_tar` or `pkg_zip`. There is no staging or archive builder in the installer.
-Both hosts share the same mappings and the same standalone Blood verification
-and installation tool. For the Blood host:
+The archive is built once; the Blood installer verifies the extracted files
+and replaces the host last. Build just the archive, or verify and install it:
 
 ```sh
 bazel test //tools/distribution:package_test
-bazel run //tools/distribution:blood_package -- --check
-bazel run -c opt //tools/distribution:blood_package
-bazel run -c opt //tools/distribution:blood_install -- --root /path/to/empty/prefix
+bazel build -c opt //tools/distribution:archive
+bazel run //tools/distribution:package -- --check
+bazel run -c opt //tools/distribution:package
+bazel run -c opt //tools/distribution:install -- --root /path/to/empty/prefix
 ```
 
 `--check` extracts the actual archive, verifies notices and bundled headers,
 checks pending mise definitions without installing them, and launches each
 worker both together and in isolation. On Unix it also checks discovery through
 a symlink. Publishing copies the verified archive unchanged to the workspace.
-Use a separate prefix for preview installs. On Unix the command goes under
-`bin/`, on Windows directly under the specified root. The unprefixed package
-and install targets still select the Rust release host.
+On Unix the command goes under `bin/`, on Windows directly under the specified root.

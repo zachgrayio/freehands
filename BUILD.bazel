@@ -16,6 +16,6 @@ exports_files([
 
 alias(
     name = "freehands",
-    actual = "//src/bin:freehands",
+    actual = "//blood:freehands",
     visibility = ["//visibility:public"],
 )

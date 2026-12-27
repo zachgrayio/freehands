@@ -38,7 +38,7 @@ uncommitted changes. The original raw data are in
 
 * `-c opt`, Bazel 9.4.0, `--jobs=12`, batch server, fresh output bases, no
   disk/remote action cache or runfile trees. The repository download cache and
-  Linux page cache are **not** flushed. `//tools/distribution:executables`
+  Linux page cache are **not** flushed. `//evals:rust_host`
   selects just the Rust host output; `//blood:host` includes the fork compiler
   bootstrap. No worker builds or archive compression in either build. Each
   build is one observation. `/usr/bin/time -v` reports wall and CPU, and a

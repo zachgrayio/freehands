@@ -3,10 +3,11 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefi
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_python//python:defs.bzl", "py_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "MODES", "NATIVE_MODES", "WORKERS", "with_blood")
+load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "NATIVE_MODES", "WORKERS")
 
 _NOTICES = [
     "//:LICENSE",
+    "//code_modes/blood:NOTICES.md",
     "//:THIRD_PARTY_NOTICES.md",
     "//code_modes/cpp:NOTICES.md",
     "//code_modes/javascript:NOTICES.md",
@@ -20,16 +21,8 @@ _NOTICES = [
     "//gui:assets/OFL-geist.txt",
 ]
 
-_BLOOD_NOTICES = ["//code_modes/blood:NOTICES.md"]
-
 # Map files directly, never a staging directory named ".": Windows Explorer
 # rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
-pkg_files(
-    name = "executables",
-    srcs = ["//src/bin:freehands"],
-    attributes = pkg_attributes(mode = "0755"),
-)
-
 pkg_files(
     name = "workers",
     srcs = WORKERS,
@@ -50,16 +43,14 @@ pkg_files(
 
 pkg_files(
     name = "notices",
-    srcs = _NOTICES + with_blood(_BLOOD_NOTICES, []) + ["//src/bin:llvm_license"],
+    srcs = _NOTICES + ["//src/bin:llvm_license"],
     prefix = "notices",
     renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
     strip_prefix = strip_prefix.from_root(),
 )
 
-_SHARED = [":workers", ":manifests", ":resources", ":notices"]
-
 pkg_files(
-    name = "blood_host",
+    name = "host",
     srcs = ["//blood:host"],
     attributes = pkg_attributes(mode = "0755"),
     renames = select({
@@ -85,75 +76,65 @@ pkg_files(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-# Same entrypoint and payload for both hosts. The Blood archive name stays
-# outside the release glob until cutover. No staging tree or repacking.
-_HOSTS = {
-    "": [":executables"],
-    "blood_": [":blood_host", ":rustls_notices"] + select({
-        "//bazel:linux_x86_64": [":linux_gpu_notices"],
-        "//conditions:default": [],
-    }),
-}
+_PAYLOAD = [":host", ":workers", ":manifests", ":resources", ":notices", ":rustls_notices"] + select({
+    "//bazel:linux_x86_64": [":linux_gpu_notices"],
+    "//conditions:default": [],
+})
 
-[pkg_zip(
-    name = prefix + "freehands-windows-x64",
-    srcs = host + _SHARED,
+pkg_zip(
+    name = "freehands-windows-x64",
+    srcs = _PAYLOAD,
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
-) for prefix, host in _HOSTS.items()]
+)
 
 [pkg_tar(
-    name = prefix + name,
-    srcs = host + _SHARED,
+    name = name,
+    srcs = _PAYLOAD,
     extension = "tar.gz",
     tags = ["manual"],
     target_compatible_with = constraints,
-) for prefix, host in _HOSTS.items() for name, constraints in {
+) for name, constraints in {
     "freehands-linux-x86_64": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     "freehands-macos-arm64": ["@platforms//os:macos", "@platforms//cpu:aarch64"],
 }.items()]
 
-[alias(
-    name = prefix + "archive",
+alias(
+    name = "archive",
     actual = select({
-        "//bazel:linux_x86_64": ":" + prefix + "freehands-linux-x86_64",
-        "//bazel:macos_aarch64": ":" + prefix + "freehands-macos-arm64",
-        "//bazel:windows_x86_64": ":" + prefix + "freehands-windows-x64",
+        "//bazel:linux_x86_64": ":freehands-linux-x86_64",
+        "//bazel:macos_aarch64": ":freehands-macos-arm64",
+        "//bazel:windows_x86_64": ":freehands-windows-x64",
     }),
     tags = ["manual"],
-    visibility = ["//blood:__pkg__"],
-) for prefix in _HOSTS]
+    visibility = ["//visibility:public"],
+)
 
 exports_files(glob(["*.blood"]), visibility = ["//blood:__pkg__"])
 
 _NOTICE_PATHS = ["LLVM-LICENSE.txt"] + [
     notice.removeprefix("//").replace(":", "/").lstrip("/")
     for notice in _NOTICES
-]
+] + ["rustls-ffi/" + file for file in ["LICENSE", "LICENSE-APACHE", "LICENSE-ISC", "LICENSE-MIT"]]
 
-_EXTRA = ["rustls-ffi/" + file for file in ["LICENSE", "LICENSE-APACHE", "LICENSE-ISC", "LICENSE-MIT"]]
-
-_PROVIDERS = with_blood([",".join(NATIVE_MODES)], [",".join(MODES)])
-_NOTICES_ARG = with_blood([",".join(_NOTICE_PATHS + ["code_modes/blood/NOTICES.md"])], [",".join(_NOTICE_PATHS)])
-_BLOOD_NOTICES_ARG = select({
-    "//bazel:linux_x86_64": [",".join(_NOTICE_PATHS + ["code_modes/blood/NOTICES.md"] + _EXTRA + ["wgpu-native/LICENSE.MIT", "harfbuzz/COPYING"])],
-    "//conditions:default": [",".join(_NOTICE_PATHS + ["code_modes/blood/NOTICES.md"] + _EXTRA)],
-})
-
-# Pass the exact rules_pkg output through BUILD_EXECROOT; the helper never
-# needs to reconstruct the file name, discover runfiles or create an archive.
+# The Docker output base is not visible to the Buildkite artifact uploader.
+# Only the verified, byte-for-byte rules_pkg output leaves the execution root.
 [native_binary(
-    name = prefix + task,
+    name = task,
     src = "//blood:distribution",
     args = [
         task,
         "$(COMPILATION_MODE)",
-        "$(execpath :%sarchive)" % prefix,
+        "$(execpath :archive)",
         "$(execpath //code_modes/cpp:licenses.json)",
-    ] + _PROVIDERS + (_BLOOD_NOTICES_ARG if prefix else _NOTICES_ARG),
-    data = [":" + prefix + "archive", "//code_modes/cpp:licenses.json"],
+        ",".join(NATIVE_MODES),
+    ] + select({
+        "//bazel:linux_x86_64": [",".join(_NOTICE_PATHS + ["wgpu-native/LICENSE.MIT", "harfbuzz/COPYING"])],
+        "//conditions:default": [",".join(_NOTICE_PATHS)],
+    }),
+    data = [":archive", "//code_modes/cpp:licenses.json"],
     tags = ["manual"],
-) for prefix in _HOSTS for task in ["install", "package"]]
+) for task in ["install", "package"]]
 
 test_suite(
     name = "package_test",
@@ -164,8 +145,8 @@ py_test(
     name = "zip_paths_test",
     size = "small",
     srcs = ["zip_paths_test.py"],
-    args = ["$(rlocationpath :%sarchive)" % prefix for prefix in _HOSTS],
-    data = [":" + prefix + "archive" for prefix in _HOSTS],
+    args = ["$(rlocationpath :archive)"],
+    data = [":archive"],
     target_compatible_with = ["@platforms//os:windows"],
     deps = ["@rules_python//python/runfiles"],
 )

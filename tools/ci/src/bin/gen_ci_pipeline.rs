@@ -169,12 +169,6 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                     bazel_run! {
                         flags: [..linux_flags],
                         validate_targets: false,
-                        target_patterns: "//tools/distribution:blood_package",
-                        args: ["--check"]
-                    },
-                    bazel_run! {
-                        flags: [..linux_flags],
-                        validate_targets: false,
                         target_patterns: "//tools/distribution:package",
                         args: [..package_args]
                     },
@@ -207,12 +201,6 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                     bazel_run! {
                         flags: [..macos_flags],
                         validate_targets: false,
-                        target_patterns: "//tools/distribution:blood_package",
-                        args: ["--check"]
-                    },
-                    bazel_run! {
-                        flags: [..macos_flags],
-                        validate_targets: false,
                         target_patterns: "//tools/distribution:package",
                         args: [..package_args]
                     }
@@ -227,12 +215,6 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                 commands: [
                     cmd!("powershell.exe -NoProfile -NonInteractive -File tools/ci/native-windows.ps1"),
                     bazel_test! { flags: [..windows_flags], target_patterns: "//..." },
-                    bazel_run! {
-                        flags: [..windows_flags],
-                        validate_targets: false,
-                        target_patterns: "//tools/distribution:blood_package",
-                        args: ["--check"]
-                    },
                     bazel_run! {
                         flags: [..windows_flags],
                         validate_targets: false,
@@ -367,9 +349,9 @@ mod tests {
                 // All three jobs finish their normal checks with packaging. Only Linux
                 // appends a build and three benchmark runs when explicitly requested.
                 let benchmarks = os == "linux" && message.contains("[bench-modes]");
-                assert_eq!(commands.len(), if benchmarks { 8 } else { 4 }, "{os}");
+                assert_eq!(commands.len(), if benchmarks { 7 } else { 3 }, "{os}");
                 if benchmarks {
-                    let [_, _, _, _, build, protocol, inspectors, helpers] = commands else {
+                    let [_, _, _, build, protocol, inspectors, helpers] = commands else {
                         unreachable!()
                     };
                     assert!(build.ends_with("//src/bin:freehands"));
@@ -389,10 +371,8 @@ mod tests {
                 let bazel = commands.iter().filter(|cmd| cmd.starts_with("bazel "));
                 let test = bazel.clone().next().expect("native test");
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
-                // The candidate must extract and run on every agent, even on
-                // tags, but only the release target may write an artifact.
-                assert!(commands[2].ends_with("//tools/distribution:blood_package -- --check"));
-                assert!(commands[3].ends_with(if tag.is_empty() {
+                // Only tagged jobs export the verified archive to the workspace.
+                assert!(commands[2].ends_with(if tag.is_empty() {
                     "//tools/distribution:package -- --check"
                 } else {
                     "//tools/distribution:package"

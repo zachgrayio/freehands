@@ -1,3 +1,12 @@
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+
+# Compare only the reference executable, not its worker runfiles.
+pkg_files(
+    name = "rust_host",
+    srcs = ["//src/bin:freehands"],
+    tags = ["manual"],
+)
+
 filegroup(
     name = "evals",
     srcs = ["//src/bin:terminal", "//src/bin:llvm_license", "//src/bin:providers", "//src/bin:clang_headers", "//examples:pilot_plan"],
