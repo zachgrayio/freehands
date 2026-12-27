@@ -12,7 +12,7 @@ priv struct Key { priv value: u8 = 0 }
 @c_fn("fh_iox_key_eq")
 priv fn key_eq(a: Key, b: Key) -> bool { a.value == b.value }
 
-priv shareable extern service Iox {
+pub shareable extern service Iox {
     priv fn config(storage: u64, mut cfg: Handle) -> i32 = "iox2_config_default"
     priv fn root(cfg: Handle, path: std.ffi.CStr) -> i32 = "iox2_config_global_set_root_path"
     priv fn prefix(cfg: Handle, name: std.ffi.CStr) -> i32 = "iox2_config_global_set_prefix"
@@ -80,4 +80,33 @@ priv shareable extern service Iox {
     priv fn drop_producer(entry: u64) = "iox2_entry_handle_mut_drop"
     priv fn get(entry: Handle, mut out: [u8], alignment: u64, generation: u64) = "iox2_entry_handle_get"
     priv fn publish(entry: Handle, value: [u8], alignment: u64) = "iox2_entry_handle_mut_update_with_copy"
+    priv fn suffix(cfg: Handle, name: std.ffi.CStr) -> i32 = "iox2_config_global_service_set_event_connection_suffix"
+    priv fn event(service: u64) -> u64 = "iox2_service_builder_event"
+    priv fn open_event(b: u64, storage: u64, mut out: Handle) -> i32 = "iox2_service_builder_event_open"
+    priv fn drop_event(factory: u64) = "iox2_port_factory_event_drop"
+    priv fn notifier_builder(factory: Handle, storage: u64) -> u64 = "iox2_port_factory_event_notifier_builder"
+    priv fn notifier(b: u64, storage: u64, mut out: Handle) -> i32 = "iox2_port_factory_notifier_builder_create"
+    priv fn notify(tx: Handle, event: Handle, count: u64) -> i32 = "iox2_notifier_notify_with_custom_event_id"
+    priv fn drop_notifier(tx: u64) = "iox2_notifier_drop"
+    @target(os: "macos")
+    priv fn socket(domain: i32, kind: i32, proto: i32) -> i32 = "socket"
+    @target(os: "macos")
+    priv fn datagram(fd: i32, data: [u8], flags: i32, address: Address, len: u32) -> i64 = "sendto"
+    priv fn rpc(service: u64) -> u64 = "iox2_service_builder_request_response"
+    priv fn drop_rpc_builder(b: u64) = "iox2_service_builder_request_response_drop"
+    priv fn request_header(b: Handle, variant: i32, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_request_response_set_request_header_type_details"
+    priv fn response_header(b: Handle, variant: i32, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_request_response_set_response_header_type_details"
+    priv fn request_type(b: Handle, variant: i32, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_request_response_set_request_payload_type_details"
+    priv fn response_type(b: Handle, variant: i32, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_request_response_set_response_payload_type_details"
+    priv fn open_rpc(b: u64, storage: u64, mut out: Handle) -> i32 = "iox2_service_builder_request_response_open"
+    priv fn drop_rpc(factory: u64) = "iox2_port_factory_request_response_drop"
+    priv fn client_builder(factory: Handle, storage: u64) -> u64 = "iox2_port_factory_request_response_client_builder"
+    priv fn request_len(b: Handle, len: u64) = "iox2_port_factory_client_builder_set_initial_max_slice_len"
+    priv fn client(b: u64, storage: u64, mut out: Handle) -> i32 = "iox2_port_factory_client_builder_create"
+    priv fn drop_client(client: u64) = "iox2_client_drop"
+    priv fn submit(client: Handle, @ptr bytes: [u8], size: u64, count: u64, storage: u64, mut out: Handle) -> i32 = "iox2_client_send_copy"
+    priv fn drop_pending(p: u64) = "iox2_pending_response_drop"
+    priv fn poll_reply(p: Handle, storage: u64, mut out: Handle) -> i32 = "iox2_pending_response_receive"
+    priv fn reply_data(sample: Handle, mut ptr: u64, mut count: u64) = "iox2_response_payload"
+    priv fn drop_reply(sample: u64) = "iox2_response_drop"
 }

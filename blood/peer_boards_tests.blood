@@ -482,7 +482,16 @@ test "same-session restart waits for Rust orphan even without roster and state m
             let cmd = std.sys.command(exe)
             cmd.args = ["--exact", "peer::roster::gate::worker::tests::crash::writer_process", "--nocapture"]
             let env: Vec<str> = ["TEST_SRCDIR=$home", "FREEHANDS_TEST_HOST=$host", "FH_TEST_INTERRUPTED_WRITER=$home", "FH_WRITER_READY=127.0.0.1:$port", "FH_WRITER_PROBE=$exe"]
+            // The driver isolates USERPROFILE inside the Bazel sandbox. Rust
+            // appends .fh-wake to it when the real root exceeds 46 bytes.
+            let profile = "C:\\fh\\${hash[0..12]}"
+            if std.os.target() is .Windows {
+                std.sys.Fs.create_dir(profile)?
+                env.push("USERPROFILE=$profile")
+            }
+            defer { if std.os.target() is .Windows { let _ = try std.sys.Fs.remove_tree(profile) } }
             for (k, v) in std.sys.Env.vars() {
+                if std.os.target() is .Windows && k.eq_ignore_ascii_case("USERPROFILE") { continue }
                 if k != "TEST_SRCDIR" && !k.starts_with("FREEHANDS_") && !k.starts_with("FH_WRITER_") && k != "FH_TEST_INTERRUPTED_WRITER" { env.push("$k=$v") }
             }
             cmd.env = .Some(env)

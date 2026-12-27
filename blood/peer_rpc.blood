@@ -1,0 +1,61 @@
+/// Private request-response ports. A Pending owns the request loan and keeps
+/// the client alive. The response sample never escapes its receive call.
+namespace freehands.peer
+
+priv const DYNAMIC: i32 = 1
+priv linear struct Pending { priv handle: Handle }
+
+priv fn rpc_builder(node: Node, name: str) -> Handle needs { Iox } fails { IpcError } {
+    let b = Handle { raw: Iox.rpc(service(node, name)?) }
+    if Iox.request_header(b, 0, b"()", 0, 1) != 0 || Iox.response_header(b, 0, b"()", 0, 1) != 0 ||
+        Iox.request_type(b, DYNAMIC, b"u8", 1, 16) != 0 || Iox.response_type(b, DYNAMIC, b"u8", 1, 16) != 0 {
+        Iox.drop_rpc_builder(b.raw)
+        fail IpcError.Layout
+    }
+    b
+}
+
+priv fn submit(node: Node, scope: str, session: std.Uuid, request: Envelope) -> Pending needs { Iox } fails { IpcError, WireError } {
+    let bytes = encode(request)?
+    if bytes.len() > 2048 { fail WireError.Size }
+    let b = rpc_builder(node, "$scope/p/${session.text()}")?
+    let factory = Handle {}
+    let opened = Iox.open_rpc(b.raw, 0, mut factory)
+    if opened != 0 { fail IpcError.Open(opened) }
+    defer Iox.drop_rpc(factory.raw)
+    let builder = Handle { raw: Iox.client_builder(factory, 0) }
+    Iox.request_len(builder, 2048)
+    let client = Handle {}
+    let rc = Iox.client(builder.raw, 0, mut client)
+    if rc != 0 { fail IpcError.Create(rc) }
+    defer Iox.drop_client(client.raw)
+    let handle = Handle {}
+    let code = Iox.submit(client, bytes.view_of(), 1, bytes.len(), 0, mut handle)
+    if code != 0 { fail IpcError.Send(code) }
+    Pending { handle }
+}
+
+priv fn drop_pending(move p: Pending) needs { Iox } {
+    let Pending { handle } = move p
+    Iox.drop_pending(handle.raw)
+}
+
+priv fn frame(ptr: u64, len: u64, workspace: std.Uuid, recipient: std.Uuid, rpc: bool) -> Envelope needs { Iox } fails { WireError } {
+    if ptr == 0 || ptr % 16 != 0 || len > LIMIT || len < HEADER + ROOT { fail WireError.Size }
+    let data = std.bytes.Bytes.zeroed(len)
+    let out = data.slice_mut(0, len)
+    let _ = Iox.copy(mut out, ptr, len)
+    receive(data.view_of(), workspace, recipient, rpc)?
+}
+
+priv fn response(p: Pending, workspace: std.Uuid, recipient: std.Uuid) -> Option<Envelope> needs { Iox } fails { IpcError, WireError } {
+    let sample = Handle {}
+    let rc = Iox.poll_reply(p.handle, 0, mut sample)
+    if rc != 0 { fail IpcError.Receive(rc) }
+    if sample.raw == 0 { return .None }
+    defer Iox.drop_reply(sample.raw)
+    let ptr = 0u64
+    let len = 0u64
+    Iox.reply_data(sample, mut ptr, mut len)
+    .Some(frame(ptr, len, workspace, recipient, true)?)
+}

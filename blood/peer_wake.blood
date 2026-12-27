@@ -1,0 +1,64 @@
+/// src/peer/roster.rs. Only transient event hints may move to a different
+/// root. The request and the authoritative roster stay in the home namespace.
+namespace freehands.peer
+
+priv const REQUEST: u64 = 2
+
+priv fn wake_root(hash: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return short_root()? }
+    let home = std.sys.Env.var_non_empty("USERPROFILE") ?? fail std.sys.io(.Invalid, "USERPROFILE")
+    let path = std.path.join_in(.Windows, home, ".fh-wake")
+    let scoped = std.path.join_in(.Windows, path, hash[0..12].clone())
+    let target = if scoped.len() <= 46 { scoped } else { path.clone() }
+    for dir in [path, target.clone()] {
+        std.sys.Fs.make_dir_all(dir)?
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { fail std.sys.io(.Denied, dir) }
+    }
+    target
+}
+
+priv fn wake_node(home: str, name: str) -> Node needs { Iox, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, IpcError } {
+    let root = ipc_root(home)
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    if root.len() <= 46 { return open_node(root, "fh${hash[0..12]}_", name)? }
+    let path = wake_root(hash)?
+    if path.len() > 46 { fail IpcError.Config }
+    open_node(path, "fw${hash[0..12]}_", name, true)?
+}
+
+@repr(C)
+priv struct Address { priv len: u8 = 106, priv family: u8 = 1, priv path: [u8; 104] = [0u8; 104] }
+
+priv fn send_darwin(instance: std.Uuid, event: u64) needs { Iox, std.os.Libc, std.sys.Fs } fails { IpcError, std.sys.IoError } {
+    if !(std.os.target() is .MacOs) { fail IpcError.Config }
+    let path = "${short_root()?}/wake-${instance.text().replace("-", "")}"
+    if path.len() >= 104 { fail IpcError.Config }
+    let addr = Address {}
+    for i in 0..path.len() { addr.path[i] = path.byte(i) }
+    let raw = Iox.socket(1, 2, 0)
+    if raw < 0 { fail IpcError.Send(raw) }
+    let fd = std.os.from_raw(raw)
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fcntl_nonblocking(raw, true) ?? fail IpcError.Config
+    if Iox.datagram(raw, [event.to_u8()], 0, addr, 106) != 1 { fail IpcError.Unavailable }
+}
+
+priv fn notify(notifier: Handle, event: u64) needs { Iox } fails { IpcError } {
+    let rc = Iox.notify(notifier, Handle { raw: event }, 0)
+    if rc != 0 { fail IpcError.Send(rc) }
+}
+
+priv fn wake_request(home: str, scope: str, target: std.Uuid) needs { Iox, std.sys.Fs, std.sys.Env, std.os.Libc } fails { IpcError, std.sys.IoError } {
+    if std.os.target() is .MacOs { send_darwin(target, REQUEST)?; return }
+    let node = wake_node(home, "fh-wake-cli")?
+    defer close_node(move node)
+    let factory = Handle {}
+    let rc = Iox.open_event(Iox.event(service(node, "$scope/wake")?), 0, mut factory)
+    if rc != 0 { fail IpcError.Open(rc) }
+    defer Iox.drop_event(factory.raw)
+    let notifier = Handle {}
+    let code = Iox.notifier(Iox.notifier_builder(factory, 0), 0, mut notifier)
+    if code != 0 { fail IpcError.Create(code) }
+    defer Iox.drop_notifier(notifier.raw)
+    notify(notifier, REQUEST)?
+}

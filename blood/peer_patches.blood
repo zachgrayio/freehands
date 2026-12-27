@@ -1,0 +1,42 @@
+/// Peer RPC supplies only commit pairs. Determine the list of public files
+/// from matching local command evidence, never from untrusted path arguments.
+namespace freehands
+
+priv fn command_paths(rows: Vec<PeerCheckpoint>, id: str, a: str, b: str) -> Map<str, bool> fails { std.sys.IoError } {
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        if rows[i].owner != id { continue }
+        if rows[i].evidence is .Some(e) && e.version == 1 {
+            for interval in e.intervals {
+                if interval.before == a && interval.after == b { return interval.paths.clone() }
+            }
+        }
+    }
+    fail std.sys.io(.Invalid, "Missing peer command evidence")
+}
+
+pub fn peer_patches(home: str, root: str, id: str, pairs: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    if pairs.is_empty() { return "No verified shared checkpoints" }
+    let dir = std.path.join(home, "sessions/$id")
+    let rows = peer_entries(std.path.join(dir, "snapshots.json"))?
+    let repo = workspace_snapshots(root, dir, std.sys.Env.vars()) ?? fail std.sys.io(.Invalid, "Missing workspace snapshots")
+    let out = ""
+    for pair in pairs {
+        let parts = pair.split(" ")
+        if parts.len() != 2 { fail std.sys.io(.Invalid, "Invalid checkpoint pair") }
+        for oid in parts { let _ = git.Oid.parse(oid) ?? fail std.sys.io(.Invalid, "Invalid checkpoint pair") }
+        let paths = command_paths(rows, id, parts[0], parts[1])?.entries()
+        paths.sort_by(|a,b| a.0.cmp(b.0))
+        let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", parts[0].clone(), parts[1].clone(), "--"]
+        let any = false
+        for (name, claimed) in paths {
+            if !valid_edit_path(name) { fail std.sys.io(.Invalid, "Invalid checkpoint path") }
+            if !claimed { out.push("Observed only: $name\n"); continue }
+            args.push(":(top,literal)$name")
+            any = true
+        }
+        if any { out.push(snapshot_git(repo, args)?) }
+    }
+    out
+}

@@ -1,7 +1,7 @@
 namespace freehands.peer
 
 @derive(Show, Eq, Copy)
-priv enum IpcError { Config, Name, Node(i32), Create(i32), Open(i32), Reader(i32), Writer(i32), Scan(i32), Cleanup(i32), Details(i32), Interrupted, Unavailable, Busy, Entry(i32), Layout }
+priv enum IpcError { Config, Name, Node(i32), Create(i32), Open(i32), Reader(i32), Writer(i32), Scan(i32), Cleanup(i32), Details(i32), Interrupted, Unavailable, Busy, Entry(i32), Send(i32), Receive(i32), Layout }
 
 priv const IPC: i32 = 1
 priv const SIGNALS_DISABLED: i32 = 2
@@ -36,7 +36,7 @@ priv fn instance(ptr: u64) -> std.Uuid needs { Iox } {
 
 /// root is the directory actually opened; the prefix is always derived from
 /// the canonical home even if the OS needs a short alias for the path.
-priv fn open_node(root: str, prefix: str, name: str) -> Node needs { Iox } fails { IpcError } {
+priv fn open_node(root: str, prefix: str, name: str, transient: bool = false) -> Node needs { Iox } fails { IpcError } {
     if root.len() + CONNECTION_BYTES > 255 { fail IpcError.Config }
     let cfg = Handle {}
     if Iox.config(0, mut cfg) != 0 { fail .Config }
@@ -44,12 +44,13 @@ priv fn open_node(root: str, prefix: str, name: str) -> Node needs { Iox } fails
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(root) ?? fail IpcError.Config
         let ns = std.ffi.CStr.from_str(prefix) ?? fail IpcError.Config
-        if Iox.root(cfg, path) != 0 || Iox.prefix(cfg, ns) != 0 { fail .Config }
+        let suffix = std.ffi.CStr.from_str(".e") ?? fail IpcError.Config
+        if Iox.root(cfg, path) != 0 || Iox.prefix(cfg, ns) != 0 || Iox.suffix(cfg, suffix) != 0 { fail .Config }
     }
     // A dead node may still have descendants writing. Preserve its evidence.
-    Iox.on_create(cfg, false)
-    Iox.on_destroy(cfg, false)
-    Iox.on_open(cfg, false)
+    Iox.on_create(cfg, transient)
+    Iox.on_destroy(cfg, transient)
+    Iox.on_open(cfg, transient)
     Iox.history(cfg, 32)
     Iox.capacity(cfg, 32)
     let label = Handle {}

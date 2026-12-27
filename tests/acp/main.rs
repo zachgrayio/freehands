@@ -60,7 +60,26 @@ impl Peer {
         stderr: Stdio,
         memory: &str,
     ) -> Self {
-        let mut child = Command::new(crate::host::executable())
+        Self::from_executable(
+            crate::host::executable(),
+            root,
+            home,
+            server,
+            args,
+            stderr,
+            memory,
+        )
+    }
+    fn from_executable(
+        executable: &str,
+        root: &Path,
+        home: &Path,
+        server: &TcpListener,
+        args: &[&str],
+        stderr: Stdio,
+        memory: &str,
+    ) -> Self {
+        let mut child = Command::new(executable)
             .current_dir(root)
             .env(
                 "FREEHANDS_TEST_PROBE",

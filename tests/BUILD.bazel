@@ -8,6 +8,7 @@ _BLOOD = "//src/bin:blood_test_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
     ("acp", _BLOOD, ["--exact"] + ["sessions::" + case for case in [
+        "blood_peer_cli_with_reference_editor",
         "invalid_frames_sessions_and_content_do_not_poison_stdio",
         "session_picker_paginates_equal_timestamps_and_filters_before_paging",
         "usage_reports_latest_context_and_cumulative_cost_when_known",
@@ -148,7 +149,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
+    data = ([_RUST] if host == _BLOOD and suite == "acp" else []) + (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",
@@ -157,7 +158,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
     ] if suite == "protocol" else []),
     rustc_env = {
         "CARGO_BIN_EXE_freehands": "$(rootpath %s)" % host,
-    } | ({
+    } | ({"FH_REFERENCE_EDITOR": "$(rootpath %s)" % _RUST} if host == _BLOOD and suite == "acp" else {}) | ({
         "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
         "FREEHANDS_TEST_BB": "$(rlocationpath @optional_bb//:bb)",
         "FREEHANDS_TEST_NODE": "$(rlocationpath @optional_nbb//:node)",

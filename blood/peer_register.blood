@@ -18,6 +18,7 @@ priv struct Scan {
     priv probes: [Probe; 17] = [Probe {}; 17]
     priv count: u64 = 0
     priv uncertain: bool = false
+    priv discover: bool = false
     priv inventory: bool = false
     priv confirm: bool = false
     priv captured: u64 = 0
@@ -25,6 +26,7 @@ priv struct Scan {
 
 @c_fn("fh_iox_visit")
 priv fn visit(state: i32, ptr: u64, _exe: u64, name: u64, _config: u64, mut scan: Scan) -> i32 {
+    if scan.discover && (state != 0 || name == 0) { return 1 }
     if state != 0 && state != 1 || state == 0 && name == 0 { scan.uncertain = true; return 0 }
     provide { Iox } {
         let id = instance(ptr)

@@ -74,3 +74,13 @@ test "peer disclosures are bounded in bytes, not Unicode scalars" {
     assert (try receive(data.view_of(), repeated(1), repeated(5), true)) is .Err(WireError.Privacy)
     assert (try encode(envelope(.Note { to: .None, text: "x".repeat(LIMIT) }))) is .Err(WireError.Size)
 }
+
+test "peer CLI selects one unambiguous session and targets its physical instance" {
+    let a = Member { session: repeated(2), instance: repeated(3), membership: .Active }
+    let b = Member { session: repeated(4), instance: repeated(5), membership: .Active }
+    let members: Vec<Member> = [a, b]
+    assert select_member(members, "04")? == b
+    for prefix in ["", "0", "03", "05", "other"] { assert (try select_member(members, prefix)) is .Err }
+    let restarted = Member { session: a.session, instance: repeated(6), membership: .Active }
+    assert (try select_member([a, restarted], a.session.text())) is .Err
+}

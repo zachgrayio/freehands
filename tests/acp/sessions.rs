@@ -221,12 +221,32 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
 }
 
 #[tokio::test]
+async fn blood_peer_cli_with_reference_editor() -> anyhow::Result<()> {
+    let Some(editor) = option_env!("FH_REFERENCE_EDITOR") else {
+        return Ok(());
+    };
+    peer_cli_against(&crate::host::resolve(editor)).await
+}
+
+#[tokio::test]
 async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
+    peer_cli_against(crate::host::executable()).await
+}
+
+async fn peer_cli_against(editor: &str) -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     std::fs::create_dir(&workspace)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut peer = Peer::start(root.path(), &server);
+    let mut peer = Peer::from_executable(
+        editor,
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--tool", "bash"],
+        Stdio::inherit(),
+        "self",
+    );
     peer.init().await;
     let a = peer.new_session(&workspace, json!([])).await;
     let b = peer.new_session(&workspace, json!([])).await;

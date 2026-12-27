@@ -7,6 +7,7 @@ Freehands · Blood preview
   freehands doctor                          Check authentication and visible models
   freehands rg [ARGS]...                    Search with the bundled Blood bgrep engine
   freehands [--gui]                         Browse local sessions
+  freehands peer list | context ID | diff ID | say [--to ID] MESSAGE
   freehands worktree [list]                 Show checkout status, open and recent sessions
   freehands sessions [list] [--all] [--limit N]
   freehands sessions export ID [--html] [-o FILE]
@@ -41,10 +42,11 @@ Use --home DIR or FREEHANDS_HOME to select the profile.
 """
 
 @derive(Copy, Eq)
-priv enum Command { Browse, Login, Logout, Doctor, Tui, Gui, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
+priv enum Command { Browse, Login, Logout, Doctor, Tui, Gui, Peer, Worktrees, List, Export, Rename, Remove, Check, Mcp, AddMode, InstallMode, RemoveMode, Providers, Notebook, Ask, Exec, Acp, Help }
 
 priv struct Options {
     priv command: Command = .Browse
+    priv peer: freehands.peer.Command = .List
     priv exec: ExecOptions = ExecOptions {}
     priv home: Option<str> = .None
     priv prefix: str = ""
@@ -133,6 +135,10 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.prefix = words[1].clone()
     }
     else if words == ["--gui"] { o.command = .Gui }
+    else if !words.is_empty() && words[0] == "peer" {
+        o.command = .Peer
+        o.peer = freehands.peer.parse_command(words) ?? fail Usage {}
+    }
     else if words == ["worktree"] || words == ["worktree", "list"] { o.command = .Worktrees }
     else if words.len() == 2 && words[0] == "notebook" && valid_id(words[1]) {
         o.command = .Notebook
@@ -204,12 +210,17 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
     out
 }
 
-priv fn run(o: Options, home: str) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys,
+priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
 } fails { std.sys.IoError } {
     if o.command == .Login || o.command == .Logout { return login_cli(home, o.command == .Logout)? }
     if o.command == .Doctor || o.command == .Exec || o.command == .Acp || o.command == .Tui { return exec_cli(o, home)? }
+    if o.command == .Peer {
+        let report = freehands.peer.cli(home, o.peer)?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$report\n")?
+        return 0
+    }
     if o.command == .Worktrees {
         let _ = std.sys.Stdio.write_out_or_broken_pipe(worktree_report(home, std.sys.Fs.resolve(".")?)?)?
         return 0
@@ -270,7 +281,7 @@ priv fn run(o: Options, home: str) -> u8 needs { rustls.Native, std.sys.Dns, Cen
 
 pub fn main() -> u8 {
     provide {
-        rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        freehands.peer.Iox, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, CensusSys,
     } {
         // Like the Rust multicall entry, pass byte arguments through before
