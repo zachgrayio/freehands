@@ -51,3 +51,41 @@ test "search filters displayed text across styles but copy retains exact Markdow
     feed_layout(mut f, false, 14, mut rows)
     for row in f.styles { for run in row.spans { assert !run.ink.found } }
 }
+
+priv fn diagram_rows(body: Body, width: u64, needle: str = "") -> str {
+    let rows: Vec<str> = []
+    let styles: Vec<StyledRow> = []
+    wrap_body(body, width, mut rows, mut styles, needle)
+    std.text.join(rows, "\n")
+}
+
+test "Mermaid stream and replay keep the source and use it again on narrow screens" {
+    let source = "**Before**\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Deploy]\n```\n\nAfter `code`"
+    let b = markdown_body(source)
+    let wide = diagram_rows(b, 80)
+    assert wide.contains("Before") && wide.contains("After code") && !wide.contains("flowchart")
+    assert wide.contains("Build") && wide.contains("Deploy") && wide.contains("┌")
+    assert diagram_rows(b, 16).contains("flowchart") && diagram_rows(b, 80) == wide
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, source[0..15].clone())
+    feed_layout(mut f, false, 80, mut rows)
+    feed_append(mut f, source[15..source.len()])
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert std.text.join(rows, "\n").contains("┌")
+    assert message_text(f.lines[0]) == .Some(source)
+}
+
+test "Mermaid only replaces complete top level fences" {
+    let body = markdown_body("````markdown\n```mermaid\ngraph LR; X-->Y\n```\n````\n```mermaid\nunknownDiagram\n```\n```mermaid\ngraph LR; A-->B\n")
+    let text = diagram_rows(body, 80)
+    assert text.contains("X-->Y") && text.contains("unknownDiagram") && text.contains("A-->B") && !text.contains("┌")
+}
+
+test "multiple diagrams preserve links and searchable labels" {
+    let body = markdown_body("[Guide][docs]\n\n~~~Mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n~~~\n\n```mermaid\ngraph TD; A[Start]-->B[Finish]\n```\n\n[docs]: /guide")
+    let text = diagram_rows(body, 100, "alice")
+    assert text.contains("Guide") && body.links[0] == "/guide" && text.contains("Hello") && text.contains("Finish")
+    assert !text.contains("sequenceDiagram") && !text.contains("graph TD")
+}

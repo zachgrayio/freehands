@@ -114,7 +114,7 @@ Use `/settings` or merge fields into `$FREEHANDS_HOME/config.json` (normally `~/
 
 ```json
 {
-  "theme": "midnight",
+  "theme": "phosphor-red",
   "tool": "auto",
   "auto_providers": ["ocaml", "javascript", "sql", "bash"],
   "parallel_reads": 4,
@@ -130,7 +130,7 @@ In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Sp
 - **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
 - Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
 - **Estimated cost** is hidden in the chat footer by default. Set `"show_cost": true` to display it beside the context meter. `/usage` still reports usage on request.
-- **Theme** defaults to Midnight unless you select a different theme. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
+- **Theme** defaults to Phosphor Red in Blood and Midnight in the Rust reference. A saved theme overrides the default. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
 
 For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDERS=sql,bash`. This selects Auto without changing your file. While the override is active, editing `auto_providers` changes only the saved default. See [peering](peering.md) before changing edit declarations.
 

@@ -16,7 +16,7 @@ priv struct Ink {
 
 @derive(Copy)
 priv struct InkRange { priv end: u64, priv ink: Ink }
-priv struct Body { priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
+priv struct Body { priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
 priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
@@ -159,9 +159,11 @@ priv fn markdown_body(source: str) -> Body {
                     code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), label)
                     // CommonMark also emits a block at EOF for an open fence.
                     // Only a real closing delimiter may replace the source.
-                    if quote == 0 && lists.is_empty() && svg_label(label) &&
-                        b.text.len() > start && b.text.len()-start <= 512 << 10 && batch.source_span(text).end < batch.sources[idx].end {
-                        b.media.push(Media { start })
+                    if quote == 0 && lists.is_empty() && b.text.len() > start && batch.source_span(text).end < batch.sources[idx].end {
+                        let size = b.text.len() - start
+                        if svg_label(label) && size <= 512 << 10 { b.media.push(Media { start }) }
+                        if size <= 4096 && std.text.eq_ignore_ascii_case(label, "mermaid") && b.diagrams.len() < 8 &&
+                            diagram_block(b.text[start..b.text.len()], start, b.text.len()) is .Some(block) { b.diagrams.push(move block) }
                     }
                 }
                 .Raw { text } => ink_text(mut b, md_clean(text.slice(batch.text)))
@@ -205,6 +207,7 @@ priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Style
 }
 
 priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str, owner: u64, mut g: Gallery) {
+    let diagrams = 0u64
     let media = 0u64
     let marks = mark_matches(b.text, needle)
     let m = 0u64
@@ -212,6 +215,21 @@ priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Styl
     let at = 0u64
     while at <= b.text.len() {
         let line = ui.tokens.next_wrapped_line(b.text, width, mut at)
+        if diagrams < b.diagrams.len() && b.diagrams[diagrams].start == line.start {
+            let diagram = b.diagrams[diagrams]
+            diagrams += 1
+            if diagram.width <= width {
+                for row in diagram.rows {
+                    if !needle.is_empty() {
+                        let marked = Body {}
+                        ink_text(mut marked, row)
+                        wrap_body(marked, width, mut rows, mut styles, needle, owner)
+                    } else { rows.push(row.clone()) }
+                }
+                at = diagram.end + 1
+                continue
+            }
+        }
         if media < b.media.len() && b.media[media].link == 0 && b.media[media].start == line.start {
             let item = b.media[media]
             media += 1

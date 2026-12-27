@@ -9,7 +9,7 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 - [Working context](getting-started.md#shared-context): review and remove items from the model's next request without changing chat history. See [model settings](models.md) for reasoning effort and context budgets.
 - [Peering](peering.md): coordinate overlapping edits in one checkout and understand how Freehands detects stale writes.
 - [Claude via CLIProxyAPI](cliproxyapi-setup.md): use Claude models with an Anthropic API key.
-- [Desktop](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
+- [Blood desktop](../blood/README.md#interactive-chat-and-notebooks), [Rust reference](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
 
 ## Extend and evaluate Freehands
 

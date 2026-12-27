@@ -1,8 +1,14 @@
 # A Visual Guide to Freehands
 
+> This walkthrough illustrates the original Rust host. The [Blood host](../blood/README.md) now builds by default, with the same session and worker protocols and a seventh bundled provider, Blood. The source counts and architecture cards below describe the reference revision.
+
+[![Phosphor Red desktop with workspace sidebar and an expanded SQL cell](images/blood/window.png)](../blood/README.md#interactive-chat-and-notebooks)
+
+[Terminal chat](images/blood/chat.png) · [Desktop worksheet](images/blood/window-worksheet.png) · [Starlark notebook](images/blood/worksheet.png) · [SQL notebook](images/blood/sql.png)
+
 Put the same frontier reasoning model inside two different agent harnesses and you get two completely different agents. The model weights stay stateless—it is the harness around the model that decides how context is shaped, how tools execute, how processes are cleaned up, and whether multiple agents can work in the same checkout without stepping on each other.
 
-Freehands is a **native Rust coding agent harness** built around three ideas that push against conventional JSON-tool harnesses:
+The original Freehands is a **native Rust coding agent harness** built around three ideas that push against conventional JSON-tool harnesses:
 
 1. **Multi-runtime persistent code modes** instead of dozens of single-purpose JSON tools—shipping six embedded, zero-toolchain runtimes (OCaml 5.3, Starlark, V8 JavaScript, C++20 Clang ORC JIT, DuckDB SQL, and Bash) behind one framed wire protocol.
 2. **Self-managed, collaborative context (SELF)** where `transcript.json` is editable on disk by both the model and you—protected by atomic crash recovery, automatic HTTP 400/422 rollback, and private bare-Git undo snapshots.
