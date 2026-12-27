@@ -121,7 +121,9 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     let checkpoint = jobs.checkpoint.take()
     return_peer(mut lane, mut jobs)
     close_jobs(move jobs)
-    if checkpoint is .Some(turn) { let _ = (try finish_checkpoint(move turn)).ok() }
+    if checkpoint is .Some(turn) && (try finish_checkpoint(move turn)).ok() is .Some(paths) && defaults.notices {
+        file_notice(output, lane.record.meta.id, "External changes to", paths)
+    }
     if lane.socket is .None { lane.socket_state = SocketState {} }
     if stopped || reply is .Err(_) {
         if lane.record.meta.mode == .Api {

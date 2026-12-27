@@ -133,3 +133,31 @@ test "peer diff requires the exact pair, local owner and supported evidence vers
     row.evidence = .Some(e)
     assert (try command_paths([row], "sender", "a", "b")) is .Err
 }
+
+test "peer notices filter net paths and never include an undeclared or reverted change" {
+    provide { std.sys.MemFs } {
+        let c = fresh(.Sha1)?
+        let start = boundary_id(mut c)?
+        for name in ["local", "incidental", "shared", "reverted"] { std.sys.write_text("/batch/work/$name", "sensitive")? }
+        let during = boundary_id(mut c)?
+        std.sys.Fs.remove("/batch/work/reverted")?
+        let end = boundary_id(mut c)?
+        let ev = new_evidence()
+        let i = observed_interval(start, during, "local", true)
+        i.paths.put("incidental", false)
+        i.paths.put("shared", true)
+        i.paths.put("reverted", true)
+        ev.intervals.push(move i)
+        ev.display_only.push("local")
+        ev.ownership.put("shared", .Str { value: "Shared" })
+        ev.ownership.put("reverted", .Str { value: "Local" })
+        let row = PeerCheckpoint { commit: start, end: .Some(end), time: 1.0, label: "private", owner: FIRST.clone(),
+            evidence: .Some(ev), ignored: ["ignored", "shared", "../not-a-path"] }
+        assert visible_peer_paths("/batch", row)? == ["local", "ignored"]
+    }
+}
+
+test "peer notice filenames escape controls before truncating at a Unicode boundary" {
+    assert notice_path("a\nb\t\x1b\\c") == "a\\nb\\t\\u{1b}\\\\c"
+    assert notice_path("界".repeat(201)) == "界".repeat(200)
+}

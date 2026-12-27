@@ -12,7 +12,7 @@ priv enum Request {
 }
 
 @derive(Show, Copy, Eq)
-pub enum Failure { Unavailable, Interrupted, Unsettled, Invalid, Disconnected, Storage, Register, Middleware(i32), Cleanup(i32) }
+pub enum Failure { Unavailable, Interrupted, Unsettled, Invalid, Disconnected, Storage, Register, Board(i32), Wake(i32), Bus(i32), Cleanup(i32) }
 
 priv enum Reply {
     Done
@@ -31,6 +31,7 @@ priv linear struct OwnerTask {
     priv session: std.Uuid
     priv requests: std.sync.Channel<Request>
     priv replies: std.sync.Sink<Reply>
+    priv watch: Option<std.sync.Sink<PeerView>>
 }
 
 /// The unique client is moved into the turn and back. The lane issues one
@@ -124,7 +125,10 @@ priv fn start_endpoint(t: OwnerTask) -> Endpoint needs {
             IpcError.Create(1) => { retry_open(start, false) ?? fail Failure.Unsettled; continue }
             IpcError.Interrupted => fail Failure.Interrupted
             IpcError.Unavailable => fail Failure.Unavailable
-            IpcError.Open(code) => fail Failure.Middleware(code)
+            // The three Iceoryx builders use unrelated numeric error enums.
+            IpcError.Open(code) => fail Failure.Board(code)
+            IpcError.Wake(code) => fail Failure.Wake(code)
+            IpcError.Bus(code) => fail Failure.Bus(code)
             IpcError.Cleanup(code) => fail Failure.Cleanup(code)
             std.sys.IoError { .. } => fail Failure.Storage
             _ => fail Failure.Invalid
@@ -148,7 +152,8 @@ priv fn retire(mut ep: Endpoint) needs { Iox, std.sys.Clock } {
 }
 
 priv fn drop_task(move t: OwnerTask) {
-    let OwnerTask { requests, replies, .. } = move t
+    let OwnerTask { requests, replies, watch, .. } = move t
+    if move watch is .Some(s) { s.close(); std.sync.Sink.release(move s) }
     replies.close()
     std.sync.Sink.release(move replies)
     std.sync.Channel.release(move requests)
@@ -159,6 +164,14 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
     let ep = try { start_endpoint(t)? } catch { e => { let _ = t.replies.send(.Failed(e)); return } }
     defer drop_endpoint(move ep)
     defer retire(mut ep)
+    // A stalled observer must not delay a reservation, release or reply.
+    // Start with the current value. A full channel coalesces further changes
+    // until the subscriber is ready to receive the latest one.
+    let shown = PeerView {}
+    if t.watch is .Some(watch) {
+        shown = ep.view.clone()
+        let _ = watch.try_send(shown.clone())
+    }
     if t.replies.send(.Done) is .Err { return }
     let next = 0u64
     loop {
@@ -166,6 +179,9 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
         if served is .None {
             ep.peer.uncertain = true
             next = std.sys.Clock.now().saturating_add(100_000_000)
+        }
+        if t.watch is .Some(watch) && shown != ep.view && watch.try_send(ep.view.clone()) is .Ok(_) {
+            shown = ep.view.clone()
         }
         // The native listener and a Blood channel have separate wake
         // domains. Bound the wait on the local queue, not the turn.
@@ -188,13 +204,13 @@ pub fn disconnect(move client: Client) {
     std.sys.Thread.join(move owner)
 }
 
-pub fn connect(home: str, root: str, session: std.Uuid) -> Client needs {
+pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.sync.Sink<PeerView>> = .None) -> Client needs {
     Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { Failure } {
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let sink = requests.sink()
-    let task = OwnerTask { vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
+    let task = OwnerTask { watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
     let owner = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_owner) {
         .Ok(thread) => thread
         .Err(error) => {

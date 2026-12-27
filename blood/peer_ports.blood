@@ -72,7 +72,7 @@ priv fn mailbox(p: Participant) -> Mailbox needs { Iox } fails { IpcError } {
     Iox.bus_overflow(b, true)
     let factory = Handle {}
     let rc = Iox.open_bus(b.raw, 0, mut factory)
-    if rc != 0 { fail IpcError.Open(rc) }
+    if rc != 0 { fail IpcError.Bus(rc) }
     defer Iox.drop_bus(factory.raw)
     let info = BusInfo {}
     Iox.bus_info(factory, mut info)

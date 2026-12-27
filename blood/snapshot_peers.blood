@@ -9,6 +9,7 @@ priv struct PeerCheckpoint {
     priv label: str
     priv time: f64
     priv owner: str = ""
+    priv ignored: Vec<str> = []
     priv evidence: Option<Evidence> = .None
     priv end: Option<str> = .None
     priv end_time: Option<f64> = .None

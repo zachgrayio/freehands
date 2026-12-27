@@ -5,6 +5,7 @@ namespace freehands
 priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
 
 priv struct EditorDefaults {
+    priv notices: bool = false
     priv home: str
     priv options: ExecOptions
     priv modes: Route
@@ -43,6 +44,8 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
         let version = count(args, "protocolVersion") ?? fail bad_params()
         if version > 65535 { fail bad_params() }
         if e.initialized || version == 0 { fail bad_request() }
+        if args.get_view("clientCapabilities") is .Some(caps) && caps.get_view("session") is .Some(session) &&
+            session.get_view("notices") is .Some(notices) && notices.is_object() { e.defaults.notices = true }
         e.initialized = true
         return .Some(ACP_INIT)
     }
@@ -145,11 +148,26 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             }
             lane.servers = servers
             if method == "session/load" { replay_editor(lane.record, e.output)? }
-            let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options)? } catch {
+            let watch: Option<std.sync.Channel<freehands.peer.PeerView>> = if d.notices {
+                .Some(std.sync.Channel.new<freehands.peer.PeerView>(1))
+            } else { .None }
+            errdefer { if move watch is .Some(ch) { std.sync.Channel.release(move ch) } }
+            let sink: Option<std.sync.Sink<freehands.peer.PeerView>> = if watch is .Some(ch) { .Some(ch.sink()) } else { .None }
+            let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options, move sink)? } catch {
                 std.sys.IoError { path, .. } => fail RpcError { code: -32603, reason: path }
             }
             if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
             let config = acp_config(lane.record.meta, d.cfg, fresh)
+            if move watch is .Some(ch) {
+                // Enqueue the open reply before any live update. Repeated
+                // resume/load returns above without replacing the subscription.
+                let reply = rpc_reply(id, .Ok(config))
+                if e.output.send(.Frame { line: reply }) is .Ok(_) && lane.peering.client is .Some(_) {
+                    attach_notices(mut lane, e.output, move ch)
+                } else { std.sync.Channel.release(move ch) }
+                e.ready.push_linear(move lane)
+                return .None
+            }
             e.ready.push_linear(move lane)
             .Some(config)
         }

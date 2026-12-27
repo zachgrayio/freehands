@@ -132,7 +132,7 @@ priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Fs, std.os.Libc }
     Iox.event_dead(b, DEAD)
     let factory = Handle {}
     let rc = Iox.events(b.raw, 0, mut factory)
-    if rc != 0 { fail IpcError.Open(rc) }
+    if rc != 0 { fail IpcError.Wake(rc) }
     defer Iox.drop_event(factory.raw)
     let listener = Handle {}
     let read = Iox.new_listener(Iox.listener(factory, 0), 0, mut listener)

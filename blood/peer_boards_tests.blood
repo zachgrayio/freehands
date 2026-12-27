@@ -458,7 +458,7 @@ test "orphaned roster preserves possible survivor then recovers once without acc
 // Use the original Rust gate + Bash worker. Killing its parent does not
 // close our end of the orphan's release pipe. No sleeps or fixture timers.
 test "same-session restart waits for Rust orphan even without roster and state mappings" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
+    provide { std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
         let exe = std.sys.Env.var_non_empty("FH_TEST_CORE") ?? fail std.NotFound {}
         let host = std.sys.Env.var_non_empty("FH_TEST_REFERENCE") ?? fail std.NotFound {}
         for lost in [false, true] {
@@ -483,6 +483,7 @@ test "same-session restart waits for Rust orphan even without roster and state m
             let port = std.sys.Net.local_port(listener)?
             let cmd = std.sys.command(exe)
             cmd.args = ["--exact", "peer::roster::gate::worker::tests::crash::writer_process", "--nocapture"]
+            let local_vars: Vec<(str,str)> = []
             let env: Vec<str> = ["TEST_SRCDIR=$home", "FREEHANDS_TEST_HOST=$host", "FH_TEST_INTERRUPTED_WRITER=$home", "FH_WRITER_READY=127.0.0.1:$port", "FH_WRITER_PROBE=$exe"]
             // The driver isolates USERPROFILE inside the Bazel sandbox. Rust
             // appends .fh-wake to it when the real root exceeds 46 bytes.
@@ -490,10 +491,12 @@ test "same-session restart waits for Rust orphan even without roster and state m
             if std.os.target() is .Windows {
                 std.sys.Fs.create_dir(profile)?
                 env.push("USERPROFILE=$profile")
+                local_vars.push(("USERPROFILE", profile.clone()))
             }
             defer { if std.os.target() is .Windows { let _ = try std.sys.Fs.remove_tree(profile) } }
             for (k, v) in std.sys.Env.vars() {
                 if std.os.target() is .Windows && k.eq_ignore_ascii_case("USERPROFILE") { continue }
+                local_vars.push((k.clone(), v.clone()))
                 if k != "TEST_SRCDIR" && !k.starts_with("FREEHANDS_") && !k.starts_with("FH_WRITER_") && k != "FH_TEST_INTERRUPTED_WRITER" { env.push("$k=$v") }
             }
             cmd.env = .Some(env)
@@ -555,12 +558,15 @@ test "same-session restart waits for Rust orphan even without roster and state m
             }
             let _ = std.sys.IoChild.close_exit(move finished)?
             while !quiet(token, sid)? { continue }
-            let p = open_ports(home, work, sid, std.sys.Env.vars())?
-            defer drop_ports(move p)
-            assert join(mut p)? && directory(p)?.members.len() == 1
+            // A restarted editor must also reopen its wake, bus and RPC
+            // services, not just claim a slot in the recovered roster.
+            let ep = endpoint(home, work, sid, local_vars)?
+            defer drop_endpoint(move ep)
+            register_endpoint(mut ep)?
+            assert directory(ep.peer)?.members.len() == 1
             assert std.sys.Fs.exists(std.path.join(home, "snapshots"))?
             if !(std.os.target() is .Windows) { assert std.sys.Fs.read_text(edit)? == "firstsecond" }
-            depart(p)?
+            leave_endpoint(mut ep)?
         }
     }
 }

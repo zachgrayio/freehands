@@ -44,6 +44,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "mcp::editor_stdio_servers_are_literal_private_reusable_and_not_restored",
         "mcp::http_session_credentials_stay_isolated_and_literal",
         "mcp::cancelling_an_inflight_mcp_call_drops_that_connection_before_reuse",
+        "edits::peer_notices_are_negotiated_live_only_and_separate_from_local_edits",
         "edits::command_diffs_survive_later_changes_and_load",
         "edits::rejected_transcript_retries_without_repeating_the_tool",
         "edits::appended_transcript_image_follows_the_complete_batch",

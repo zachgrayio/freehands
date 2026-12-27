@@ -1,7 +1,7 @@
 namespace freehands.peer
 
 @derive(Show, Eq, Copy)
-priv enum IpcError { Config, Name, Node(i32), Create(i32), Open(i32), Reader(i32), Writer(i32), Scan(i32), Cleanup(i32), Details(i32), Interrupted, Unavailable, Busy, Entry(i32), Send(i32), Receive(i32), Layout }
+priv enum IpcError { Config, Name, Node(i32), Create(i32), Open(i32), Wake(i32), Bus(i32), Reader(i32), Writer(i32), Scan(i32), Cleanup(i32), Details(i32), Interrupted, Unavailable, Busy, Entry(i32), Send(i32), Receive(i32), Layout }
 
 priv const IPC: i32 = 1
 priv const SIGNALS_DISABLED: i32 = 2

@@ -1,0 +1,109 @@
+/// src/acp/notices.rs. This subscription lives across prompts, not in the
+/// journal or model history. Both channels are best effort: a slow editor
+/// must not stall IPC, a model turn or cancellation.
+namespace freehands
+
+priv linear struct Subscription {
+    priv sid: str
+    priv repo: Option<Snapshots>
+    priv cursor: PeerTurns
+    priv input: std.sync.Channel<freehands.peer.PeerView>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn notice(out: std.sync.Sink<TurnEvent>, sid: str, title: str, detail: str) {
+    let update = """
+    {"sessionUpdate":"notice","severity":"info","title":${std.json.encode(title)},"description":${std.json.encode(detail)}}
+    """
+    let _ = out.try_send(.Frame { line: notification(sid, update) })
+}
+
+priv fn notice_path(path: str) -> str {
+    let out = ""
+    for (_, c) in path.char_indices() {
+        if out.len() >= 800 { break }
+        match c {
+            0 => out.push("\\0")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            13 => out.push("\\r")
+            34 => out.push("\\\"")
+            39 => out.push("\\'")
+            92 => out.push("\\\\")
+            _ => {
+                if c < 32 || c >= 127 && c <= 159 || c >= 0x2028 && c <= 0x202e || c >= 0x2066 && c <= 0x2069 {
+                    out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 0)}}")
+                } else { std.text.push_char(mut out, c) }
+            }
+        }
+    }
+    preview_chars(out, 200)
+}
+
+priv fn file_notice(out: std.sync.Sink<TurnEvent>, sid: str, source: str, paths: Vec<str>) {
+    let n = paths.len()
+    if n == 0 { return }
+    let noun = if n == 1 { "file" } else { "files" }
+    let details: Vec<str> = []
+    for i in 0..std.num.min(n, 12) { details.push(notice_path(paths[i])) }
+    if n > 12 { details.push("… and ${n - 12} more") }
+    notice(out, sid, "$source $n $noun", std.text.join(details, "\n"))
+}
+
+priv fn plans(s: Subscription, previous: freehands.peer.PeerView, next: freehands.peer.PeerView) {
+    for p in next.peers {
+        let old = ""
+        for q in previous.peers { if q.instance == p.instance { old = q.markdown.clone(); break } }
+        if p.markdown == old { continue }
+        let note = p.markdown.trim()
+        notice(s.output, s.sid, "Peer ${p.id[0..8]} updated outbox.md", if note.is_empty() { "Shared note cleared" } else { note })
+    }
+}
+
+priv fn drop_subscription(move s: Subscription) {
+    let Subscription { input, output, .. } = move s
+    std.sync.Channel.release(move input)
+    std.sync.Sink.release(move output)
+}
+
+priv fn observe_notices(move s: Subscription) needs { std.sys.Fs, std.os.Libc } {
+    defer drop_subscription(move s)
+    let view = (s.input.recv() ?? return).clone()
+    loop {
+        if s.cursor.retry == 0 {
+            let next = s.input.recv() ?? return
+            plans(s, view, next)
+            view = next.clone()
+        } else {
+            match s.input.recv_timeout(50_000_000u64 << std.num.min(s.cursor.retry, 5)) {
+                .Err(.Closed) => return
+                .Err(.Timeout) => ()
+                .Ok(next) => { plans(s, view, next); view = next.clone(); s.cursor.retry = 0 }
+            }
+        }
+        if s.repo is .Some(repo) {
+            for row in completed_peers(mut s.cursor, repo, view) {
+                let paths = visible_peer_paths(repo.dir, row) ?? continue
+                let _ = s.cursor.seen.insert("${row.owner}:${row.commit}")
+                file_notice(s.output, s.sid, "Peer ${row.owner[0..8]} edited", paths)
+            }
+        }
+    }
+}
+
+priv fn attach_notices(mut lane: Lane, out: std.sync.Sink<TurnEvent>, move input: std.sync.Channel<freehands.peer.PeerView>) needs {
+    std.sys.Fs, std.sys.Threads, std.sys.Env, std.sys.Clock, std.os.Libc,
+} {
+    let since = std.sys.Clock.wall().ns.to_f64() / 1e9
+    let repo = snapshots(lane.record, std.sys.Env.vars())
+    let sub = Subscription { sid: lane.record.meta.id.clone(), cursor: PeerTurns { since }, repo, input: move input, output: out.share() }
+    match std.sys.Thread.spawn(move sub, std.sys.Thread.Options {}, observe_notices) {
+        .Ok(thread) => {
+            if move std.mem.replace(mut lane.notices, .Some(move thread)) is .Some(old) { std.sys.Thread.join(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            drop_subscription(move arg)
+        }
+    }
+}

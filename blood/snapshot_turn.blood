@@ -16,6 +16,8 @@ priv struct Evidence {
     priv ownership: Map<str, std.json.Value>
     @std.Json(omit_empty: true)
     priv display_only: Vec<str> = []
+    @std.Json(omit_empty: true)
+    priv git_base: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -77,13 +79,14 @@ priv fn start_checkpoint(move repo: Snapshots, r: Recording, prompt: str) -> Sna
     turn
 }
 
-priv fn finish_checkpoint(move turn: SnapshotTurn) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+priv fn finish_checkpoint(move turn: SnapshotTurn) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let lock = snapshot_lock(turn.repo)?
     defer release(move lock)
     let end = snapshot_commit(turn.repo, "now")?
     turn.row.end = .Some(end.clone())
     turn.row.end_time = .Some(std.sys.Clock.wall().ns.to_f64() / 1e9)
     let peers = scan_peers(turn.repo, turn.row.owner, .Some(turn.row.time))?
-    attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
+    let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
     save_checkpoint(mut turn)?
+    external
 }
