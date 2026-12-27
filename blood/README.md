@@ -29,7 +29,7 @@ Bazel supplies the WebGPU SDK, the static renderer and HarfBuzz headers.
 `//blood:test` checks the linked desktop symbols as well as the shared cell
 grid; CI does not need to open a graphics device.
 
-Enter opens the selected journal at its newest entry. Use ↑/↓ or Home/End to
+In the `--all` browser, Enter opens the selected journal at its newest entry. Use ↑/↓ or Home/End to
 change entries, Page Up/Down to read longer entries, Enter to reload, and Esc
 to return. Only the current section and a byte index of valid rows are kept;
 referenced patches are loaded on selection.
@@ -103,14 +103,26 @@ considered. Only trusted projects contribute nested AGENTS.md and CLAUDE.md
 files and local skills or commands. Manual skills remain in the command
 index without advertising their bodies. The command picker is not ported yet.
 
-### Interactive terminal
+### Interactive chat and notebooks
 
 With the extracted preview, a trusted Responses server, and a test API key
 in `OPENAI_API_KEY` for this loopback example:
 
 ```sh
 "$preview/freehands" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --tool bash tui
+"$preview/freehands" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --gui
 ```
+
+With no subcommand, the preview opens terminal chat. Add `--gui` to open
+one native chat window. Both use the same dispatcher, session, worksheets,
+rendered grid and keyboard handlers; the window does not run a PTY. Use
+Ctrl (Command on macOS) with `+`, `-`, or `0` to zoom or reset; use the same
+modifier with `V` to paste. `/copy` uses the native clipboard. Worker messages
+wake the event loop even when there is no input. Multi-workspace desktop
+navigation is not implemented yet.
+
+[Desktop conversation](../docs/images/blood/window.png) ·
+[Live worksheet](../docs/images/blood/window-worksheet.png)
 
 The folder trust prompt controls project guidance, **not** sandboxing. Tools
 can run arbitrary code in the selected workspace. Do not share it with other

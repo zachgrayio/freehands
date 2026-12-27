@@ -76,7 +76,7 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
             if code == terminal.KEY_ESCAPE { end_copy(mut s.feed) }
             if code == terminal.KEY_UP || code == terminal.KEY_DOWN { let _ = select_message(mut s.feed, code == terminal.KEY_DOWN) }
             if code == terminal.KEY_ENTER {
-                if message_text(s.feed.lines[index]) is .Some(text) { s.notice = copy_message(text) }
+                if message_text(s.feed.lines[index]) is .Some(text) { s.copy = .Some(text) }
                 end_copy(mut s.feed)
             }
             return true

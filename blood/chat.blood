@@ -33,6 +33,7 @@ priv struct Chat {
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()
+    priv copy: Option<str> = .None
     priv notice: str = ""
     priv deferred: Vec<PeerPatch> = []
     priv feed: ChatFeed = ChatFeed {}
@@ -413,17 +414,18 @@ priv linear struct ChatPump {
     priv input: std.sync.Channel<TurnEvent>
     priv output: std.sync.Sink<TurnEvent>
     priv waker: terminal.Waker
+    priv window: Option<ui.WindowWaker>
 }
 
-priv fn pump_chat(move pump: ChatPump) needs { terminal.TermWakeSys } {
-    let ChatPump { input, output, waker } = move pump
+priv fn pump_chat(move pump: ChatPump) needs { terminal.TermWakeSys, ui.WindowWakeSys } {
+    let ChatPump { input, output, waker, window } = move pump
     defer std.sync.Sink.release(move output)
     defer std.sync.Channel.release(move input)
     defer input.close()
     loop {
         let event = input.recv() ?? break
         if output.send(move event) is .Err(_) { break }
-        let _ = waker.wake()
+        if window is .Some(view) { let _ = view.wake() } else { let _ = waker.wake() }
     }
 }
 
@@ -444,7 +446,7 @@ priv linear struct Console {
     priv chat: Chat
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool, gui: bool) -> u8 needs { ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {
@@ -457,7 +459,10 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let config = tui.RunConfig { title: "Freehands" }
     let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "").starts_with("screen")
-    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let sh = if gui { open_window()? } else { ui.Window.headless(.Dark) }
+    defer { if gui { sh.close() } }
+    let caps = if gui { terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false) } else { terminal.caps_from_env() }
+    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, caps, config)
     rt.set_theme(appearance(chat.theme, rt.theme().depth))
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
@@ -465,7 +470,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     defer std.sync.Channel.release(move inbox)
     let lines = std.sync.Channel.new<TurnEvent>(4)
     let output = lines.sink()
-    let pump = ChatPump { input: move lines, output: inbox.sink(), waker: wake.waker() }
+    let pump = ChatPump { input: move lines, output: inbox.sink(), waker: wake.waker(), window: if gui { .Some(sh.waker()) } else { .None } }
     let handle = match std.sys.Thread.spawn(move pump, std.sys.Thread.Options {}, pump_chat) {
         .Ok(thread) => thread
         .Err(error) => {
@@ -488,10 +493,14 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         }
         defer inbox.close()
         if app.chat.picker is .None && app.chat.folder.trusted is .Some(trusted) { open_chat(mut app.editor, mut app.chat, trusted)? }
-        let result = tui.run(mut rt, mut app, config, wake, inbox,
+        let result = if gui { window_chat(mut sh, mut rt, mut app, inbox) } else { tui.run(mut rt, mut app, config, wake, inbox,
             { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v, screen) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
-            { mut state, ev, rx => chat_keys(mut state.editor, mut state.chat, ev, rx) })
+            { mut state, ev, rx =>
+                let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
+                if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text) }
+                action
+            }) }
         (result, app.chat.sid.clone(), app.chat.cwd.clone())
     }
     saved_hint(home, sid, here == final_cwd)

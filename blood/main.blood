@@ -6,7 +6,8 @@ Freehands · Blood preview
   freehands login [--logout]                 Sign in with ChatGPT or revoke a saved login
   freehands doctor                          Check authentication and visible models
   freehands rg [ARGS]...                    Search with the bundled Blood bgrep engine
-  freehands [--gui]                         Browse local sessions
+  freehands [--gui]                         Interactive session in a terminal or native window
+  freehands [--gui] --all                   Browse all saved sessions
   freehands peer list | context ID | diff ID | say [--to ID] MESSAGE
   freehands worktree [list]                 Show checkout status, open and recent sessions
   freehands worktree add BRANCH [--base REF]
@@ -53,6 +54,7 @@ priv struct Options {
     priv exec: ExecOptions = ExecOptions {}
     priv home: Option<str> = .None
     priv prefix: str = ""
+    priv gui: bool = false
     priv all: bool = false
     priv latest: bool = false
     priv fork: bool = false
@@ -81,7 +83,9 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     // arguments such as a session title or an MCP executable named "exec".
     let first: u64 = 0
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
+    if first == args.len() { return parse_exec(args)? }
     if first < args.len() {
+        if args[first] == "--gui" && !args.contains("--all") { return parse_exec(args)? }
         if args[first] == "--base" && args.contains("--worktree") { return parse_exec(args)? }
         match args[first] {
             "--worktree" | "--peer-share" | "--advertise-editing" | "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
@@ -225,7 +229,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
 
 priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
-    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys,
 } fails { std.sys.IoError } {
     if o.command == .Login || o.command == .Logout { return login_cli(home, o.command == .Logout)? }
     if o.command == .Doctor || o.command == .Exec || o.command == .Acp || o.command == .Tui { return exec_cli(o, home)? }

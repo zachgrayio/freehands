@@ -1,0 +1,141 @@
+/// Native counterpart of tui.run. Only the UI thread owns the scene, window
+/// and console. The renderer consumes the same grid as the terminal encoder.
+namespace freehands
+
+priv const WINDOW_WIDTH: f32 = 1152.0
+priv const WINDOW_HEIGHT: f32 = 756.0
+
+priv fn open_window() -> ui.Window needs { ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "Freehands", .Dark, .Standard { min_w_pt: 432.0, min_h_pt: 252.0 })
+    if !sh.is_open() { fail provider_error("Could not open the native workspace") }
+    sh
+}
+
+priv struct ChatWindow {
+    priv width: f32 = WINDOW_WIDTH
+    priv height: f32 = WINDOW_HEIGHT
+    priv font: u8 = 15
+    priv advance: f32 = 0.0
+    priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
+    priv title: str = ""
+    priv theme: str = ""
+}
+
+priv fn ChatWindow.zoom(mut w: ChatWindow, ch: u32) -> bool {
+    w.font = match ch {
+        43 | 61 => std.num.min(36u8, w.font + 1)
+        45 | 47 => std.num.max(8u8, w.font - 1)
+        48 => 15u8
+        _ => return false
+    }
+    w.advance = 0.0
+    true
+}
+
+priv fn ChatWindow.metrics(w: ChatWindow) -> tui.gpu.Options {
+    let size = w.font.to_f32()
+    let scale = size / 15.0
+    tui.gpu.Options { width: if w.advance > 0.0 { w.advance } else { 9.0 * scale }, height: 21.0 * scale, size }
+}
+
+priv fn window_extent(points: f32, step: f32) -> u16 {
+    if points <= step { 1u16 } else if points >= step * 1024.0 { 1024u16 } else { (points / step).to_u16() }
+}
+
+priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut rt: tui.Runtime<TurnEvent>, mut app: Console, now: u64) needs { ui.WindowHost, std.sys.Clock } {
+    // Native text runs are ellipsized if even a fractional point too narrow.
+    // Use a multi-glyph measurement to account for the host font and DPI.
+    if w.advance == 0.0 {
+        let width = sh.measure_text("0000000000000000", w.font.to_f32(), ui.FACE_MONO, "")
+        if width > 0.0 { w.advance = width / 16.0 + 0.01 }
+    }
+    let metrics = w.metrics()
+    let cols = window_extent(w.width, metrics.width)
+    let rows = window_extent(w.height, metrics.height)
+    if cols != rt.cols || rows != rt.rows { rt.resize(cols, rows) }
+    if app.chat.theme != w.theme {
+        w.theme = app.chat.theme.clone()
+        let theme = appearance(w.theme, .Truecolor)
+        let _ = sh.set_theme(theme.mode)
+        rt.set_theme(theme)
+    }
+    rt.paint_with_canvas(now, |mut v| { draw_chat(app.editor, mut app.chat, mut v) }, |_, _, mut _| {})
+    if w.title != rt.title { w.title = rt.title.clone(); let _ = sh.set_title(w.title) }
+    scene.invalidate()
+    let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| { tui.gpu.draw(mut view, "chat", grid, metrics) })
+    let _ = sh.present(mut scene, kind, false)
+}
+
+priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut app: Console, ev: ui.engine.HostEvent) -> tui.Action needs {
+    ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if ev.kind == ui.engine.EV_QUIT { return .Quit }
+    if ev.kind == ui.engine.EV_FOCUS { return .Redraw }
+    let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
+    if input is .Resize { width, height } {
+        if width <= 0.0 || height <= 0.0 { return .None }
+        w.width = width; w.height = height
+        w.advance = 0.0
+        let empty = 0u8
+        scene.input_with(mut empty, input, |_, mut _| {}, |mut _, move _, move cmds| { move cmds })
+        return .Redraw
+    }
+    let paste = match input {
+        .Key { key: .Char { ch }, mods } if mods.cmd => {
+            if w.zoom(ch) { return .Redraw }
+            if ch == 118 || ch == 86 { sh.clipboard_read() ?? return .None } else { "" }
+        }
+        .Commit { text, .. } => text.clone()
+        _ => ""
+    }
+    if !paste.is_empty() {
+        let bytes = std.text.into_bytes(move paste)
+        let span = std.bytes.Span { off: 0, len: bytes.len().to_u32() }
+        return chat_keys(mut app.editor, mut app.chat, .Paste { span }, bytes.view_of())
+    }
+    let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
+    let action = chat_keys(mut app.editor, mut app.chat, event, b"")
+    if app.chat.copy.take() is .Some(text) {
+        app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
+    }
+    action
+}
+
+priv fn window_chat(mut sh: ui.Window, mut rt: tui.Runtime<TurnEvent>, mut app: Console, inbox: std.sync.Channel<TurnEvent>) -> i32 needs {
+    ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let w = ChatWindow {}
+    let scene = ui.Scene.new<u8>(w.width, w.height)
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    loop {
+        // Bound the drain so a continuous stream never starves native input.
+        let more = true
+        for _ in 0..128 {
+            let msg = match inbox.try_recv() { .Ok(value) => value, .Err(_) => { more = false; break } }
+            match chat_update(mut app.editor, mut app.chat, move msg) {
+                .Quit => return 0
+                .Redraw => rt.mark_dirty()
+                .None => ()
+            }
+        }
+        let now = std.sys.Clock.now()
+        let due = rt.view.redraw_deadline()
+        if rt.is_dirty() || due != 0 && now >= due { window_paint(mut sh, mut w, mut scene, mut rt, mut app, now) }
+        let next = rt.view.redraw_deadline()
+        let wait = if more { 0u64 } else if rt.is_dirty() || sh.has_pending_submit() { 16u64 }
+            else if next == 0 { 60_000u64 } else { (next.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000 }
+        // A grid must reflow on every resize. Retained-window live relayout
+        // would reuse the old set of glyphs at the new viewport size.
+        let count = sh.poll(wait, mut events)
+        if sh.has_pending_submit() { rt.mark_dirty() }
+        for i in 0..count {
+            match window_input(sh, mut w, mut scene, mut app, events[i]) {
+                .Quit => return 0
+                .Redraw => rt.mark_dirty()
+                .None => ()
+            }
+        }
+    }
+}

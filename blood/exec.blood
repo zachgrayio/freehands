@@ -20,6 +20,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 if n == 0 { fail Usage {} }
                 e.parallel_reads = .Some(n)
             }
+            "--gui" if !o.gui => o.gui = true
             "--worktree" if o.launch_tree is .None => {
                 let named = i < args.len() && !args[i].starts_with("-") && args[i] != "acp" && args[i] != "tui"
                 o.launch_tree = .Some(if named { i += 1; args[i-1].clone() } else { "" })
@@ -103,7 +104,9 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
         if action.is_empty() { action = "tui" }
         if action != "tui" { fail Usage {} }
     }
-    if action.is_empty() || action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
+    if action.is_empty() { action = "tui" }
+    if o.gui && action != "tui" { fail Usage {} }
+    if action != "exec" && (e.sync || e.json || e.threshold is .Some(_)) { fail Usage {} }
     if e.sync && (!e.json || !e.prompt.is_empty()) { fail Usage {} }
     if action == "login" { o.command = .Login }
     if action == "logout" { o.command = .Logout }
@@ -458,7 +461,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
     fail ModelError.Steps
 }
 
-priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.ExitCleanup,
+priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys, std.os.ExitCleanup,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
@@ -510,10 +513,10 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
     let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
     if !plan(home, endpoint, o.auth, mode)? { let _ = api_key(endpoint)? }
     if options.command == .Tui {
-        if !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
+        if !options.gui && !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
         if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }
         o.tool = launch_tool // A resumed session is not a launch override.
-        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?
+        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork, options.gui)?
     }
     if !o.sync && o.prompt == "-" {
         let raw = std.sys.Stdio.read_all_bytes(32 << 20)?

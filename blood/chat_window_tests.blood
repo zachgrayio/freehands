@@ -1,0 +1,58 @@
+namespace freehands
+
+test "desktop sessions use chat unless the browser is requested" {
+    assert parse([])?.command == .Tui
+    let o = parse(["--home", "private", "--gui", "--tool", "sql", "--continue"])?
+    assert o.command == .Tui && o.gui && o.latest && o.exec.tool == "sql" && o.home == .Some("private")
+    assert parse(["--gui", "--all"])?.all
+    assert (try parse(["--gui", "acp"])) is .Err
+    assert (try parse(["--gui", "exec", "task"])) is .Err
+}
+
+priv fn window_row(grid: terminal.Grid, row: u64) -> str {
+    let line = std.bytes.Bytes.new()
+    for i in 0..grid.cols { terminal.write_cell_utf8(grid, terminal.cell(grid, i, row).a, mut line) }
+    line.to_str() ?? ""
+}
+
+test "desktop renders trust, edits the chat draft, resizes and opens a worksheet without a display" {
+    provide {
+        ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
+        std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio,
+        std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
+    } {
+        let sh = ui.Window.headless(.Dark)
+        let w = ChatWindow {}
+        let scene = ui.Scene.new<u8>(w.width, w.height)
+        let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), tui.RunConfig {})
+        let inbox = std.sync.Channel.new<TurnEvent>(1)
+        defer std.sync.Channel.release(move inbox)
+        let mode = Plugin { name: "sql", label: "SQL", command: "sql", protocol: 1 }
+        let defaults = EditorDefaults {
+            home: "/home", options: ExecOptions {}, cfg: std.json.object().finish(),
+            modes: Route { auto: false, interactive: true, modes: [mode] }, endpoint: ApiEndpoint { port: 0, token: "", base: "" },
+        }
+        let editor = Dispatcher { defaults, console: true, output: inbox.sink(), ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
+        let chat = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .None } }
+        let app = Console { editor: move editor, chat }
+        defer { let Console { editor: owner, .. } = move app; shutdown_editor(move owner) }
+        window_paint(mut sh, mut w, mut scene, mut rt, mut app, 1)
+        assert rt.cols == 128 && rt.rows == 36 && window_row(rt.grid, 1).contains("Trust this folder?")
+        assert scene.slab.v.decl.paint_texts.len() > 0 && w.theme == "phosphor-red"
+        let key = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 1 }
+        assert window_input(sh, mut w, mut scene, mut app, key) is .Quit
+        app.chat.sid = "sample"
+        app.chat.folder.trusted = .Some(true)
+        assert window_input(sh, mut w, mut scene, mut app, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }) is .Redraw
+        assert app.chat.draft.text() == "x"
+        assert window_input(sh, mut w, mut scene, mut app, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
+        assert w.font == 16 && app.chat.draft.text() == "x"
+        let resize = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 15360, b: 11200, t_ns: 4 }
+        assert window_input(sh, mut w, mut scene, mut app, resize) is .Redraw
+        assert open_sheet(mut app.chat, app.editor.defaults.modes, "sql")
+        window_paint(mut sh, mut w, mut scene, mut rt, mut app, 5)
+        assert rt.cols == 99 && rt.rows == 31 && window_row(rt.grid, 0).contains("SQL")
+        assert window_input(sh, mut w, mut scene, mut app, key) is .Redraw
+        assert app.chat.worksheet is .None && app.chat.draft.text() == "x"
+    }
+}
