@@ -1,0 +1,49 @@
+/// chat/view/title.rs: titles can appear outside the app. Never use a raw
+/// prompt, command fallback, model reasoning, or tool result as a title.
+namespace freehands
+
+priv fn spinner(ns: u64, screen: bool) -> str {
+    let tick = ns / 80_000_000
+    if screen { ["-", "\\", "|", "/"][tick % 4].clone() }
+    else { ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][tick % 10].clone() }
+}
+
+priv fn short_tab_title(text: str) -> str {
+    let out = ""
+    let words = std.text.join(text.split_whitespace(), " ")
+    for (_, c) in words.char_indices() {
+        if c < 32 || c == 124 || c >= 127 && c <= 159 || c == 0x61c || c >= 0x200b && c <= 0x200f ||
+            c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 || c == 0xfeff { continue }
+        std.text.push_char(mut out, c)
+    }
+    let clean = out.trim()
+    if std.text.str_width(clean) <= 36 { return clean }
+    let head = ui.tokens.fit(clean, 36, .Right)
+    if (try head.rfind(" ")).ok() is .Some(pos) && std.text.str_width(head[0..pos]) >= 18 { return "${head[0..pos].trim_end()}…" }
+    head
+}
+
+priv fn tab_title(s: Chat, elapsed: Option<u64>, screen: bool) -> str {
+    let title = short_tab_title(s.feed.description)
+    if elapsed is .Some(age) {
+        if !s.feed.running.is_empty() {
+            let item = s.feed.cells[s.feed.running[s.feed.running.len()-1].1]
+            title = if item.description.is_empty() { "Running command" } else { short_tab_title(item.description) }
+        } else if title.is_empty() {
+            title = match s.activity { "Writing" => "Writing", "Working" | "Recording workspace" => "Working", _ => "Thinking" }
+        }
+        title = "${spinner(age, screen)} $title"
+    }
+    let folder = short_tab_title(std.path.file_name_in(std.path.host_flavor(), s.cwd) ?? "")
+    if !folder.is_empty() {
+        if !title.is_empty() { title.push(" | ") }
+        title.push(folder)
+    }
+    if title.is_empty() { return "Freehands" }
+    if !screen { return title }
+    let ascii = ""
+    for (_, c) in title.char_indices() {
+        if c >= 127 { ascii.push("?") } else { std.text.push_char(mut ascii, c) }
+    }
+    ascii
+}

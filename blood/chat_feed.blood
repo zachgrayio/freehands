@@ -2,13 +2,14 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Help, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Answer { text: str }, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv group: Option<u64>
     priv mode: str
     priv title: str
     priv label: str
+    priv description: str = ""
     priv code: str
     priv body: str = ""
     priv status: str = ""
@@ -25,6 +26,11 @@ priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
     priv patch_rows: Vec<(u64, u64, bool)> = []
+    priv description: str = ""
+    priv selected: Option<u64> = .None
+    priv highlight: Option<(u64, u64)> = .None
+    priv reveal_copy: bool = false
+    priv search: Option<FeedSearch> = .None
     priv lines: Vec<FeedRow> = []
     priv cells: Vec<FeedCell> = []
     priv running: Vec<(str, u64)> = []
@@ -47,6 +53,7 @@ priv fn feed_finish(mut f: ChatFeed) {
 
 priv fn feed_prompt(mut f: ChatFeed, text: str) {
     feed_finish(mut f)
+    f.description = ""
     f.lines.push(.Prompt { text: text.clone() })
 }
 
@@ -55,10 +62,15 @@ priv fn feed_push(mut f: ChatFeed, text: str) {
     f.lines.push(.Text { text: text.clone() })
 }
 
+priv fn feed_answer(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.lines.push(.Answer { text: text.clone() })
+}
+
 priv fn feed_append(mut f: ChatFeed, delta: str) {
     let last = f.lines.pop() ?? return
     match move last {
-        .Text { text } => { text.push(delta); f.lines.push(.Text { text }) }
+        .Answer { text } => { text.push(delta); f.lines.push(.Answer { text }) }
         other => f.lines.push(other)
     }
 }
@@ -69,7 +81,9 @@ priv fn feed_label(title: str) -> str {
 }
 
 priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str) {
-    let user = feed_label(title) == "User REPL"
+    let description = feed_label(title)
+    f.description = if code.is_empty() || tool_title(code) != description { description.clone() } else { "" }
+    let user = description == "User REPL"
     if user { feed_finish(mut f) }
     else {
         if f.active is .None {
@@ -86,7 +100,7 @@ priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str) {
     let index = f.cells.len()
     f.lines.push(.Call { index })
     f.cells.push(FeedCell { group: f.active, mode: single(mode), title: single(title),
-        label: if user { "You" } else { feed_label(title) }, code: source, expanded: user, classic: user })
+        description: f.description.clone(), label: if user { "You" } else { feed_label(title) }, code: source, expanded: user, classic: user })
     f.running.push((id.clone(), index))
 }
 
@@ -183,7 +197,10 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
     f.hits.clear()
     f.turns.clear()
     f.patch_rows.clear()
-    for line in f.lines {
+    f.highlight = .None
+    for i in 0..f.lines.len() {
+        let start_row = rows.len()
+        let line = f.lines[i]
         match line {
             .Patch { index } => {
                 let start = rows.len()
@@ -192,7 +209,7 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
             }
             .Help => chat_tail(command_sheet(width), width, mut rows)
             .Prompt { text } => { f.turns.push(rows.len()); chat_tail("› $text", width, mut rows) }
-            .Text { text } => chat_tail(text, width, mut rows)
+            .Text { text } | .Answer { text } => chat_tail(text, width, mut rows)
             .Tasks { index } => {
                 if notebook { continue }
                 let g = f.groups[index]
@@ -206,6 +223,7 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
                 cell_lines(cell, index, notebook, width, mut rows, mut f.hits)
             }
         }
+        if f.selected == .Some(i) { f.highlight = .Some((start_row, rows.len())) }
     }
 }
 
@@ -216,6 +234,11 @@ priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
         for hit in f.hits {
             if hit.index == index && hit.action is .Cell { f.scroll = tail.saturating_sub(hit.row); break }
         }
+    }
+    if f.reveal_copy && f.highlight is .Some((first, last)) {
+        f.reveal_copy = false
+        let top = tail.saturating_sub(f.scroll)
+        if first < top || last > top + page { f.scroll = tail.saturating_sub(first) }
     }
     f.scroll = std.num.min(tail, f.scroll)
     f.visible = std.num.min(total, page)

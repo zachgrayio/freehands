@@ -15,6 +15,7 @@ priv struct Chat {
     priv preferences: Option<Preferences> = .None
     priv pending_auto: Option<Route> = .None
     priv warnings: bool = false
+    priv thinking: bool = false
     priv choices: Option<SettingPicker> = .None
     priv relocate_failed: bool = false
     priv worktree: Option<CheckoutPicker> = .None
@@ -99,7 +100,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
         replay(saved.record.dir, |entry, _| {
             match entry.role {
                 "user" => feed_prompt(mut feed, entry.text)
-                "assistant" => feed_push(mut feed, entry.text.clone())
+                "assistant" => feed_answer(mut feed, entry.text)
                 "peer_diff" | "inline_diff" | "diff" => {
                     let peer = entry.role == "peer_diff"
                     if saved_patch(saved.record.dir, entry.text, !peer) is .Some((summary, diff)) {
@@ -261,6 +262,8 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         let window = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
         let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
         s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window)}"
+    } else if text == "/copy" {
+        if !select_message(mut s.feed, false) { s.notice = "No messages to copy" }
     } else if text == "/settings" {
         s.preferences = preferences(e.defaults.home) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/context" {
@@ -301,7 +304,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     .Redraw
 }
 
-priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if s.preferences is .Some(_) { return preferences_keys(mut e, mut s, ev, rx) }
@@ -331,6 +334,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         } else { return .None }
     }
     if !s.sid.is_empty() && s.pending is .None {
+        if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
         if drawer_input(mut s.drawer, ev) { return .Redraw }
         let local = below_drawer(s.drawer, ev)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
@@ -452,6 +456,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let config = tui.RunConfig { title: "Freehands" }
+    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "").starts_with("screen")
     let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
     rt.set_theme(appearance(chat.theme, rt.theme().depth))
     let wake = terminal.WakeChannel.open()
@@ -484,7 +489,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         defer inbox.close()
         if app.chat.picker is .None && app.chat.folder.trusted is .Some(trusted) { open_chat(mut app.editor, mut app.chat, trusted)? }
         let result = tui.run(mut rt, mut app, config, wake, inbox,
-            { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v) },
+            { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v, screen) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx => chat_keys(mut state.editor, mut state.chat, ev, rx) })
         (result, app.chat.sid.clone(), app.chat.cwd.clone())

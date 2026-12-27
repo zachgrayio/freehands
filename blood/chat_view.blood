@@ -20,7 +20,13 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Steering { live, notice } => { s.live = live; s.notice = notice }
         .Steered { text } => { feed_prompt(mut s.feed, text); s.streaming = .None; s.notice = "" }
         .Text { text, thought } => {
-            if s.streaming != .Some(thought) { feed_push(mut s.feed, ""); s.streaming = .Some(thought) }
+            if thought {
+                if !s.thinking { return .None }
+                s.activity = preview_chars(single(text), 100)
+                return .Redraw
+            }
+            s.activity = "Writing"
+            if s.streaming != .Some(false) { feed_answer(mut s.feed, ""); s.streaming = .Some(false) }
             feed_append(mut s.feed, text)
         }
         .Tool { id, mode, title, code } => {
@@ -48,7 +54,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped, final_text, patch } => {
             feed_finish(mut s.feed)
-            if !final_text.is_empty() { feed_push(mut s.feed, final_text) }
+            if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
@@ -92,7 +98,14 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
+priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false) needs { std.sys.Clock } {
+    let elapsed: Option<u64> = .None
+    if s.started is .Some(start) {
+        let age = v.now().saturating_sub(start)
+        elapsed = .Some(age)
+        v.request_redraw_at(v.now().saturating_add(80_000_000 - age % 80_000_000))
+    }
+    v.set_title(tab_title(s, elapsed, screen))
     s.width = v.width().to_u64()
     s.height = v.height().to_u64()
     if s.preferences.take() is .Some(page) {
@@ -163,7 +176,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
         return
     }
     let height = v.height().to_u64()
-    let count = std.num.min(height / 2, s.draft.line_count())
+    let count = if s.feed.search is .Some(_) { 1u64 } else { std.num.min(height / 2, s.draft.line_count()) }
     let body = height.saturating_sub(count + 1)
     let page = body - drawer_layout(mut s.drawer, s.width, body)
     let document = dock_layout(mut s.dock, s.notebook, s.width, page)
@@ -173,7 +186,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
     feed_layout(mut s.feed, s.notebook, width, mut rows)
     if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
-    if !s.activity.is_empty() { rows.push(s.activity.clone()) }
+    if !s.activity.is_empty() { rows.push("${spinner(elapsed ?? 0, false)} ${s.activity}") }
     if !s.notice.is_empty() { chat_tail(s.notice, width, mut rows) }
     if s.choices is .Some(menu) { setting_lines(menu, mut rows) }
     for i in s.followups.len().saturating_sub(3)..s.followups.len() {
@@ -192,7 +205,9 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
         let key = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
         rows.push(if s.live { "↗ Steer      $key" } else { "↗ Next step  $key" })
     }
-    let (first, last) = feed_viewport(mut s.feed, rows.len(), page)
+    let searching = s.feed.search is .Some(_)
+    let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
+        else { feed_viewport(mut s.feed, rows.len(), page) }
     s.draft.sync_scroll(std.num.max(1u64, s.width.saturating_sub(1)).to_u16(), count.to_u16())
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         draw_drawer(mut s.drawer, t, mut v)
@@ -203,9 +218,11 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
                 for y in 0..page {
                     let i = first + y
                     while marker < patches.len() && patches[marker].1 <= i { marker += 1 }
-                    let banner = i == 0
+                    let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
+                    let banner = !searching && i == 0
                     let text = if i < last { rows[i].clone() } else { "" }
-                    let color = if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
+                    let color = if searching { t.text.foreground } else if selected { t.accent.foreground }
+                        else if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
                         else if marker < patches.len() && patches[marker].0 <= i {
                             if patches[marker].2 { t.ok.foreground } else { t.warn.foreground }
                         }
@@ -218,13 +235,23 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
                             v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
                         }
                     } else {
-                        v.text_untrusted(text, width: .Fill, foreground: color, background: if banner { t.raised } else { t.base }, bold: banner)
+                        v.text_untrusted(text, width: .Fill, foreground: color, background: if banner || selected { t.raised } else { t.base }, bold: banner)
                     }
                 }
             }
             if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
         }
+        if s.feed.search.take() is .Some(filter) {
+            let query = filter
+            draw_search(mut query, t, mut v)
+            s.feed.search = .Some(query)
+            return
+        }
         tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
+        if s.feed.selected is .Some(_) {
+            v.text("↑↓ Message · Enter copy · Esc cancel", foreground: t.accent.foreground, bold: true)
+            return
+        }
         let mode = mode_label(e.defaults.modes)
         let space = s.width.saturating_sub(std.text.str_width(mode) + 1)
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>

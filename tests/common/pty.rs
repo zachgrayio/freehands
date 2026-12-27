@@ -69,6 +69,19 @@ impl Terminal {
             self.display.process(&bytes);
         }
     }
+    // OSC 2 can repeat the activity in the tab title while a fullscreen
+    // inspector still owns the keyboard. Wait for the actual chat frame.
+    #[allow(dead_code)] // Shared with ACP.
+    pub(crate) async fn until_visible(&mut self, marker: &str) {
+        while !self.display.screen().contents().contains(marker) {
+            let bytes = self
+                .output
+                .recv()
+                .await
+                .expect("terminal closed before redraw");
+            self.display.process(&bytes);
+        }
+    }
     pub(crate) async fn until(&mut self, marker: &str) {
         // Ratatui diffs may leave unchanged cells between cursor jumps. Match
         // newly visible text as well as exact bytes (including ConPTY probes).

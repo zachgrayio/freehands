@@ -1,0 +1,49 @@
+namespace freehands
+
+test "chat titles use only parallel tool descriptions; never leak reasoning or fallback commands" {
+    let s = Chat { cwd: "workspace/repo", folder: Project { root: "workspace/repo", git: false, trusted: .None }, activity: "private reasoning" }
+    assert tab_title(s, .None, false) == "repo"
+    assert tab_title(s, .Some(0), false) == "⠋ Thinking | repo"
+    feed_start(mut s.feed, "a", "Bash", "Run tests", "echo secret")
+    feed_start(mut s.feed, "b", "Bash", "Check files", "echo secret")
+    assert tab_title(s, .Some(0), false) == "⠋ Check files | repo"
+    feed_complete(mut s.feed, "b", "done", "", .None)
+    assert tab_title(s, .Some(80_000_000), false) == "⠙ Run tests | repo"
+    assert tab_title(s, .Some(0), true) == "- Run tests | repo"
+    feed_finish(mut s.feed)
+    feed_start(mut s.feed, "c", "Bash", "echo secret", "echo\t secret\n")
+    assert tab_title(s, .Some(0), false) == "⠋ Running command | repo"
+    assert tab_title(s, .None, false) == "repo"
+    feed_finish(mut s.feed)
+    feed_start(mut s.feed, "d", "Bash", "List directory", "ls")
+    feed_complete(mut s.feed, "d", "List directory · exit 0 · 0.0s", "secret", .None)
+    assert tab_title(s, .None, false) == "List directory | repo"
+    feed_prompt(mut s.feed, "my secret prompt")
+    assert tab_title(s, .None, false) == "repo"
+    assert short_tab_title("a\u{1b}|b\u{202e}c\n  d") == "abc d"
+    assert std.text.str_width(short_tab_title("👩‍💻".repeat(60))) <= 36
+}
+
+test "filter indexes only messages and refreshes across the streaming tail without changing normal scroll" {
+    let f = ChatFeed { scroll: 4, search: .Some(FeedSearch {}) }
+    feed_prompt(mut f, "Hi")
+    feed_push(mut f, "secret status")
+    feed_answer(mut f, "café")
+    let rows: Vec<str> = []
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows == ["› Hi", "café"]
+    let q = f.search.take() ?? fail std.NotFound {}
+    q.query.set_text("FÉine")
+    f.search = .Some(q)
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows.is_empty()
+    feed_append(mut f, "ine")
+    feed_push(mut f, "caféine is not searchable here")
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows == ["caféine"] && f.scroll == 4
+    f.search = .None
+    assert select_message(mut f, false) && f.selected == .Some(2)
+    assert select_message(mut f, false) && f.selected == .Some(0)
+    assert select_message(mut f, true) && f.selected == .Some(2)
+    assert !select_message(mut f, true) && f.selected is .None && f.scroll == 0
+}

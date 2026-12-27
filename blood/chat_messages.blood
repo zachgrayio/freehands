@@ -1,0 +1,147 @@
+/// chat/interaction and chat/feed/search. Search and copy operate on messages,
+/// never on transient activity, journal diagnostics, tool output or the draft.
+namespace freehands
+
+priv struct FeedSearch {
+    priv query: tui.TextInputState = tui.TextInputState.single_line()
+    priv scroll: u64 = 0
+    priv count: u64 = 0
+    priv cached: Vec<(u64, str)> = []
+    priv through: u64 = 0
+}
+
+priv fn message_text(line: FeedRow) -> Option<str> {
+    match line {
+        .Prompt { text } | .Answer { text } if !text.is_empty() => .Some(terminal.sanitize(text))
+        _ => .None
+    }
+}
+
+priv fn select_message(mut f: ChatFeed, down: bool) -> bool {
+    let i = f.selected ?? f.lines.len()
+    while if down { i + 1 < f.lines.len() } else { i > 0 } {
+        i = if down { i + 1 } else { i - 1 }
+        if message_text(f.lines[i]) is .Some(_) {
+            f.selected = .Some(i)
+            f.reveal_copy = true
+            return true
+        }
+    }
+    if down { end_copy(mut f) }
+    f.selected is .Some(_)
+}
+
+priv fn end_copy(mut f: ChatFeed) {
+    f.selected = .None
+    f.reveal_copy = false
+    f.scroll = 0
+}
+
+priv fn copy_message(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+    let caps = terminal.caps_from_env()
+    if !caps.can_write_clipboard() { return "Clipboard unavailable: terminal does not support OSC 52" }
+    let seq = terminal.clip_seq_for(text, caps.mux)
+    if seq.is_empty() { return "Clipboard unavailable: message too long" }
+    std.sys.Stdio.write_out(seq) ?? return "Clipboard unavailable: write failed"
+    "Copied to clipboard"
+}
+
+priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = mods & terminal.MOD_CTRL != 0
+        if ctrl && (code == 99 || code == 67 || code == 113 || code == 3) {
+            if s.feed.selected is .Some(_) { end_copy(mut s.feed) }
+            s.feed.search = .None
+            return false
+        }
+        if code == terminal.KEY_F1 + 3 {
+            if kind == terminal.KEY_PRESS {
+                s.notice = ""
+                if s.feed.selected is .Some(_) { end_copy(mut s.feed) }
+                if s.feed.search.take() is .None { s.feed.search = .Some(FeedSearch {}) }
+            }
+            return true
+        }
+        if code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN || ctrl && (code == terminal.KEY_HOME || code == terminal.KEY_END) {
+            let amount = if code == terminal.KEY_HOME || code == terminal.KEY_END { 0xffff_ffffu64 } else { std.num.max(1u64, s.feed.visible.saturating_sub(1)) }
+            let up = code == terminal.KEY_PAGE_UP || code == terminal.KEY_HOME
+            if s.feed.search.take() is .Some(filter) {
+                let next = filter
+                next.scroll = if up { next.scroll.saturating_add(amount) } else { next.scroll.saturating_sub(amount) }
+                s.feed.search = .Some(next)
+            } else { s.feed.scroll = if up { s.feed.scroll.saturating_add(amount) } else { s.feed.scroll.saturating_sub(amount) } }
+            return true
+        }
+        if s.feed.selected is .Some(index) {
+            if code == terminal.KEY_ESCAPE { end_copy(mut s.feed) }
+            if code == terminal.KEY_UP || code == terminal.KEY_DOWN { let _ = select_message(mut s.feed, code == terminal.KEY_DOWN) }
+            if code == terminal.KEY_ENTER {
+                if message_text(s.feed.lines[index]) is .Some(text) { s.notice = copy_message(text) }
+                end_copy(mut s.feed)
+            }
+            return true
+        }
+        if s.feed.search is .None && code == terminal.KEY_UP && mods == 0 && s.draft.cursor_coords().1 == 0 {
+            return select_message(mut s.feed, false)
+        }
+    }
+    if s.feed.selected is .Some(_) && ev is .Paste { .. } { return true }
+    let filter = s.feed.search.take() ?? return false
+    let q = filter
+    let before = q.query.text().clone()
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_ESCAPE { return true }
+        if code == terminal.KEY_UP { q.scroll = q.scroll.saturating_add(1) }
+        else if code == terminal.KEY_DOWN { q.scroll = q.scroll.saturating_sub(1) }
+        else { let _ = q.query.handle_key(tui.KeyEvent { code, mods, kind }) }
+    } else if ev is .Paste { span } {
+        let start = span.off.to_u64()
+        let end = start + span.len.to_u64()
+        if end <= rx.len() { let _ = q.query.paste(single(std.text.from_utf8_lossy(rx[start..end]))) }
+    } else if ev is .Mouse { kind, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { q.scroll = q.scroll.saturating_add(3) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { q.scroll = q.scroll.saturating_sub(3) }
+    }
+    if q.query.text() != before { q.scroll = 0 }
+    s.feed.search = .Some(q)
+    true
+}
+
+/// Keep the search viewport independent from the chat viewport. Only the
+/// final answer can still be growing. Re-index it before appending new rows.
+priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>) -> (u64,u64) {
+    let q = f.search.take() ?? return (0,0)
+    rows.clear()
+    f.hits.clear()
+    f.highlight = .None
+    f.patch_rows.clear()
+    if q.through > f.lines.len() { q.through = 0; q.cached.clear() }
+    let start = q.through.saturating_sub(1)
+    if !q.cached.is_empty() && q.cached[q.cached.len()-1].0 >= start { let _ = try q.cached.pop() }
+    for i in start..f.lines.len() {
+        if message_text(f.lines[i]) is .Some(text) { q.cached.push((i, text.lower())) }
+    }
+    q.through = f.lines.len()
+    let needle = q.query.text().lower()
+    q.count = 0
+    for (i, key) in q.cached {
+        if !needle.is_empty() && !key.contains(needle) { continue }
+        let text = message_text(f.lines[i]) ?? continue
+        q.count += 1
+        if f.lines[i] is .Prompt { .. } { chat_tail("› $text", width, mut rows) }
+        else { chat_tail(text, width, mut rows) }
+    }
+    q.scroll = std.num.min(q.scroll, rows.len().saturating_sub(page))
+    let end = rows.len() - q.scroll
+    f.search = .Some(q)
+    (end.saturating_sub(page), end)
+}
+
+priv fn draw_search(mut q: FeedSearch, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    q.query.sync_scroll(v.width(), 1)
+    tui.text_input(mut v, "search", mut q.query, "Filter messages", tui.TextInputOptions {
+        foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: 1 },
+    })
+    let count = match q.count { 0 => "No matches", 1 => "1 message", _ => "${q.count} messages" }
+    v.text("Search  $count · Esc close · ↑↓ scroll", foreground: t.accent.foreground)
+}

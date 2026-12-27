@@ -47,6 +47,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "steering::terminal_automatic_and_empty_successors_replay_the_steer_once",
         "steering::terminal_result_only_successor_preserves_rollback_and_never_repeats_bash",
         "steering::terminal_interrupted_successor_restores_steer_before_followups",
+        "terminal::typing_during_tools_preserves_the_draft",
         "terminal::code_mode_status_reports_partial_auto_and_refreshes_without_changing_defaults",
         "terminal::auto_apply_waits_for_turn_and_reload_uses_the_current_file",
         "terminal::workspace_cleanup_in_terminal_checks_scope_cancel_and_trust",

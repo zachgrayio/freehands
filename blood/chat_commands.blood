@@ -112,6 +112,10 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             defer e.ready.push_linear(move lane)
             feed_push(mut s.feed, peer_action(mut lane, arg)?)
         }
+        "thinking" => {
+            s.thinking = !s.thinking
+            feed_push(mut s.feed, "Thinking: ${s.thinking}")
+        }
         "reset" => fresh_checkout(mut e, mut s, m.cwd, trusted)?
         "trust" if arg.is_empty() => feed_push(mut s.feed, "Trusted: ${s.folder.trusted == .Some(true)} · /trust on|off starts fresh")
         "trust" => {

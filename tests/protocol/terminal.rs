@@ -291,7 +291,7 @@ async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::
     term.type_keys("/context\r");
     term.until("Read only during turn").await;
     term.type_keys("\x1b");
-    term.until("Thinking").await;
+    term.until_visible("Thinking").await;
     term.type_keys("/code\r");
     term.until("Read only during turn").await;
     let args = json!({"action":"eval","code":"let visible_in_browser = 42;;"});
@@ -327,7 +327,7 @@ async fn busy_inspector_commands_stay_local_and_retain_blocked_drafts() -> anyho
         term.type_keys(&format!("/{name}\r"));
         term.until(marker).await;
         term.type_keys("\x1b");
-        term.until("Thinking").await;
+        term.until_visible("Thinking").await;
     }
     term.type_keys("/undo\r");
     term.until("Command unavailable during a turn").await;
