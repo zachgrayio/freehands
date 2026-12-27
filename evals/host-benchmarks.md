@@ -2,8 +2,8 @@
 
 This measures **the same revision's two host binaries**, not the quality of
 model answers. It is separate from the [task evaluations](../docs/benchmarks.md).
-The Blood binary is a preview. Results are a baseline, not a language comparison
-or a claim that all the work performed by the reference port is implemented.
+Blood is the default host on this branch. This compares two applications,
+not the languages in isolation. Timing is not proof of equivalent behavior.
 
 ## Reproduce
 
@@ -86,18 +86,13 @@ uncommitted changes. The original raw data are in
 -- Run in DuckDB from the repository root. For p90 use quantile_cont(wall_ms, .9).
 SELECT "case", host, count(*) AS n, median(wall_ms), median(cpu_ms),
        median(peak_bytes) / 1048576 AS peak_mib
-FROM read_csv('evals/results/host-linux-c93a815.csv')
+FROM read_csv('evals/results/host-linux-5cc38fc.csv')
 GROUP BY ALL ORDER BY 1, 2;
 ```
 
-## Paired Linux measurements — `c93a815`
+## Paired Linux measurements — `5cc38fc`
 
-[540 raw samples](results/host-linux-c93a815.csv) across 27 workloads. Both hosts
-use the same seven workers, including the Blood worker at this revision. The
-measurements precede later changes to the branch. On this machine Blood was
-faster for editor replay and the four-session ACP scenario, while Rust was
-faster for listing worktrees and for the complete terminal start/quit cycle.
-The C++ worker dominates both hosts' results. This is not feature parity.
+[540 raw samples](results/host-linux-5cc38fc.csv) across 27 workloads, using the same seven workers. Blood had a lower median wall time in 23 workloads and lower median peak charged memory in all 27. Rust finished Markdown export, worktree status, worktree creation and the C++ case sooner. Small differences, especially in the compiler-dominated C++ case, may be noise.
 
 Bazel 9.4.0, Linux x86-64 (Intel i9-12900H), 12 jobs. One sequential
 `-c opt` build per GUI-capable host, fresh output bases, no local or remote
@@ -109,60 +104,50 @@ workers, third-party packages and external integration suites.
 
 | Build | Rust | Blood |
 |---|---:|---:|
-| Host bytes | 89,857,032 | 29,367,360 |
-| Stripped host bytes | 89,857,024 | 29,367,352 |
-| Wall seconds | 252.14 | 252.85 |
-| User + system CPU seconds | 3,370.57 | 1,391.62 |
-| Max individual RSS (KiB) | 2,825,652 | 8,336,816 |
-| Physical lines | 72,569 | 34,465 |
+| Host bytes | 89,857,032 | 30,176,928 |
+| Stripped host bytes | 89,857,024 | 30,176,920 |
+| Wall seconds | 247.70 | 259.28 |
+| User + system CPU seconds | 3,460.71 | 1,431.80 |
+| Max individual RSS (KiB) | 2,792,912 | 8,260,924 |
+| Physical lines | 72,569 | 35,521 |
 
-The builds finished within a second of each other. Blood's stripped host was
-67% smaller and its build consumed 59% less CPU time, but peak individual
-build-process RSS was **2.95×** Rust's. These figures describe these two
-binaries, not the complete distribution or the languages in general.
+The stripped Blood executable was **66.4% smaller**. The build used 58.6% less CPU time, but took 4.7% longer and its largest process used **2.96×** the peak RSS of Rust's. These sizes exclude workers, the SDK and other archive contents.
 
-**Terminal:** median time to the first untrusted-folder frame was 55.53 ms
-in Rust and 31.90 ms in Blood. Including quit, Rust finished first. Over a
-separate two-second idle sample, median CPU time was 0.94 / 8.95 ms, median
-charged memory at the end was 4.99 / 3.94 MiB and the terminal received
-3,978 / 0 additional bytes. This interval starts at that first frame, so it
-can include startup work. Both hosts registered peers.
+**Terminal:** median time to the first untrusted-folder frame was 52.89 ms for Rust and 33.52 ms for Blood. In a separate two-second idle interval, median CPU time was 0.81 / 8.78 ms, charged memory at the end was 5.00 / 4.07 MiB, and the terminal received 3,978 / 0 additional bytes. This interval starts at that first frame and can include startup work. Both hosts registered peers.
 
-Each cell below is **Rust / Blood**. Values are medians except p90. A fresh
-cgroup per trial accounts for the entire process tree. Peak charged memory
-includes file and kernel charges, may omit shared pages and **is not RSS**.
-One excluded warm-up pair followed by ten alternating pairs per workload.
-Same workers and fixtures; no WAN, live login, inference or GPU timing.
+Each cell is **Rust / Blood**. Values are medians except p90. Ten alternating pairs follow one excluded warm-up pair. A fresh cgroup includes workers and detached descendants. Peak charged memory includes kernel and file charges, may omit shared pages and **is not RSS**. The trials do not measure WAN, live authentication, model inference or hardware GPU latency.
 
 | Workload | Wall ms | p90 ms | CPU ms | Peak charged MiB |
 |---|---:|---:|---:|---:|
-| empty-list | 3.05 / 2.86 | 3.79 / 2.96 | 5.68 / 2.76 | 3.77 / 1.44 |
-| list-256 | 5.37 / 4.72 | 6.43 / 4.81 | 7.79 / 4.33 | 3.71 / 1.62 |
-| export-md | 5.48 / 5.53 | 5.98 / 6.16 | 7.65 / 5.28 | 4.61 / 3.60 |
-| export-html | 5.67 / 5.50 | 6.38 / 5.87 | 8.40 / 5.32 | 4.81 / 3.71 |
-| mcp-100 | 30.01 / 26.26 | 39.55 / 30.00 | 22.45 / 12.02 | 7.49 / 5.10 |
-| discovery | 3.64 / 2.98 | 3.71 / 3.55 | 6.01 / 2.85 | 3.45 / 1.64 |
-| search | 6.38 / 4.07 | 6.96 / 4.35 | 8.10 / 5.43 | 4.85 / 2.72 |
-| worktree | 3.87 / 5.40 | 4.74 / 5.84 | 6.78 / 5.23 | 3.77 / 1.65 |
-| tui | 60.79 / 84.50 | 67.45 / 90.20 | 39.06 / 13.39 | 7.37 / 4.79 |
-| idle | 2081.17 / 2057.94 | 2086.16 / 2061.64 | 38.97 / 23.35 | 7.34 / 4.70 |
-| undo | 201.66 / 188.83 | 222.05 / 191.73 | 179.71 / 129.74 | 13.67 / 12.20 |
-| worktree-add | 74.87 / 76.60 | 79.29 / 85.65 | 45.11 / 44.84 | 13.08 / 11.62 |
-| acp-list | 25.45 / 10.68 | 34.05 / 21.55 | 26.33 / 5.07 | 6.19 / 2.00 |
-| acp-load | 59.82 / 38.90 | 62.95 / 42.24 | 46.09 / 13.59 | 6.60 / 3.65 |
-| acp-1 | 57.36 / 34.16 | 62.12 / 38.65 | 32.00 / 9.74 | 7.16 / 3.79 |
-| acp-4 | 124.98 / 89.03 | 130.87 / 95.65 | 81.86 / 35.94 | 13.11 / 12.67 |
-| snapshot | 149.53 / 134.93 | 174.60 / 143.29 | 120.50 / 107.64 | 11.44 / 10.76 |
-| text | 31.98 / 9.99 | 43.43 / 23.65 | 26.27 / 4.00 | 6.53 / 1.80 |
-| large | 40.20 / 9.18 | 52.47 / 19.75 | 26.56 / 4.86 | 6.73 / 2.67 |
-| bash | 58.88 / 35.70 | 65.75 / 40.99 | 40.25 / 21.33 | 8.03 / 6.76 |
-| starlark | 82.25 / 51.31 | 95.36 / 62.37 | 64.06 / 39.13 | 7.28 / 4.74 |
-| javascript | 61.11 / 36.19 | 69.25 / 38.57 | 38.08 / 14.62 | 7.18 / 5.76 |
-| ocaml | 248.89 / 216.47 | 255.09 / 223.09 | 214.16 / 191.09 | 30.13 / 29.55 |
-| sql | 135.23 / 106.76 | 139.51 / 128.49 | 118.76 / 94.34 | 11.70 / 10.53 |
-| cpp | 6326.38 / 6308.71 | 6511.42 / 6456.20 | 6297.16 / 6289.86 | 46.72 / 45.64 |
-| blood | 76.36 / 50.36 | 80.37 / 58.66 | 58.84 / 35.09 | 7.09 / 4.65 |
-| js-10 | 115.62 / 35.69 | 118.61 / 41.20 | 70.41 / 20.28 | 7.46 / 6.41 |
+| empty-list | 3.26 / 2.66 | 3.71 / 2.88 | 5.88 / 2.40 | 3.82 / 1.60 |
+| list-256 | 4.95 / 3.70 | 5.54 / 4.78 | 7.80 / 3.54 | 3.79 / 1.79 |
+| export-md | 5.05 / 5.61 | 5.36 / 6.63 | 7.25 / 5.35 | 4.74 / 3.79 |
+| export-html | 5.45 / 5.42 | 6.55 / 5.93 | 7.78 / 5.25 | 4.59 / 3.84 |
+| mcp-100 | 31.63 / 23.99 | 38.35 / 35.81 | 21.59 / 11.79 | 7.57 / 5.28 |
+| discovery | 3.64 / 3.08 | 3.86 / 3.41 | 5.75 / 2.97 | 3.42 / 1.62 |
+| search | 5.69 / 3.86 | 6.58 / 4.45 | 7.57 / 5.15 | 4.61 / 2.79 |
+| worktree | 4.62 / 5.90 | 4.85 / 6.26 | 6.83 / 5.83 | 3.48 / 1.57 |
+| tui | 58.05 / 37.89 | 66.25 / 40.70 | 36.20 / 12.48 | 7.69 / 4.74 |
+| idle | 2072.76 / 2056.18 | 2081.27 / 2064.90 | 37.75 / 23.23 | 7.90 / 4.60 |
+| undo | 199.60 / 141.85 | 227.56 / 159.85 | 182.13 / 122.15 | 13.34 / 11.86 |
+| worktree-add | 72.17 / 73.98 | 77.93 / 85.71 | 44.88 / 43.90 | 13.51 / 11.84 |
+| acp-list | 26.01 / 11.00 | 36.17 / 19.87 | 27.49 / 5.23 | 6.68 / 1.99 |
+| acp-load | 57.85 / 37.60 | 65.74 / 46.30 | 45.89 / 13.74 | 6.92 / 3.81 |
+| acp-1 | 56.11 / 33.49 | 61.45 / 38.94 | 32.98 / 10.47 | 6.96 / 3.68 |
+| acp-4 | 141.78 / 116.68 | 154.26 / 125.32 | 96.79 / 50.41 | 12.61 / 12.57 |
+| snapshot | 154.94 / 126.76 | 170.81 / 130.06 | 116.95 / 98.33 | 12.05 / 10.80 |
+| text | 33.93 / 9.13 | 42.52 / 19.62 | 26.00 / 3.77 | 6.38 / 1.79 |
+| large | 34.36 / 9.83 | 48.89 / 19.08 | 25.01 / 4.94 | 6.88 / 2.68 |
+| bash | 62.13 / 35.77 | 65.55 / 40.35 | 39.81 / 21.87 | 7.77 / 6.57 |
+| starlark | 85.46 / 58.61 | 100.23 / 63.04 | 65.12 / 41.49 | 6.80 / 4.77 |
+| javascript | 64.24 / 32.55 | 72.12 / 36.99 | 39.81 / 15.52 | 7.05 / 5.74 |
+| ocaml | 249.55 / 226.13 | 256.63 / 231.29 | 220.09 / 195.27 | 29.91 / 29.10 |
+| sql | 138.07 / 125.29 | 149.13 / 134.21 | 122.21 / 97.09 | 11.32 / 10.39 |
+| cpp | 6312.02 / 6344.20 | 6652.99 / 6512.72 | 6291.08 / 6331.63 | 46.67 / 45.61 |
+| blood | 67.47 / 37.89 | 75.93 / 43.48 | 48.49 / 25.53 | 6.97 / 4.64 |
+| js-10 | 116.37 / 35.06 | 134.14 / 40.91 | 69.62 / 20.29 | 7.61 / 6.29 |
+
+[Earlier 27-workload run at `c93a815`](results/host-linux-c93a815.csv) · [Earlier analysis](https://github.com/zachgrayio/freehands/blob/5cc38fc/evals/host-benchmarks.md)
 
 ## First baseline (216fe22)
 
