@@ -6,6 +6,9 @@ priv linear struct Remote { priv instance: std.Uuid, priv view: View }
 priv linear struct Participant {
     priv ports_lock: std.os.Fd
     priv roster_lock: std.os.Fd
+    priv home: str
+    priv root: str
+    priv owner: std.SharedReadWriteMap
     priv scope: str
     priv workspace: std.Uuid
     priv node: Node
@@ -14,6 +17,10 @@ priv linear struct Participant {
     priv output: Producer
     priv state: State
     priv readers: Vec<Remote> = []
+    priv uncertain: bool = false
+    priv cleaned: Vec<std.Uuid> = []
+    priv verified: Vec<Proof> = []
+    priv checking: Vec<Verification> = []
 }
 
 priv fn drop_remote(move remote: Remote) needs { Iox } {
@@ -21,8 +28,11 @@ priv fn drop_remote(move remote: Remote) needs { Iox } {
     close_view(move view)
 }
 
-priv fn drop_ports(move p: Participant) needs { Iox, std.sys.Fs, std.sys.Clock } {
-    let Participant { node, board, view, output, readers, ports_lock, roster_lock, .. } = move p
+priv fn drop_ports(move p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.sys.Clock } {
+    let Participant { node, board, view, output, readers, ports_lock, roster_lock, checking, owner, .. } = move p
+    for check in move checking { let _ = join_check(move check) }
+    let id = node.id
+    defer close_owner(move owner, id)
     closing(ports_lock)
     defer release_lock(move ports_lock)
     for remote in move readers { drop_remote(move remote) }
@@ -34,7 +44,7 @@ priv fn drop_ports(move p: Participant) needs { Iox, std.sys.Fs, std.sys.Clock }
     close_node(move node)
 }
 
-priv fn bind_ports(move node: Node, move board: Board, move ports_lock: std.os.Fd, move roster_lock: std.os.Fd, workspace: std.Uuid, scope: str, session: std.Uuid) -> Participant needs { Iox, std.sys.Fs } fails { IpcError, WireError, std.sys.IoError } {
+priv fn bind_ports(home: str, root: str, move node: Node, move board: Board, move ports_lock: std.os.Fd, move roster_lock: std.os.Fd, workspace: std.Uuid, scope: str, session: std.Uuid) -> Participant needs { WriterSys, std.os.Libc, Iox, std.sys.Fs } fails { IpcError, WireError, std.sys.IoError } {
     errdefer release_lock(move ports_lock)
     errdefer close_node(move node)
     errdefer release_lock(move roster_lock)
@@ -47,9 +57,11 @@ priv fn bind_ports(move node: Node, move board: Board, move ports_lock: std.os.F
     defer close_board(move own)
     let output = board_writer(own)?
     errdefer close_writer(move output)
+    let owner = if std.os.target() is .Windows { std.SharedReadWriteMap.empty() } else { new_mapping(owner_name(node.id))? }
+    errdefer close_owner(move owner, node.id)
     std.sys.Fs.lock(roster_lock, .Unlock)?
     std.sys.Fs.lock(ports_lock, .Unlock)?
-    Participant { ports_lock: move ports_lock, roster_lock: move roster_lock, scope: scope.clone(), workspace, node: move node, board: move board, view: move view, output: move output, state }
+    Participant { home: home.clone(), root: root.clone(), owner: move owner, ports_lock: move ports_lock, roster_lock: move roster_lock, scope: scope.clone(), workspace, node: move node, board: move board, view: move view, output: move output, state }
 }
 
 priv fn directory(p: Participant) -> Directory needs { Iox } fails { WireError } {
@@ -67,7 +79,13 @@ priv fn publish_directory(writer: Producer, mut r: Directory) needs { Iox } fail
 }
 
 priv fn publish_state(mut p: Participant, epoch: u64, move next: State) needs { Iox } fails { WireError, IpcError } {
-    publish_board(p.output, write_state(p.workspace, epoch, next)?)?
+    let data = write_state(p.workspace, epoch, next)?
+    if p.owner.is_live() {
+        let pin = p.owner.handle().try_pin() ?? fail IpcError.Layout
+        defer std.SharedRwPin.release(move pin)
+        if !pin.store_u64_le(0, next.command) { fail IpcError.Layout }
+    }
+    publish_board(p.output, data)?
     p.state = move next
 }
 
@@ -126,9 +144,9 @@ priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { IpcError, Wi
     now.epoch == r.epoch && settled(now)
 }
 
-priv fn remote_state(p: Participant, r: Directory, m: Member) -> State needs { Iox } fails { Invalid, WireError } {
+priv fn remote_state(p: Participant, r: Directory, m: Member, recovery: bool = false) -> State needs { Iox } fails { Invalid, WireError } {
     for remote in p.readers {
-        if remote.instance == m.instance { return read_state(read_board(remote.view).view_of(), r, m)? }
+        if remote.instance == m.instance { return read_state(read_board(remote.view).view_of(), r, m, recovery)? }
     }
     fail Invalid.Pending
 }
@@ -152,6 +170,7 @@ priv fn watermark(p: Participant, policy: Policy) -> Observation needs { Iox } f
 }
 
 priv fn try_claim(mut p: Participant, seen: Observation, command: u64, paths: Paths) -> Decision needs { Iox } fails { IpcError, WireError, Invalid } {
+    if p.uncertain { return .Wait }
     let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return Decision.Wait, _ => ? }
     defer close_writer(move gate)
     let r = directory(p)?

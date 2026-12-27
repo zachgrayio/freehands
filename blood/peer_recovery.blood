@@ -1,0 +1,150 @@
+/// src/peer/roster/gate/recovery.rs. A dead monitor is only a candidate.
+/// Keep the immutable reader and the successful cleaner identity through
+/// gate contention. Never turn a missing owner or an error into an idle one.
+namespace freehands.peer
+
+@derive(Eq, Copy, Show)
+priv enum Sweep { Healthy, Retry, Retired, Interrupted(std.Uuid) }
+
+@derive(Copy, Eq)
+priv struct Proof { priv instance: std.Uuid, priv command: u64 }
+priv struct Check { priv home: str, priv root: str, priv session: std.Uuid, priv vars: Vec<(str, str)> }
+priv linear struct Verification { priv proof: Proof, priv thread: std.sys.Thread<Result<(), std.sys.IoError>> }
+
+priv fn verify_workspace(move task: Check) -> Result<(), std.sys.IoError> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    try freehands.reverify(task.home, task.root, task.session, task.vars)
+}
+
+priv fn join_check(move check: Verification) -> Result<(), std.sys.IoError> {
+    let Verification { thread, .. } = move check
+    std.sys.Thread.join(move thread)
+}
+
+priv fn proven(p: Participant, m: Member, command: u64) -> bool {
+    if command == 0 { return true }
+    for proof in p.verified { if proof.instance == m.instance && proof.command == command { return true } }
+    false
+}
+
+// At most one Git operation is pending. It owns no roster or board handles.
+priv fn safe_to_clean(mut p: Participant, m: Member, command: u64) -> bool needs { WriterSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
+    if proven(p, m, command) { return true }
+    if p.checking.len_linear() != 0 || !quiet(command, m.session)? { return false }
+    let task = Check { home: p.home.clone(), root: p.root.clone(), session: m.session, vars: std.sys.Env.vars() }
+    let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, verify_workspace) {
+        .Ok(t) => t
+        .Err(_) => fail std.sys.io(.Invalid, "workspace verification thread")
+    }
+    p.checking.push_linear(Verification { proof: Proof { instance: m.instance, command }, thread: move thread })
+    false
+}
+
+priv fn collect_checks(mut p: Participant, r: Directory) fails { std.sys.IoError, Invalid } {
+    if p.checking.len_linear() > 0 && p.checking.view_linear()[0].thread.is_finished() {
+        let check = p.checking.swap_remove(0) ?? fail Invalid.Membership
+        let proof = check.proof
+        match join_check(move check) { .Ok => p.verified.push(proof), .Err(e) => fail e }
+    }
+    let i = p.verified.len()
+    while i > 0 {
+        i -= 1
+        if (try position(r, p.verified[i].instance)) is .Err { let _ = p.verified.swap_remove(i) ?? fail Invalid.Membership }
+    }
+}
+
+priv fn was_cleaned(p: Participant, owner: std.Uuid) -> bool {
+    for id in p.cleaned { if id == owner { return true } }
+    false
+}
+
+/// A Windows owner probe can look dead to another observer. The C interface
+/// offers list rather than state_of: recheck the exact physical ID, copy it
+/// while borrowed, and only attempt cleanup after the iterator is gone.
+priv fn confirmed_dead(node: Node, scope: str, m: Member, clean: bool) -> bool needs { Iox } fails { Invalid, IpcError } {
+    let confirm = Scan { confirm: true }
+    expect_owner(mut confirm, scope, m.session, m.instance)?
+    let config = Iox.node_config(node.handle)
+    let rc = Iox.list(IPC, config, Iox.visitor(), mut confirm)
+    defer { if confirm.captured != 0 { Iox.drop_id(confirm.captured) } }
+    if rc != 0 { fail IpcError.Scan(rc) }
+    if confirm.uncertain || confirm.captured == 0 { return false }
+    if !clean { return true }
+    let cfg = Handle {}
+    Iox.config_from_ptr(config, 0, mut cfg)
+    defer Iox.drop_config(cfg.raw)
+    match Iox.clean(IPC, Handle { raw: confirm.captured }, cfg) {
+        0 => true
+        6 => false // AnotherInstanceIsCleaningUpTheNode, even for unrelated workspaces
+        code => fail IpcError.Cleanup(code)
+    }
+}
+
+priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { WriterSys, Iox } fails { WireError, Invalid, IpcError } {
+    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return Sweep.Retry, _ => ? }
+    defer close_writer(move gate)
+    let r = directory(p)?
+    if r.revision != snapshot.revision { return .Retry }
+    let _ = position(r, p.state.instance)?
+    let retired: Vec<u64> = []
+    for m in r.members {
+        if !was_cleaned(p, m.instance) { continue }
+        let command = remote_state(p, r, m, true)?.command
+        if !proven(p, m, command) { return .Interrupted(m.instance) }
+        if command != 0 { retired.push(command) }
+    }
+    let i = r.members.len()
+    while i > 0 {
+        i -= 1
+        if !was_cleaned(p, r.members[i].instance) { continue }
+        let _ = r.members.swap_remove(i) ?? fail Invalid.Membership
+        advance_directory(mut r)?
+    }
+    // Even a generation-zero crash can hide an unreported edit.
+    r.recovered = r.epoch
+    publish_directory(gate, mut r)?
+    for command in retired { retire_mapping("/fh-w-${serial(command)}") }
+    p.cleaned.clear()
+    .Retired
+}
+
+priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, IpcError, Invalid, WireError } {
+    p.uncertain = true
+    let r = directory(p)?
+    collect_checks(mut p, r)?
+    let scan = Scan {}
+    for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
+    let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
+    if rc != 0 { fail IpcError.Scan(rc) }
+    if scan.uncertain || directory(p)?.revision != r.revision { return .Retry }
+    let stale = p.cleaned.len()
+    while stale > 0 {
+        stale -= 1
+        if (try position(r, p.cleaned[stale])) is .Err { let _ = p.cleaned.swap_remove(stale) ?? fail Invalid.Membership }
+    }
+    let interrupted: Option<std.Uuid> = .None
+    let missing = false
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        if was_cleaned(p, m.instance) {
+            if scan.probes[i].found { fail Invalid.Membership }
+            continue
+        }
+        if scan.probes[i].found { continue }
+        if !scan.probes[i].dead || m.instance == p.state.instance { missing = true; continue }
+        if !confirmed_dead(p.node, p.scope, m, false)? { return .Retry }
+        rebuild_views(mut p, r)?
+        let command = remote_state(p, r, m, true)?.command
+        if !safe_to_clean(mut p, m, command)? {
+            interrupted = .Some(m.instance)
+            continue
+        }
+        if !confirmed_dead(p.node, p.scope, m, true)? { return .Retry }
+        retire_owner(m.instance)
+        p.cleaned.push(m.instance)
+    }
+    if !p.cleaned.is_empty() { return finish_sweep(mut p, r)? }
+    if interrupted is .Some(owner) { return .Interrupted(owner) }
+    if missing || directory(p)?.revision != r.revision { return .Retry }
+    p.uncertain = false
+    .Healthy
+}

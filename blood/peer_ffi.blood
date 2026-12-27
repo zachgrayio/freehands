@@ -32,6 +32,8 @@ priv shareable extern service Iox {
     priv fn create(builder: u64, storage: u64, kind: i32, mut node: Handle) -> i32 = "iox2_node_builder_create"
     priv fn drop_node(node: u64) = "iox2_node_drop"
     priv fn node_config(node: Handle) -> u64 = "iox2_node_config"
+    priv fn config_from_ptr(ptr: u64, storage: u64, mut cfg: Handle) = "iox2_config_from_ptr"
+    priv fn clean(kind: i32, id: Handle, cfg: Handle) -> i32 = "iox2_dead_node_try_remove_stale_resources"
     priv fn node_text(name: u64, mut len: u64) -> u64 = "iox2_node_name_as_chars"
     priv fn copy(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy"
     @c_symbol("fh_iox_visit")

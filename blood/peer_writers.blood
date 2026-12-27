@@ -1,0 +1,166 @@
+/// src/shell/writers.{rs,unix.rs,windows.rs}. These are proofs for a
+/// particular interrupted command, never an alternative to the roster lock.
+namespace freehands.peer
+
+priv const WRITER_BYTES: u64 = 4096
+priv const TRACKED: u64 = 0xf100_0000_0000_0000
+
+priv shareable extern service WriterSys {
+    @target(os: "linux", os: "macos")
+    priv fn open(name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "shm_open"
+    @target(os: "linux", os: "macos")
+    priv fn unlink(name: std.ffi.CStr) -> i32 = "shm_unlink"
+    @target(os: "macos")
+    priv fn probe(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    @target(os: "windows")
+    priv fn job(access: u32, inherit: i32, name: WideName) -> u64 = "OpenJobObjectW"
+    @target(os: "windows")
+    priv fn error() -> u32 = "GetLastError"
+    @target(os: "windows")
+    priv fn query(job: u64, kind: u32, mut info: Accounting, len: u32, out: u64) -> i32 = "QueryInformationJobObject"
+    @target(os: "windows")
+    priv fn close(job: u64) -> i32 = "CloseHandle"
+}
+
+priv fn serial(command: u64) -> str {
+    let data = std.bytes.Bytes.zeroed(8)
+    data.put_u64_be(0, command)
+    std.enc.hex_str(data.view_of())
+}
+
+priv fn owner_name(id: std.Uuid) -> str {
+    let bytes = std.bytes.Bytes.zeroed(16)
+    put_id(mut bytes, 0, id)
+    let hex = std.enc.hex_32(std.crypto.sha256(bytes.view_of()))
+    "/fh-w-f2${hex[2..16]}"
+}
+
+priv fn retire_mapping(path: str) needs { WriterSys } {
+    if std.os.target() is .Windows { return }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? return
+        let _ = WriterSys.unlink(name)
+    }
+}
+
+priv fn retire_owner(id: std.Uuid) needs { WriterSys } { retire_mapping(owner_name(id)) }
+
+priv fn mapping_fd(path: str, create: bool) -> std.os.Fd needs { WriterSys, std.os.Libc } fails { std.sys.IoError } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? fail std.sys.io(.Invalid, path)
+        let flags = if create { std.os.O_CREAT | std.os.O_EXCL | std.os.O_RDWR } else { std.os.O_RDONLY }
+        try {
+            let raw = WriterSys.open(name, flags, 0o600)?
+            let fd = std.os.from_raw(raw)
+            errdefer std.os.close_quiet(move fd)
+            errdefer { if create { retire_mapping(path) } }
+            if create { std.os.ftruncate(mut fd, WRITER_BYTES)? }
+            let len = std.sys.stat_size(fd.fstat()?)
+            if len < WRITER_BYTES.to_i64() || len > 65536 { fail std.sys.io(.Invalid, path) }
+            move fd
+        } catch { std.os.Errno { code } => fail std.sys.io_of(code, path), _ => ? }
+    }
+}
+
+priv fn evidence(path: str) -> std.SharedReadMap needs { WriterSys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = mapping_fd(path, false)?
+    defer std.os.close_quiet(move fd)
+    std.sys.Fs.mmap_shm_ro_fd(fd)?
+}
+
+priv fn new_mapping(path: str) -> std.SharedReadWriteMap needs { WriterSys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let fd = mapping_fd(path, true)?
+    defer std.os.close_quiet(move fd)
+    errdefer retire_mapping(path)
+    std.sys.mmap_shm_rw_fd(fd)?
+}
+
+priv fn owner_command(id: std.Uuid) -> Option<u64> needs { WriterSys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let slot = try { evidence(owner_name(id))? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    defer { let _ = try std.SharedReadMap.close(move slot) }
+    .Some(slot.load_u64_le(0))
+}
+
+priv fn linux_quiet(sessions: std.Set<u32>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("/proc")? {
+        let _ = std.num.parse_u32(entry.name) ?? continue
+        let path = "/proc/${entry.name}/stat"
+        let stat = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { kind: .Other { code }, .. } if code == std.os.ESRCH => continue
+            _ => ?
+        }
+        let bytes = stat.view_of()
+        let end = bytes.len()
+        while end > 0 && bytes[end-1] != ')' { end -= 1 }
+        if end == 0 { fail std.sys.io(.Invalid, path) }
+        let fields = std.text.from_utf8_lossy(bytes[end..]).split_whitespace()
+        if fields.len() < 4 { fail std.sys.io(.Invalid, path) }
+        if fields[0] == "Z" || fields[0] == "X" { continue }
+        let sid = std.num.parse_u32(fields[3]) ?? fail std.sys.io(.Invalid, path)
+        if sessions.contains(sid) { return false }
+    }
+    true
+}
+
+// Both object names are fixed ASCII strings followed by a UUID or hex ID.
+@repr(C)
+priv struct WideName { priv units: [u16; 80] = [0u16; 80] }
+
+@repr(C)
+priv struct Accounting {
+    priv times: [u64; 4] = [0u64; 4]
+    priv faults: u32 = 0
+    priv total: u32 = 0
+    priv active: u32 = 0
+    priv terminated: u32 = 0
+}
+
+priv fn empty_job(name: str) -> bool needs { WriterSys } fails { std.sys.IoError } {
+    let wide = WideName {}
+    if name.len() >= 80 { fail std.sys.io(.Invalid, name) }
+    for i in 0..name.len() { wide.units[i] = name.byte(i).to_u16() }
+    let job = WriterSys.job(4, 0, wide) // JOB_OBJECT_QUERY
+    if job == 0 {
+        if WriterSys.error() == 2 { return true } // ERROR_FILE_NOT_FOUND
+        fail std.sys.io(.Denied, name)
+    }
+    defer { let _ = WriterSys.close(job) }
+    let info = Accounting {}
+    if WriterSys.query(job, 1, mut info, 48, 0) == 0 { fail std.sys.io(.Invalid, name) }
+    info.active == 0
+}
+
+priv fn quiet(command: u64, session: std.Uuid) -> bool needs { WriterSys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    if command >> 56 != TRACKED >> 56 { return false }
+    if std.os.target() is .Windows {
+        return empty_job("Local\\Freehand-command-${serial(command)}")? && empty_job("Global\\Freehand-writers-${session.text()}")?
+    }
+    let path = "/fh-w-${serial(command)}"
+    let slot = evidence(path)?
+    defer { let _ = try std.SharedReadMap.close(move slot) }
+    let sessions = std.Set.new<u32>()
+    for i in 0..1024 {
+        let pid = slot.load_u32_le(4 * i)
+        if pid == 0 { continue }
+        if pid <= 1 || pid > 0x7fff_ffff { fail std.sys.io(.Invalid, path) }
+        if std.os.linux() { let _ = sessions.insert(pid) }
+        else {
+            try { let _ = WriterSys.probe(-pid.to_i32(), 0)?; return false } catch {
+                std.os.Errno { code } => {
+                    if code == std.os.EPERM { return false }
+                    if code != std.os.ESRCH { fail std.sys.io_of(code, path) }
+                }
+            }
+        }
+    }
+    sessions.is_empty() || linux_quiet(sessions)?
+}
+
+priv fn close_owner(move owner: std.SharedReadWriteMap, id: std.Uuid) needs { WriterSys } {
+    if owner.is_live() { retire_owner(id) }
+    let _ = try std.SharedReadWriteMap.close(move owner)
+}

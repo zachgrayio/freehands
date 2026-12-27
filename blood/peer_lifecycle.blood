@@ -68,7 +68,7 @@ priv fn roster_attempt(node: Node, name: str, workspace: std.Uuid, mut open_only
     }
 }
 
-priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant needs { Iox, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError, IpcError, WireError } {
+priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError, IpcError, WireError } {
     let root = ipc_root(home)
     let hash = std.enc.hex_32(std.crypto.sha256(root))
     let digest = std.crypto.sha256(resolved)
@@ -98,7 +98,7 @@ priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant n
             roster_attempt(node, name, workspace, mut open_only)?
         }
         if move attempt is .Some(board) {
-            return bind_ports(move node, move board, move ports, move lock, workspace, scope, session)?
+            return bind_ports(home, resolved, move node, move board, move ports, move lock, workspace, scope, session)?
         }
         release_lock(move lock)
         errdefer release_lock(move ports)

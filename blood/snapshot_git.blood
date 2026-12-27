@@ -43,6 +43,10 @@ priv fn snapshot_case(root: str) -> freehands.peer.Case needs { std.sys.Fs } {
 priv fn snapshots(r: Recording, vars: Vec<(str, str)>) -> Option<Snapshots> needs { std.sys.Fs, std.os.Libc } {
     let root = std.os.physical_path(r.meta.cwd) ?? return .None
     let session = std.os.physical_path(r.dir) ?? return .None
+    workspace_snapshots(root, session, vars)
+}
+
+priv fn workspace_snapshots(root: str, session: str, vars: Vec<(str, str)>) -> Option<Snapshots> needs { std.sys.Fs, std.os.Libc } {
     let flavor = std.path.host_flavor()
     let sessions = std.path.parent_in(flavor, session) ?? return .None
     let home = std.path.parent_in(flavor, sessions) ?? return .None

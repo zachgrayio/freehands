@@ -10,6 +10,7 @@ priv struct Probe {
     priv low: u64 = 0
     priv name: [u8; 56] = [0u8; 56]
     priv found: bool = false
+    priv dead: bool = false
 }
 
 @repr(C)
@@ -17,23 +18,33 @@ priv struct Scan {
     priv probes: [Probe; 17] = [Probe {}; 17]
     priv count: u64 = 0
     priv uncertain: bool = false
+    priv confirm: bool = false
+    priv captured: u64 = 0
 }
 
 @c_fn("fh_iox_visit")
 priv fn visit(state: i32, ptr: u64, _exe: u64, name: u64, _config: u64, mut scan: Scan) -> i32 {
-    if state == 1 { return 1 } // Dead; recovery, not registration, retires it.
-    if state != 0 || name == 0 { scan.uncertain = true; return 0 }
+    if state != 0 && state != 1 || state == 0 && name == 0 { scan.uncertain = true; return 0 }
     provide { Iox } {
         let id = instance(ptr)
         for i in 0..scan.count {
             if scan.probes[i].high != id.hi || scan.probes[i].low != id.lo { continue }
+            if name == 0 || scan.probes[i].found || scan.probes[i].dead { scan.uncertain = true; return 0 }
             let len = 0u64
             let data = Iox.node_text(name, mut len)
             if len != 56 { scan.uncertain = true; return 0 }
             let text = [0u8; 56]
             let _ = Iox.copy(mut text, data, len)
             if !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return 0 }
-            scan.probes[i].found = true
+            if state == 0 { scan.probes[i].found = true }
+            else {
+                scan.probes[i].dead = true
+                if scan.confirm && scan.count == 1 {
+                    let copy = Handle {}
+                    Iox.copy_id(0, ptr, mut copy)
+                    scan.captured = copy.raw
+                }
+            }
         }
     }
     1

@@ -100,16 +100,16 @@ priv fn fixture_home() -> str needs { std.sys.Env, std.os.Libc, std.sys.Fs } fai
     std.os.temp_dir(base, "ipc")?
 }
 
-priv fn wait_stage(mut child: std.sys.IoChild, stage: str) fails { std.sys.IoError } {
+priv fn wait_stage(mut child: std.sys.IoChild, stage: str, prefix: str = "ready") fails { std.sys.IoError } {
     let data = std.bytes.Bytes.new()
     loop {
         if child.read_stdout_some(mut data)? == 0 { fail std.sys.io(.Invalid, "missing $stage: ${data.into_str_lossy()}") }
-        if (data.to_str() ?? "").contains("ready:$stage") { return }
+        if (data.to_str() ?? "").contains("$prefix:$stage") { return }
     }
 }
 
 test "Rust and Blood reject overlapping stale writes across a real join, ack and retirement" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Iox } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
         let exe = std.sys.Env.var_non_empty("FH_TEST_CORE") ?? fail std.NotFound {}
         let path = fixture_home()?
         defer { let _ = try std.sys.Fs.remove_tree(path) }
@@ -125,6 +125,7 @@ test "Rust and Blood reject overlapping stale writes across a real join, ack and
         let other = paths(home, .Sensitive, ["other"], .Declaration)?
         let solo_seen = watermark(p, .Tool)?
         assert try_claim(mut p, solo_seen, 1, shared)? == .Clear
+        if !(std.os.target() is .Windows) { assert owner_command(p.state.instance)? == .Some(1) }
         let cmd = std.sys.command(exe)
         cmd.args = ["--ignored", "--nocapture", "--exact", "peer::roster::gate::tests::exchange_with_blood"]
         cmd.cwd = home.clone()
@@ -143,6 +144,7 @@ test "Rust and Blood reject overlapping stale writes across a real join, ack and
             let busy = try { depart(p)?; false } catch { Invalid.Busy => true, _ => ? }
             assert busy
             finish_claim(mut p, 1, .Some(shared.clone()))?
+            if !(std.os.target() is .Windows) { assert owner_command(p.state.instance)? == .Some(0) }
             assert try_claim(mut p, seen, 2, other)? == .OverlappingChange
             assert try_claim(mut p, solo_seen, 2, other)? == .OverlappingChange
             child.write_all(b"changed\n")?
@@ -195,7 +197,7 @@ test "overlapping teardown excludes every opener until the last pinned handle cl
 }
 
 test "joining and leaving an idle peer revalidates tools but never a fixed workspace guard" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, Iox } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, WriterSys, Iox } {
         let path = fixture_home()?
         defer { let _ = try std.sys.Fs.remove_tree(path) }
         let home = std.sys.Fs.resolve(path)?
@@ -222,5 +224,165 @@ test "joining and leaving an idle peer revalidates tools but never a fixed works
         assert try_claim(mut a, paired, 2, workspace())? == .Revalidated
         finish_claim(mut a, 2, .None)?
         depart(a)?
+    }
+}
+
+// death_in_idle_legacy_edit_and_unacknowledged_epoch. Use Rust's own
+// subprocess, including its real POSIX shared-memory owner and IPC monitor.
+test "death of idle peer invalidates observations; legacy writer remains fenced" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
+        let exe = std.sys.Env.var_non_empty("FH_TEST_CORE") ?? fail std.NotFound {}
+        for mode in ["idle", "editing", "epoch"] {
+            let path = fixture_home()?
+            defer { let _ = try std.sys.Fs.remove_tree(path) }
+            let home = std.sys.Fs.resolve(path)?
+            let root = ipc_root(home)
+            std.sys.Fs.make_dir_all(root)?
+            let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
+            defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+            let p = open_ports(home, home, repeated(2))?
+            defer drop_ports(move p)
+            assert join(mut p)?
+            let cmd = std.sys.command(exe)
+            cmd.args = ["--exact", "peer::roster::gate::tests::subprocess_peer", "--nocapture"]
+            let env: Vec<str> = ["FREEHANDS_GATE_TEST_PEER=$home", "FREEHANDS_GATE_CRASH=$mode"]
+            for (key, value) in std.sys.Env.vars() {
+                if !key.starts_with("FREEHANDS_") { env.push("$key=$value") }
+            }
+            cmd.env = .Some(env)
+            let io = std.sys.SpawnOptions.piped()
+            io.stderr = .Inherit
+            let child = std.sys.spawn_io(cmd, io)?
+            let (killed, old) = {
+                errdefer std.sys.IoChild.abort(move child)
+                wait_stage(mut child, "registered", "GATE")?
+                assert reconcile(mut p)?
+                assert sweep(mut p)? == .Healthy
+                let old = watermark(p, .Tool)?
+                child.write_all(b"next\n")?
+                wait_stage(mut child, "ready", "GATE")?
+                if mode == "epoch" {
+                    let third = open_ports(home, home, repeated(3))?
+                    defer drop_ports(move third)
+                    assert join(mut third)?
+                    depart(third)?
+                    assert !reconcile(mut p)?
+                    let r = directory(p)?
+                    let m = r.members[1]
+                    let strict: Option<State> = try remote_state(p, r, m)
+                    assert strict is .None
+                    let state = remote_state(p, r, m, true)?
+                    assert state.command >> 56 == TRACKED >> 56
+                    if !(std.os.target() is .Windows) { assert owner_command(m.instance)? == .Some(state.command) }
+                }
+                std.sys.Process.kill(child.pid().to_u64(), 9)?
+                (move child, old)
+            }
+            let _ = std.sys.IoChild.wait(move killed)?
+            let removed = directory(p)?.members[1]
+            {
+                let slot = board_writer(p.board)?
+                defer close_writer(move slot)
+                let first = sweep(mut p)?
+                if mode == "idle" { assert first == .Retry }
+                else { assert first == .Interrupted(removed.instance) }
+            }
+            assert try_claim(mut p, old, 1, workspace())? == .Wait
+            if mode == "editing" {
+                assert sweep(mut p)? == .Interrupted(removed.instance)
+                assert directory(p)?.members.len() == 2
+                // The fixture is isolated and the child has no descendants.
+                // Explicitly dispose of the evidence we just proved survived.
+                assert confirmed_dead(p.node, p.scope, removed, true)?
+                assert sweep(mut p)? == .Retry
+                assert directory(p)?.members.len() == 2
+                assert try_claim(mut p, old, 1, workspace())? == .Wait
+                retire_owner(removed.instance)
+            } else {
+                loop {
+                    let status = sweep(mut p)?
+                    if status == .Retired { break }
+                    assert status == .Retry || mode == "epoch" && status == .Interrupted(removed.instance)
+                }
+                if !(std.os.target() is .Windows) { assert owner_command(removed.instance)? is .None }
+                assert reconcile(mut p)?
+                assert sweep(mut p)? == .Healthy
+                assert try_claim(mut p, old, 1, workspace())? == .Recovery
+                let replacement = open_ports(home, home, removed.session)?
+                defer drop_ports(move replacement)
+                assert replacement.state.instance != removed.instance
+                assert join(mut replacement)? && reconcile(mut p)? && reconcile(mut replacement)?
+                assert sweep(mut p)? == .Healthy
+                depart(replacement)?
+            }
+            depart(p)?
+        }
+    }
+}
+
+test "a surviving process in a tracked command prevents verification until exit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, WriterSys } {
+        let session = repeated(3)
+        assert !quiet(1, session)?
+        if !(std.os.target() is .Windows) {
+            let id = TRACKED | std.sys.Process.pid().to_u64()
+            let path = "/fh-w-${serial(id)}"
+            let map = new_mapping(path)?
+            defer retire_mapping(path)
+            defer { let _ = try std.SharedReadWriteMap.close(move map) }
+            let pin = map.handle().try_pin() ?? fail std.NotFound {}
+            defer std.SharedRwPin.release(move pin)
+            let cmd = std.sys.command("/bin/sh")
+            cmd.args = ["-c", "echo ready:writer; read input"]
+            let io = std.sys.SpawnOptions.piped()
+            io.detached = true
+            let child = std.sys.spawn_io(cmd, io)?
+            let done = {
+                errdefer std.sys.IoChild.abort(move child)
+                wait_stage(mut child, "writer")?
+                assert pin.store_u32_le(4092, child.pid())
+                assert !quiet(id, session)?
+                child.write_all(b"exit\n")?
+                move child
+            }
+            assert std.sys.IoChild.close_exit(move done)? is .Code { code: 0 }
+            assert quiet(id, session)?
+            assert pin.store_u32_le(0, 1)
+            assert (try quiet(id, session)) is .Err
+            retire_mapping(path)
+            assert (try quiet(id, session)) is .Err
+        }
+    }
+}
+
+test "workspace reverification observes current bytes without completing a crashed turn" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let base = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+        let home = std.path.join(base, "profile")
+        let root = std.path.join(base, "checkout")
+        let session = repeated(4)
+        let dir = std.path.join(std.path.join(home, "sessions"), session.text())
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all(root)?
+        let checkpoint = std.path.join(dir, "snapshots.json")
+        let marker = std.path.join(dir, "verified-until.json")
+        std.sys.write_text(checkpoint, "unfinished")?
+        std.sys.write_text(std.path.join(root, "notes"), "partial")?
+        let vars: Vec<(str, str)> = []
+        for (key, value) in std.sys.Env.vars() {
+            if key != "FREEHANDS_NO_SNAPSHOTS" { vars.push((key.clone(), value.clone())) }
+        }
+        freehands.reverify(home, root, session, vars)?
+        assert std.sys.Fs.read_text(checkpoint)? == "unfinished"
+        assert std.json.decode<f64>(std.sys.Fs.read_text(marker)?)? > 0.0
+        let snapshots = std.path.join(home, "snapshots")
+        let stores = std.sys.Fs.list(snapshots)?
+        assert stores.len() == 1
+        let repo = git.open_bare(std.path.join(snapshots, stores[0].name))?
+        let head = git.refs.resolve_head(repo)? ?? fail std.NotFound {}
+        let store = git.object.Store.open_dir(std.path.join(std.path.join(snapshots, stores[0].name), "objects"), head.format())?
+        let entry = store.read_tree_path(store.read_commit(head)?.tree, "notes")?
+        assert store.read_blob(entry.oid)?.into_str()? == "partial"
     }
 }
