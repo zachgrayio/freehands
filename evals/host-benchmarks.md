@@ -86,9 +86,83 @@ uncommitted changes. The original raw data are in
 -- Run in DuckDB from the repository root. For p90 use quantile_cont(wall_ms, .9).
 SELECT "case", host, count(*) AS n, median(wall_ms), median(cpu_ms),
        median(peak_bytes) / 1048576 AS peak_mib
-FROM read_csv('evals/results/host-linux-216fe22.csv')
+FROM read_csv('evals/results/host-linux-c93a815.csv')
 GROUP BY ALL ORDER BY 1, 2;
 ```
+
+## Paired Linux measurements — `c93a815`
+
+[540 raw samples](results/host-linux-c93a815.csv) across 27 workloads. Both hosts
+use the same seven workers, including the Blood worker at this revision. The
+measurements precede later changes to the branch. On this machine Blood was
+faster for editor replay and the four-session ACP scenario, while Rust was
+faster for listing worktrees and for the complete terminal start/quit cycle.
+The C++ worker dominates both hosts' results. This is not feature parity.
+
+Bazel 9.4.0, Linux x86-64 (Intel i9-12900H), 12 jobs. One sequential
+`-c opt` build per GUI-capable host, fresh output bases, no local or remote
+action caches. Blood includes the compiler bootstrap. Both exclude worker
+builds. Downloads and OS page caches may be warm. Host source counts include
+comments, blank lines and colocated tests in Rust `src/**/*.rs` and
+`gui/src/**/*.rs`, versus Blood `blood/*.blood`. They exclude build drivers,
+workers, third-party packages and external integration suites.
+
+| Build | Rust | Blood |
+|---|---:|---:|
+| Host bytes | 89,857,032 | 29,367,360 |
+| Stripped host bytes | 89,857,024 | 29,367,352 |
+| Wall seconds | 252.14 | 252.85 |
+| User + system CPU seconds | 3,370.57 | 1,391.62 |
+| Max individual RSS (KiB) | 2,825,652 | 8,336,816 |
+| Physical lines | 72,569 | 34,465 |
+
+The builds finished within a second of each other. Blood's stripped host was
+67% smaller and its build consumed 59% less CPU time, but peak individual
+build-process RSS was **2.95×** Rust's. These figures describe these two
+binaries, not the complete distribution or the languages in general.
+
+**Terminal:** median time to the first untrusted-folder frame was 55.53 ms
+in Rust and 31.90 ms in Blood. Including quit, Rust finished first. Over a
+separate two-second idle sample, median CPU time was 0.94 / 8.95 ms, median
+charged memory at the end was 4.99 / 3.94 MiB and the terminal received
+3,978 / 0 additional bytes. This interval starts at that first frame, so it
+can include startup work. Both hosts registered peers.
+
+Each cell below is **Rust / Blood**. Values are medians except p90. A fresh
+cgroup per trial accounts for the entire process tree. Peak charged memory
+includes file and kernel charges, may omit shared pages and **is not RSS**.
+One excluded warm-up pair followed by ten alternating pairs per workload.
+Same workers and fixtures; no WAN, live login, inference or GPU timing.
+
+| Workload | Wall ms | p90 ms | CPU ms | Peak charged MiB |
+|---|---:|---:|---:|---:|
+| empty-list | 3.05 / 2.86 | 3.79 / 2.96 | 5.68 / 2.76 | 3.77 / 1.44 |
+| list-256 | 5.37 / 4.72 | 6.43 / 4.81 | 7.79 / 4.33 | 3.71 / 1.62 |
+| export-md | 5.48 / 5.53 | 5.98 / 6.16 | 7.65 / 5.28 | 4.61 / 3.60 |
+| export-html | 5.67 / 5.50 | 6.38 / 5.87 | 8.40 / 5.32 | 4.81 / 3.71 |
+| mcp-100 | 30.01 / 26.26 | 39.55 / 30.00 | 22.45 / 12.02 | 7.49 / 5.10 |
+| discovery | 3.64 / 2.98 | 3.71 / 3.55 | 6.01 / 2.85 | 3.45 / 1.64 |
+| search | 6.38 / 4.07 | 6.96 / 4.35 | 8.10 / 5.43 | 4.85 / 2.72 |
+| worktree | 3.87 / 5.40 | 4.74 / 5.84 | 6.78 / 5.23 | 3.77 / 1.65 |
+| tui | 60.79 / 84.50 | 67.45 / 90.20 | 39.06 / 13.39 | 7.37 / 4.79 |
+| idle | 2081.17 / 2057.94 | 2086.16 / 2061.64 | 38.97 / 23.35 | 7.34 / 4.70 |
+| undo | 201.66 / 188.83 | 222.05 / 191.73 | 179.71 / 129.74 | 13.67 / 12.20 |
+| worktree-add | 74.87 / 76.60 | 79.29 / 85.65 | 45.11 / 44.84 | 13.08 / 11.62 |
+| acp-list | 25.45 / 10.68 | 34.05 / 21.55 | 26.33 / 5.07 | 6.19 / 2.00 |
+| acp-load | 59.82 / 38.90 | 62.95 / 42.24 | 46.09 / 13.59 | 6.60 / 3.65 |
+| acp-1 | 57.36 / 34.16 | 62.12 / 38.65 | 32.00 / 9.74 | 7.16 / 3.79 |
+| acp-4 | 124.98 / 89.03 | 130.87 / 95.65 | 81.86 / 35.94 | 13.11 / 12.67 |
+| snapshot | 149.53 / 134.93 | 174.60 / 143.29 | 120.50 / 107.64 | 11.44 / 10.76 |
+| text | 31.98 / 9.99 | 43.43 / 23.65 | 26.27 / 4.00 | 6.53 / 1.80 |
+| large | 40.20 / 9.18 | 52.47 / 19.75 | 26.56 / 4.86 | 6.73 / 2.67 |
+| bash | 58.88 / 35.70 | 65.75 / 40.99 | 40.25 / 21.33 | 8.03 / 6.76 |
+| starlark | 82.25 / 51.31 | 95.36 / 62.37 | 64.06 / 39.13 | 7.28 / 4.74 |
+| javascript | 61.11 / 36.19 | 69.25 / 38.57 | 38.08 / 14.62 | 7.18 / 5.76 |
+| ocaml | 248.89 / 216.47 | 255.09 / 223.09 | 214.16 / 191.09 | 30.13 / 29.55 |
+| sql | 135.23 / 106.76 | 139.51 / 128.49 | 118.76 / 94.34 | 11.70 / 10.53 |
+| cpp | 6326.38 / 6308.71 | 6511.42 / 6456.20 | 6297.16 / 6289.86 | 46.72 / 45.64 |
+| blood | 76.36 / 50.36 | 80.37 / 58.66 | 58.84 / 35.09 | 7.09 / 4.65 |
+| js-10 | 115.62 / 35.69 | 118.61 / 41.20 | 70.41 / 20.28 | 7.46 / 6.41 |
 
 ## First baseline (216fe22)
 

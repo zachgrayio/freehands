@@ -20,6 +20,8 @@ for host in blood rust; do
         -c opt --disk_cache= --remote_cache= --noremote_accept_cached \
         --noremote_upload_local_results "$target" > "$out/$host.log" 2>&1
     cp -L "$base"/execroot/_main/bazel-out/*-opt/bin/"$path" "$out/$host"
+    # Bazel makes tree artifacts read-only, including their directories.
+    find "$base" -type d -exec chmod u+w {} +
     rm -rf -- "$base"
     /usr/bin/strip -o "$out/$host.stripped" "$out/$host"
     wc -c "$out/$host" "$out/$host.stripped"
