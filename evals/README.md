@@ -2,6 +2,7 @@
 
 | Comparison | Protocol and results | Trial data |
 |---|---|---|
+| Rust and Blood preview hosts | [Linux process and build measurements](host-benchmarks.md) | [380 trials](results/host-linux-216fe22.csv) |
 | SQL and Auto vs Python Freehand and Codex | [DABstep](../docs/benchmarks.md#dabstep) | [36 trials](results/dabstep.csv) |
 | Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [112 trials](results/harbor-code-modes.csv) |
 | Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [21 groups](results/peerbench-code-modes.csv) |
