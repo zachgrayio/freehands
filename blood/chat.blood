@@ -487,6 +487,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 return .Redraw
             }
         }
+        if s.transcript is .Some(view) && inspector_button(view,ev) is .Some(key) {
+            context_key(mut e,mut s,key)
+            return .Redraw
+        }
         if s.transcript.take() is .Some(doc) {
             let pane = doc
             let handled = inspector_mouse(mut pane,ev)

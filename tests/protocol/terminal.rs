@@ -2059,6 +2059,12 @@ async fn context_delete_is_confirmed_paired_and_reversible() -> anyhow::Result<(
     term.type_keys("\x1b");
     term.until_gone("Delete call AND output").await;
     assert_eq!(fs::read(&transcript)?, original);
+    term.until_visible("Delete item…").await;
+    term.click_label("Delete item…");
+    term.until_visible("Confirm delete (Y)").await;
+    term.click_label("PastResult");
+    term.until_gone("Delete call AND output").await;
+    assert_eq!(fs::read(&transcript)?, original);
     term.type_keys("\x1b[3~");
     term.until("Delete call AND output").await;
     term.type_keys("y");

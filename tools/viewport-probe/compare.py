@@ -346,7 +346,7 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
     decode = codecs.getincrementaldecoder("utf8")()
     raw = bytearray()
 
-    def record(expected="", *, probe_reply=False):
+    def record(expected=""):
         # A quiet period samples the view; the CI test, not this recorder,
         # synchronizes on specific rendered cells.
         start = len(raw)
@@ -357,9 +357,7 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         while monotonic() < deadline:
             if first is not None and monotonic() - first > 0.3:
                 break
-            if not select.select([master], [], [], 0.15 if first or probe_reply else 2)[
-                0
-            ]:
+            if not select.select([master], [], [], 0.15 if first else 2)[0]:
                 if expected and first is None:
                     continue
                 break
@@ -405,8 +403,15 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         record()
         if b"\x1b[c" in raw:
             os.write(master, b"\x1b[?1;2c")
-            # The first read can already contain the complete frame.
-            record(probe_reply=True)
+        # The DA reply and a quiet frame do not imply input is accepted:
+        # a slow provider probe paints the composer before opening the lane.
+        ready = {
+            "trust": "Trust this folder?",
+            "new": "Optional code modes:",
+            "resume": "Resume a session",
+        }.get(name, "Resumed")
+        if ready not in "\n".join(screen.display):
+            record(ready)
         for i, key in enumerate(CASES[name]):
             expected = ""
             if name == "viewer_end" and key == "\x1b[F":
@@ -425,6 +430,12 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
                 expected = "Run cell"
             if isinstance(key, tuple):
                 label, expected = key
+                # Narrow layouts tuck the dock behind a disclosure handle.
+                if label == "Cells" and not any(
+                    "Cells" in row for row in screen.display
+                ):
+                    os.write(master, click("‹").encode())
+                    record("Cells")
                 key = click(label)
             if name in LIVE and i == 0:
                 if name.startswith("tool_") or name == "timings":

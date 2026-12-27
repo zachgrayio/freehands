@@ -48,3 +48,19 @@ test "context deletion rejects API mode, pending recovery, stale bytes and misma
         assert std.sys.Fs.read_text("/transcript.json")? == edited && prefix.saved == 1 && prefix.fallback is .None
     }
 }
+
+test "inspector buttons: never activate a hidden, stale, busy or unpainted confirmation" {
+    let page = ContextView { selected: 1, revision: .Some([0u8;32]),
+        rows: [ContextRow {label: "instructions",body: ""},ContextRow {label: "input",body: ""}] }
+    let click = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS,button: 0,col: 2,row: 29,mods: 0 }
+    assert inspector_action(page,true).is_empty() && inspector_button(page,click) is .None
+    assert inspector_action(page,false) == " Delete item… "
+    page.button = .Some(InspectorButton {row: 29,width: 16,item: 1,confirm: false})
+    assert inspector_button(page,click) == .Some(terminal.KEY_ENTER)
+    page.confirm = true
+    assert inspector_button(page,click) == .Some(terminal.KEY_ESCAPE)
+    page.button = .Some(InspectorButton {row: 29,width: 20,item: 1,confirm: true})
+    assert inspector_button(page,click) == .Some(121)
+    page.selected = 0
+    assert inspector_button(page,click) == .Some(terminal.KEY_ESCAPE)
+}

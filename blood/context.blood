@@ -19,6 +19,7 @@ priv struct ContextView {
     priv scroll: u64 = 0
     priv page: u64 = 1
     priv dragging: bool = false
+    priv button: Option<InspectorButton> = .None
     priv split: u64 = 0
     priv col: u64 = 0
     priv top: u64 = 0
@@ -163,6 +164,35 @@ priv fn draw_splitter(height: u64, dragging: bool, t: tui.Theme, mut v: tui.View
     }
 }
 
+/// Retain exactly the action we painted. A second press arriving before
+/// confirmation has painted must not approve a destructive operation.
+priv struct InspectorButton {
+    priv row: u64
+    priv width: u64
+    priv item: u64
+    priv confirm: bool
+}
+
+priv fn inspector_action(page: ContextView, busy: bool) -> str {
+    if busy || page.loading is .Some(_) || page.selected >= page.rows.len() { return "" }
+    if page.revision is .Some(_) && page.selected != 0 {
+        return if page.confirm { " Confirm delete (Y) " } else { " Delete item… " }
+    }
+    if page.rows[page.selected].turn != 0 { return " Show turn in chat " }
+    ""
+}
+
+priv fn inspector_button(page: ContextView, ev: terminal.Event) -> Option<u32> {
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS,button: 0,col,row,.. } {
+        if page.button is .Some(hit) && hit.item == page.selected && hit.confirm == page.confirm &&
+            row.to_u64() == hit.row && col.to_u64() < hit.width {
+            return .Some(if page.confirm { 121u32 } else { terminal.KEY_ENTER })
+        }
+        if page.confirm { return .Some(terminal.KEY_ESCAPE) }
+    }
+    .None
+}
+
 priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let head = if page.back is .Some(_) { if page.history_tabs { 3u64 } else { 2u64 } } else { 1u64 }
     let height = v.height().to_u64().saturating_sub(2+head)
@@ -201,25 +231,26 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
             }
         }
         v.text_untrusted(note, foreground: t.warn.foreground)
-        let action = if page.confirm { "Confirm delete (Y)" }
-            else if !busy && page.revision is .Some(_) && page.selected != 0 { "Delete item…" }
-            else if !busy && !page.rows.is_empty() && page.rows[page.selected].turn != 0 { "Enter Show turn in chat" }
-            else if !page.rows.is_empty() && page.rows[page.selected].raw is .Some(_) { "F2 raw" } else { "" }
-        let back = if page.back is .Some(_) { "F6 live" } else { "Esc chat" }
-        let controls = if page.back is .Some(_) { "  ↑↓ history · Ctrl+C copy · Drag ↔ · F5 refresh · Esc live" }
-            else if page.tab == .Context && page.revision is .Some(_) && page.selected != 0 {
-            let next = if page.raw { "detail" } else { "JSON" }
-            let gap = if page.confirm { "   " } else { "     " }
-            " $action${gap}F2 $next · Ctrl+C copy · Drag ↔ · F5 refresh · $back"
-        } else if action.is_empty() { "  ↑↓ select · PgUp/Dn read · Drag ↔ · F5 refresh · $back" }
-        else { "$action  ↑/↓ item · PgUp/Dn read · $back" }
-        if page.tab == .Context && page.revision is .Some(_) && !action.is_empty() {
-            let cut = action.len()+4
-            v.rich(width: .Fill) { mut v =>
-                v.span(controls[0..cut],tui.Style { foreground: t.base, background: t.accent.foreground, bold: true })
-                v.span(controls[cut..controls.len()],tui.Style { foreground: t.quiet.foreground })
+        let action = inspector_action(page,busy)
+        let back = if page.back is .Some(_) { "live" } else { "chat" }
+        let hint = if busy { "↑↓ select · PgUp/Dn read" }
+            else if page.back is .Some(_) { "↑↓ history · Ctrl+C copy" }
+            else if page.selected < page.rows.len() && page.rows[page.selected].raw is .Some(_) {
+                if page.raw { "F2 detail · Ctrl+C copy" } else { "F2 JSON · Ctrl+C copy" }
+            } else { "↑↓ select · PgUp/Dn read" }
+        // Rust reserves the UTF-8 byte length of this button, including
+        // two blank cells after the ellipsis. Only the ink is highlighted.
+        let gap = " ".repeat(action.len().saturating_sub(std.text.str_width(action)))
+        let controls = "${gap}  $hint · Drag ↔ · F5 refresh · Esc $back"
+        page.button = if action.is_empty() || height == 0 { .None } else {
+            .Some(InspectorButton { row: head+height+1,width: std.num.min(width,action.len()),item: page.selected,confirm: page.confirm })
+        }
+        v.rich(width: .Fill) { mut v =>
+            if !action.is_empty() {
+                v.span(action,tui.Style { foreground: t.base, background: if page.confirm { t.warn.foreground } else { t.accent.foreground }, bold: true })
             }
-        } else { v.text(controls, foreground: t.quiet.foreground) }
+            v.span(controls,tui.Style { foreground: t.quiet.foreground })
+        }
     }
 }
 
@@ -228,8 +259,14 @@ priv fn inspector_mouse(mut page: ContextView, ev: terminal.Event) -> bool {
         let x = col.to_u64()
         let skip = if page.back is .None { 0u64 } else if page.history_tabs { 2u64 } else { 1u64 }
         let y = row.to_u64().saturating_sub(skip)
-        if kind == terminal.MOUSE_SCROLL_DOWN { page.scroll += 3; return true }
-        if kind == terminal.MOUSE_SCROLL_UP { page.scroll = page.scroll.saturating_sub(3); return true }
+        if kind == terminal.MOUSE_SCROLL_DOWN || kind == terminal.MOUSE_SCROLL_UP {
+            let down = kind == terminal.MOUSE_SCROLL_DOWN
+            if x < page.col && y > 0 && y <= page.page+1 && !page.rows.is_empty() {
+                let next = if down { std.num.min(page.rows.len()-1,page.selected+1) } else { page.selected.saturating_sub(1) }
+                if next != page.selected { page.selected = next; page.raw = false; page.scroll = 0; page.notice = "" }
+            } else { page.scroll = if down { page.scroll.saturating_add(1) } else { page.scroll.saturating_sub(1) } }
+            return true
+        }
         if button != 0 || page.col == 0 { return false }
         if page.dragging {
             page.split = x+1
@@ -238,7 +275,7 @@ priv fn inspector_mouse(mut page: ContextView, ev: terminal.Event) -> bool {
         }
         if y == 0 || y > page.page+1 || x >= page.col { return false }
         if kind == terminal.MOUSE_PRESS && x+1 == page.col { page.dragging = true; return true }
-        if kind == terminal.MOUSE_RELEASE && page.top+y-1 < page.rows.len() {
+        if kind == terminal.MOUSE_PRESS && page.top+y-1 < page.rows.len() {
             page.selected = page.top+y-1
             page.scroll = 0
             page.raw = false
