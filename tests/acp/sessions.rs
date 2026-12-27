@@ -750,8 +750,19 @@ async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::R
 async fn guidance_matches_workspace_context_for_each_new_session() -> anyhow::Result<()> {
     use freehands::workspace::{Context, set_trust};
     use std::fs;
-    let (root, server, mut peer) = setup().await;
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    // Model macOS /var -> /private/var even on Linux. The user's skill
+    // path retains its spelling; workspace trust uses the physical root.
+    #[cfg(unix)]
+    let home = {
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path(), &alias)?;
+        alias.join("home")
+    };
+    #[cfg(not(unix))]
     let home = root.path().join("home");
+    let mut peer = Peer::launch(root.path(), &home, &server, &["--tool", "bash"]);
     let repo = root.path().join("project");
     let cwd = repo.join("sub");
     fs::create_dir_all(repo.join(".git"))?;

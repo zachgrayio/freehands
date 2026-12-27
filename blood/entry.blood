@@ -27,7 +27,15 @@ pub fn main() -> u8 {
         }
         let options = try { parse(std.os.args())? } catch { usage => return cli.report(move usage) }
         let dir = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
-        let home = std.sys.Fs.resolve(dir) ?? { std.sys.Stdio.eprintln("Invalid home directory"); return 1 }
+        // std::path::absolute, not canonicalize: a profile alias is visible
+        // in skill paths. Workspace and IPC identities resolve separately.
+        if dir.is_empty() { std.sys.Stdio.eprintln("Invalid home directory"); return 1 }
+        let home = if absolute_dir(dir) { dir } else if std.os.target() is .Windows {
+            std.sys.Fs.resolve(dir) ?? { std.sys.Stdio.eprintln("Invalid home directory"); return 1 }
+        } else {
+            let cwd = std.sys.Fs.resolve(".") ?? { std.sys.Stdio.eprintln("Invalid working directory"); return 1 }
+            child_path(cwd, dir)
+        }
         on_start(options, home)
         try { run(options, home)? } catch {
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
