@@ -507,31 +507,37 @@ priv linear struct Console {
     priv chat: Chat
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool, gui: bool) -> u8 needs { ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
-    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
-    std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+/// Each panel owns its wake pump, workers, session lock and pending input.
+/// The window and terminal are longer-lived than all their pumps.
+priv linear struct ChatPanel {
+    priv app: Console
+    priv inbox: std.sync.Channel<TurnEvent>
+    priv pump: std.sys.Thread<()>
+}
+
+priv fn close_panel(move panel: ChatPanel) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let ChatPanel { app, inbox, pump } = move panel
+    inbox.close()
+    let Console { editor, .. } = move app
+    shutdown_editor(move editor)
+    std.sys.Thread.join(move pump)
+    std.sync.Channel.release(move inbox)
+}
+
+priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta>, picker: bool, fork: bool,
+    waker: terminal.Waker, window: Option<ui.WindowWaker>) -> ChatPanel needs { ui.WindowWakeSys, terminal.TermWakeSys,
+    std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native,
 } fails { std.sys.IoError } {
-    let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
-    let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout ?? here.clone() }
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
-    let config = tui.RunConfig { title: "Freehands" }
-    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "").starts_with("screen")
-    let sh = if gui { open_window()? } else { ui.Window.headless(.Dark) }
-    defer { if gui { sh.close() } }
-    let caps = if gui { terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false) } else { terminal.caps_from_env() }
-    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, caps, config)
-    rt.set_theme(appearance(chat.theme, rt.theme().depth))
-    let wake = terminal.WakeChannel.open()
-    defer terminal.WakeChannel.close(move wake)
     let inbox = std.sync.Channel.new<TurnEvent>(32)
-    defer std.sync.Channel.release(move inbox)
+    errdefer std.sync.Channel.release(move inbox)
     let lines = std.sync.Channel.new<TurnEvent>(4)
     let output = lines.sink()
-    let pump = ChatPump { input: move lines, output: inbox.sink(), waker: wake.waker(), window: if gui { .Some(sh.waker()) } else { .None } }
+    let pump = ChatPump { input: move lines, output: inbox.sink(), waker, window }
     let handle = match std.sys.Thread.spawn(move pump, std.sys.Thread.Options {}, pump_chat) {
         .Ok(thread) => thread
         .Err(error) => {
@@ -543,27 +549,43 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
             fail provider_error("Terminal event thread")
         }
     }
-    defer std.sys.Thread.join(move handle)
     defaults.modes.interactive = true
     let editor = Dispatcher { defaults, console: true, output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
     let app = Console { editor: move editor, chat }
+    ChatPanel { app: move app, inbox: move inbox, pump: move handle }
+}
+
+priv fn prepare_panel(mut p: ChatPanel) needs { std.sys.Threads, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    if p.app.chat.picker is .None { prepare_chat(mut p.app.editor, mut p.app.chat, p.app.editor.defaults.modes.clone(), .Startup)? }
+}
+
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
+    std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+} fails { std.sys.IoError } {
+    let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
+    let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout.clone() ?? here.clone() }
+    let home = defaults.home.clone()
+    let config = tui.RunConfig { title: "Freehands" }
+    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && (std.sys.Env.var("TERM") ?? "").starts_with("screen")
+    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
     let (status, sid, final_cwd) = {
-        defer {
-            let Console { editor: owner, .. } = move app
-            shutdown_editor(move owner)
-        }
-        defer inbox.close()
-        if app.chat.picker is .None { prepare_chat(mut app.editor, mut app.chat, app.editor.defaults.modes.clone(), .Startup)? }
-        let result = if gui { window_chat(mut sh, mut rt, mut app, inbox) } else { tui.run(mut rt, mut app, config, wake, inbox,
+        let panel = start_panel(move defaults, cwd, resume, picker, fork, wake.waker(), .None)?
+        defer close_panel(move panel)
+        rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
+        prepare_panel(mut panel)?
+        let result = tui.run(mut rt, mut panel.app, config, wake, panel.inbox,
             { mut state, mut v => draw_chat(state.editor, mut state.chat, mut v, screen) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx =>
                 let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
                 if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text) }
                 action
-            }) }
-        if !app.chat.startup_error.is_empty() { fail provider_error(app.chat.startup_error.clone()) }
-        (result, app.chat.sid.clone(), app.chat.cwd.clone())
+            })
+        if !panel.app.chat.startup_error.is_empty() { fail provider_error(panel.app.chat.startup_error.clone()) }
+        (result, panel.app.chat.sid.clone(), panel.app.chat.cwd.clone())
     }
     saved_hint(home, sid, here == final_cwd)
     if status == 0 { 0 } else { 1 }

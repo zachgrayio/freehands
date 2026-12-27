@@ -1,0 +1,152 @@
+/// Window-local session ownership. Never infer a worker identity from a
+/// sidebar index: the catalog can change during a provider probe or a turn.
+namespace freehands
+
+priv linear struct WindowTab {
+    priv id: u64
+    priv panel: ChatPanel
+}
+
+priv linear struct WindowDesk {
+    priv defaults: EditorDefaults
+    priv launch: str
+    priv next: u64 = 1
+    priv selected: Option<u64> = .None
+    priv tabs: Vec<WindowTab>
+    priv nav: WindowNav
+}
+
+priv fn close_desk(move desk: WindowDesk) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let WindowDesk { tabs, .. } = move desk
+    // Signal every running turn before waiting on the first worker.
+    for tab in tabs.view_linear() {
+        tab.panel.inbox.close()
+        for task in tab.panel.app.editor.busy.view_linear() { task.cancel.close() }
+    }
+    for tab in move tabs { let WindowTab { panel, .. } = move tab; close_panel(move panel) }
+}
+
+priv fn window_entry(tab: WindowTab) -> WindowEntry {
+    let s = tab.panel.app.chat
+    let sid = if s.sid.is_empty() { s.resume.clone() ?? "" } else { s.sid.clone() }
+    let title = ""
+    for lane in tab.panel.app.editor.ready.view_linear() { title = short_tab_title(lane.record.meta.title) }
+    WindowEntry { sid, title, live: .Some(tab.id), cwd: s.cwd.clone(), busy: s.started is .Some(_) || s.preparing is .Some(_) }
+}
+
+priv fn entry_changed(before: WindowEntry, after: WindowEntry) -> bool {
+    before.sid != after.sid || before.title != after.title || before.cwd != after.cwd || before.busy != after.busy
+}
+
+priv fn desk_index(d: WindowDesk, id: u64) -> Option<u64> {
+    let tabs = d.tabs.view_linear()
+    for i in 0..tabs.len() { if tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn desk_rebuild(mut d: WindowDesk, scan: bool) needs { std.sys.Fs } {
+    if scan {
+        match (try scan_catalog(d.defaults.home, d.launch)) {
+            .Ok(c) => d.nav.catalog = c
+            .Err(_) => d.nav.error = "Cannot refresh saved sessions"
+        }
+    }
+    let live: Vec<WindowEntry> = []
+    for tab in d.tabs.view_linear() { live.push(window_entry(tab)) }
+    d.nav.rows = catalog_rows(d.nav.catalog, live)
+    d.nav.cursor = std.num.min(d.nav.cursor, d.nav.rows.len().saturating_sub(1))
+    for i in 0..d.nav.rows.len() {
+        let action = d.nav.rows[i].action
+        if action is .Focus { id } && d.selected == .Some(id) { d.nav.cursor = i }
+        if d.selected is .None && action is .New { cwd } && cwd == d.launch { d.nav.cursor = i }
+    }
+    nav_reveal(mut d.nav)
+}
+
+priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs } {
+    if desk_index(d, id) is .None { return }
+    if d.selected is .Some(old) && old != id && desk_index(d, old) is .Some(i) {
+        let tab = d.tabs.swap_remove(i) ?? return
+        cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
+        d.tabs.push_linear(move tab)
+    }
+    d.selected = .Some(id)
+    d.nav.browsing = false
+    d.nav.error = ""
+    desk_rebuild(mut d, false)
+}
+
+priv fn desk_stop(mut d: WindowDesk, id: u64) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let i = desk_index(d, id) ?? return
+    let tab = d.tabs.swap_remove(i) ?? return
+    if !tab.panel.app.chat.startup_error.is_empty() { d.nav.error = single(tab.panel.app.chat.startup_error) }
+    let WindowTab { panel, .. } = move tab
+    close_panel(move panel)
+    if d.selected == .Some(id) {
+        d.selected = .None
+        for t in d.tabs.view_linear() { d.selected = .Some(std.num.max(d.selected ?? 0, t.id)) }
+        d.nav.browsing = d.selected is .None
+    }
+    desk_rebuild(mut d, true)
+}
+
+priv fn desk_open(mut d: WindowDesk, cwd: str, resume: Option<Meta>, picker: bool, fork: bool, initial: bool,
+    waker: terminal.Waker, window: ui.WindowWaker) needs { ui.WindowWakeSys, terminal.TermWakeSys, std.sys.Threads, std.sys.Clock, std.sys.Process,
+    std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native, std.sys.Random,
+} fails { std.sys.IoError } {
+    if !fork && resume is .Some(saved) {
+        let found: Option<u64> = .None
+        for tab in d.tabs.view_linear() { if window_entry(tab).sid == saved.id { found = .Some(tab.id); break } }
+        if found is .Some(id) { desk_focus(mut d, id); return }
+    }
+    if !absolute_dir(cwd) || std.sys.Fs.stat(cwd)?.kind != .Dir { fail provider_error("Workspace unavailable: $cwd") }
+    let defaults = d.defaults.clone()
+    defaults.cfg = config(defaults.home)?
+    if !initial { defaults.options.prompt = ""; defaults.options.checkout = .None }
+    let opts = defaults.options.clone()
+    let mode: Mode = if resume is .Some(row) { row.mode } else if opts.memory == "api" { .Api } else { .Local }
+    if !plan(defaults.home, defaults.endpoint, opts.auth, mode)? { let _ = api_key(defaults.endpoint)? }
+    if resume is .Some(row) && opts.tool.is_empty() && opts.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        opts.tool = row.code_mode.clone() ?? ""
+    }
+    defaults.modes = route(opts, defaults.cfg, registry(defaults.home)?)?
+    defaults.modes.peered = opts.peer
+    let target: Option<Meta> = if fork && resume is .Some(row) { .Some(fork_session(defaults.home, row)?) } else { resume.clone() }
+    let panel = start_panel(move defaults, cwd, target, picker, fork, waker, .Some(window))?
+    errdefer close_panel(move panel)
+    prepare_panel(mut panel)?
+    let id = d.next
+    d.next += 1
+    d.tabs.push_linear(WindowTab { id, panel: move panel })
+    desk_focus(mut d, id)
+}
+
+priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let dirty = false
+    let more = false
+    let refresh = false
+    let stopped: Vec<u64> = []
+    // Each tab gets the same bounded quota, including non-selected tabs.
+    for i in 0..d.tabs.len_linear() {
+        let tab = d.tabs.swap_remove(i) ?? break
+        let before = window_entry(tab)
+        for n in 0..128 {
+            let msg = match tab.panel.inbox.try_recv() { .Ok(value) => value, .Err(_) => break }
+            if n == 127 { more = true }
+            match chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, move msg) {
+                .Quit => { stopped.push(tab.id); dirty = true; break }
+                .Redraw => { if d.selected == .Some(tab.id) { dirty = true } }
+                .None => ()
+            }
+        }
+        let after = window_entry(tab)
+        if entry_changed(before, after) { refresh = true }
+        d.tabs.push_linear(move tab)
+        d.tabs.swap(i, d.tabs.len_linear() - 1)
+    }
+    for id in stopped { desk_stop(mut d, id) }
+    if refresh { desk_rebuild(mut d, true); dirty = true }
+    (dirty, more)
+}

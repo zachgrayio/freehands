@@ -14,6 +14,7 @@ priv fn open_window() -> ui.Window needs { ui.WindowHost } fails { std.sys.IoErr
 priv struct ChatWindow {
     priv width: f32 = WINDOW_WIDTH
     priv height: f32 = WINDOW_HEIGHT
+    priv rail: u16 = 0
     priv font: u8 = 15
     priv advance: f32 = 0.0
     priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
@@ -42,7 +43,18 @@ priv fn window_extent(points: f32, step: f32) -> u16 {
     if points <= step { 1u16 } else if points >= step * 1024.0 { 1024u16 } else { (points / step).to_u16() }
 }
 
-priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut rt: tui.Runtime<TurnEvent>, mut app: Console, now: u64) needs { ui.WindowHost, std.sys.Clock } {
+priv fn rail_width(cols: u16, chooser: bool) -> u16 {
+    if cols < 79 { return if chooser { cols } else { 0u16 } }
+    std.num.min(36u16, cols / 4)
+}
+
+priv fn desktop_runtime() -> tui.Runtime<TurnEvent> {
+    let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
+    tui.Runtime.new<TurnEvent>(80, 24, .Dark, caps, tui.RunConfig { title: "Freehands" })
+}
+
+priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut rt: tui.Runtime<TurnEvent>,
+    mut rail: tui.Runtime<TurnEvent>, mut desk: WindowDesk, now: u64) needs { ui.WindowHost, std.sys.Clock } {
     // Native text runs are ellipsized if even a fractional point too narrow.
     // Use a multi-glyph measurement to account for the host font and DPI.
     if w.advance == 0.0 {
@@ -52,27 +64,123 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let metrics = w.metrics()
     let cols = window_extent(w.width, metrics.width)
     let rows = window_extent(w.height, metrics.height)
-    if cols != rt.cols || rows != rt.rows { rt.resize(cols, rows) }
-    if app.chat.theme != w.theme {
-        w.theme = app.chat.theme.clone()
-        let theme = appearance(w.theme, .Truecolor)
-        let _ = sh.set_theme(theme.mode)
-        rt.set_theme(theme)
+    w.rail = rail_width(cols, desk.nav.browsing)
+    let right = cols - w.rail
+    if w.rail != 0 && (w.rail != rail.cols || rows != rail.rows) { rail.resize(w.rail, rows) }
+    if right != 0 && (right != rt.cols || rows != rt.rows) { rt.resize(right, rows) }
+    let theme = configured_theme(desk.defaults.cfg)
+    let idx: Option<u64> = if desk.selected is .Some(id) { desk_index(desk, id) } else { .None }
+    if idx is .Some(i) { theme = desk.tabs.view_linear()[i].panel.app.chat.theme.clone() }
+    if theme != w.theme {
+        w.theme = theme.clone()
+        let style = appearance(theme, .Truecolor)
+        let _ = sh.set_theme(style.mode)
+        rt.set_theme(style.clone())
+        rail.set_theme(style)
     }
-    rt.paint_with_canvas(now, |mut v| { draw_chat(app.editor, mut app.chat, mut v) }, |_, _, mut _| {})
+    if w.rail != 0 {
+        rail.paint_with_canvas(now, |mut v| { draw_nav(mut desk.nav, desk.selected, theme, mut v) }, |_, _, mut _| {})
+    }
+    if right != 0 && idx is .Some(i) {
+        let tab = desk.tabs.swap_remove(i) ?? return
+        rt.paint_with_canvas(now, |mut v| { draw_chat(tab.panel.app.editor, mut tab.panel.app.chat, mut v) }, |_, _, mut _| {})
+        desk.tabs.push_linear(move tab)
+    } else {
+        // Consume the old view's animation deadline even in narrow chooser mode.
+        rt.paint_with_canvas(now, |mut v| { draw_welcome(desk.nav.error, theme, mut v) }, |_, _, mut _| {})
+    }
     if w.title != rt.title { w.title = rt.title.clone(); let _ = sh.set_title(w.title) }
     scene.invalidate()
-    let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| { tui.gpu.draw(mut view, "chat", grid, metrics) })
+    let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
+        view.row("window", ui.Box { w: .Fill, h: .Fill }) { mut view =>
+            if w.rail > 0 { tui.gpu.draw(mut view, "sessions", rail.grid, metrics) }
+            if right > 0 { tui.gpu.draw(mut view, "chat", grid, metrics) }
+        }
+    })
     let _ = sh.present(mut scene, kind, false)
 }
 
-priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut app: Console, ev: ui.engine.HostEvent) -> tui.Action needs {
-    ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal.Waker, window: ui.WindowWaker) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let effect = try {
+        match move action {
+            .Close => return .Quit
+            .Stay => ()
+            .Refresh => { d.nav.error = ""; desk_rebuild(mut d, true) }
+            .Focus { id } => desk_focus(mut d, id)
+            .Stop { id } => desk_stop(mut d, id)
+            .New { cwd } => desk_open(mut d, cwd, .None, false, false, false, wake, window)?
+            .Resume { sid } => {
+                let rows = matching_sessions(d.defaults.home, .None)?
+                let index = resolve(rows, sid) ?? fail provider_error("Session no longer available")
+                desk_open(mut d, rows[index].cwd, .Some(rows[index].clone()), false, false, false, wake, window)?
+            }
+        }
+    }
+    if effect is .Err(error) { d.nav.error = single(error.path); d.nav.browsing = true }
+    .Redraw
+}
+
+priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, move event: terminal.Event, rx: [u8], offset: u16) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if event is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        let cmd = (mods & terminal.MOD_CTRL) != 0
+        if cmd && (code == 113 || code == 81) { return .Quit }
+        if code == terminal.KEY_F1 + 7 {
+            d.nav.browsing = !d.nav.browsing || d.selected is .None
+            if d.nav.browsing { desk_rebuild(mut d, true) }
+            return .Redraw
+        }
+        if code == terminal.KEY_F1 + 8 { return desk_action(mut d, .Refresh, wake, sh.waker()) }
+        if cmd && (code == 110 || code == 78) {
+            let path = d.launch.clone()
+            if d.selected is .Some(id) && desk_index(d, id) is .Some(i) { path = d.tabs.view_linear()[i].panel.app.chat.cwd.clone() }
+            return desk_action(mut d, .New { cwd: path }, wake, sh.waker())
+        }
+        if cmd && (code == 119 || code == 87) && d.selected is .Some(id) { return desk_action(mut d, .Stop { id }, wake, sh.waker()) }
+    }
+    let nav = d.nav.browsing
+    if event is .Mouse { col, row, kind, button, mods } {
+        nav = col < offset.to_u32()
+        if !nav {
+            if kind == terminal.MOUSE_PRESS { d.nav.browsing = false }
+            event = .Mouse { col: col - offset.to_u32(), row, kind, button, mods }
+        } else if kind == terminal.MOUSE_MOVE { return .None }
+    }
+    if nav {
+        let action = nav_choose(mut d.nav, event, d.launch, d.selected)
+        return desk_action(mut d, move action, wake, sh.waker())
+    }
+    let id = d.selected ?? return .None
+    let index = desk_index(d, id) ?? return .None
+    let tab = d.tabs.swap_remove(index) ?? return .None
+    let before = window_entry(tab)
+    let action = chat_keys(mut tab.panel.app.editor, mut tab.panel.app.chat, event, rx)
+    if tab.panel.app.chat.copy.take() is .Some(text) {
+        tab.panel.app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
+    }
+    let changed = entry_changed(before, window_entry(tab))
+    d.tabs.push_linear(move tab)
+    if action is .Quit { desk_stop(mut d, id); return .Redraw }
+    if changed { desk_rebuild(mut d, true) }
+    action
+}
+
+priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut d: WindowDesk, ev: ui.engine.HostEvent) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
-    if ev.kind == ui.engine.EV_FOCUS { return .Redraw }
-    if ev.kind == ui.engine.EV_BLUR { cancel_pending(mut app.chat.composer, .Focus { gained: false }) }
+    if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
+    if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
+        let tab = d.tabs.swap_remove(i) ?? return .None
+        cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
+        d.tabs.push_linear(move tab)
+    }
     let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }
@@ -93,37 +201,39 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
     if !paste.is_empty() {
         let bytes = std.text.into_bytes(move paste)
         let span = std.bytes.Span { off: 0, len: bytes.len().to_u32() }
-        return chat_keys(mut app.editor, mut app.chat, .Paste { span }, bytes.view_of())
+        return window_dispatch(sh, wake, mut d, .Paste { span }, bytes.view_of(), w.rail)
     }
     let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
-    let action = chat_keys(mut app.editor, mut app.chat, event, b"")
-    if app.chat.copy.take() is .Some(text) {
-        app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
-    }
-    action
+    window_dispatch(sh, wake, mut d, move event, b"", w.rail)
 }
 
-priv fn window_chat(mut sh: ui.Window, mut rt: tui.Runtime<TurnEvent>, mut app: Console, inbox: std.sync.Channel<TurnEvent>) -> i32 needs {
-    ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs {
+    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
-} {
+} fails { std.sys.IoError } {
+    let sh = open_window()?
+    defer sh.close()
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let nav = WindowNav { catalog: WindowCatalog { roots: [launch.clone()] } }
+    let d = WindowDesk { defaults, launch: launch.clone(), tabs: Vec.new_linear<WindowTab>(), nav }
+    defer close_desk(move d)
+    desk_rebuild(mut d, true)
+    if options.latest || options.picker || resume is .Some(_) || options.launch_tree is .Some(_) || options.fork {
+        let cwd = if resume is .Some(m) { m.cwd.clone() } else { d.defaults.options.checkout.clone() ?? launch.clone() }
+        if (try desk_open(mut d, cwd, resume, options.picker, options.fork, true, wake.waker(), sh.waker())) is .Err(error) { d.nav.error = single(error.path) }
+    }
+    let rt = desktop_runtime()
+    let rail = desktop_runtime()
     let w = ChatWindow {}
     let scene = ui.Scene.new<u8>(w.width, w.height)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     loop {
-        // Bound the drain so a continuous stream never starves native input.
-        let more = true
-        for _ in 0..128 {
-            let msg = match inbox.try_recv() { .Ok(value) => value, .Err(_) => { more = false; break } }
-            match chat_update(mut app.editor, mut app.chat, move msg) {
-                .Quit => return 0
-                .Redraw => rt.mark_dirty()
-                .None => ()
-            }
-        }
+        let (dirty, more) = desk_drain(mut d)
+        if dirty { rt.mark_dirty() }
         let now = std.sys.Clock.now()
         let due = rt.view.redraw_deadline()
-        if rt.is_dirty() || due != 0 && now >= due { window_paint(mut sh, mut w, mut scene, mut rt, mut app, now) }
+        if rt.is_dirty() || due != 0 && now >= due { window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, now) }
         let next = rt.view.redraw_deadline()
         let wait = if more { 0u64 } else if rt.is_dirty() || sh.has_pending_submit() { 16u64 }
             else if next == 0 { 60_000u64 } else { (next.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000 }
@@ -132,7 +242,7 @@ priv fn window_chat(mut sh: ui.Window, mut rt: tui.Runtime<TurnEvent>, mut app: 
         let count = sh.poll(wait, mut events)
         if sh.has_pending_submit() { rt.mark_dirty() }
         for i in 0..count {
-            match window_input(sh, mut w, mut scene, mut app, events[i]) {
+            match window_input(sh, wake.waker(), mut w, mut scene, mut d, events[i]) {
                 .Quit => return 0
                 .Redraw => rt.mark_dirty()
                 .None => ()

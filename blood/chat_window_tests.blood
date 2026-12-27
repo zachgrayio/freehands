@@ -17,7 +17,7 @@ priv fn window_row(grid: terminal.Grid, row: u64) -> str {
 
 test "desktop renders trust, edits the chat draft, resizes and opens a worksheet without a display" {
     provide {
-        ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
         std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio,
         std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
     } {
@@ -25,34 +25,76 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let w = ChatWindow {}
         let scene = ui.Scene.new<u8>(w.width, w.height)
         let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), tui.RunConfig {})
-        let inbox = std.sync.Channel.new<TurnEvent>(1)
-        defer std.sync.Channel.release(move inbox)
+        let rail = desktop_runtime()
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
         let mode = Plugin { name: "sql", label: "SQL", command: "sql", protocol: 1 }
         let defaults = EditorDefaults {
             home: "/home", options: ExecOptions {}, cfg: std.json.object().finish(),
             modes: Route { auto: false, interactive: true, modes: [mode] }, endpoint: ApiEndpoint { port: 0, token: "", base: "" },
         }
-        let editor = Dispatcher { defaults, console: true, output: inbox.sink(), ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
-        let chat = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .None } }
-        let app = Console { editor: move editor, chat }
-        defer { let Console { editor: owner, .. } = move app; shutdown_editor(move owner) }
-        window_paint(mut sh, mut w, mut scene, mut rt, mut app, 1)
-        assert rt.cols == 128 && rt.rows == 36 && window_row(rt.grid, 1).contains("Trust this folder?")
+        let nav = WindowNav { catalog: WindowCatalog { roots: ["/work"] } }
+        let d = WindowDesk { nav, defaults: defaults.clone(), launch: "/work", tabs: Vec.new_linear<WindowTab>() }
+        defer close_desk(move d)
+        desk_rebuild(mut d, false)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
+        assert d.tabs.is_empty_linear() && window_row(rail.grid, 0).contains("WORKSPACES")
+        let welcome = false
+        for i in 0..rt.grid.rows { if window_row(rt.grid, i).contains("Choose a workspace") { welcome = true } }
+        assert welcome && rt.title == "Freehands"
+        let panel = start_panel(defaults.clone(), "/work", .None, false, false, wake.waker(), .None)?
+        d.tabs.push_linear(WindowTab { id: 1, panel: move panel })
+        desk_focus(mut d, 1)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 1)
+        assert rt.cols + rail.cols == 128 && rt.rows == 36 && window_row(rt.grid, 1).contains("Trust this folder?")
         assert scene.slab.v.decl.paint_texts.len() > 0 && w.theme == "phosphor-red"
         let key = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 1 }
-        assert window_input(sh, mut w, mut scene, mut app, key) is .Quit
-        app.chat.sid = "sample"
-        app.chat.folder.trusted = .Some(true)
-        assert window_input(sh, mut w, mut scene, mut app, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }) is .Redraw
-        assert app.chat.draft.text() == "x"
-        assert window_input(sh, mut w, mut scene, mut app, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
-        assert w.font == 16 && app.chat.draft.text() == "x"
+        let tab = d.tabs.pop_linear()?
+        tab.panel.app.chat.sid = "sample"
+        tab.panel.app.chat.folder.trusted = .Some(true)
+        d.tabs.push_linear(move tab)
+        let x = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }
+        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, x) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
+        assert w.font == 16 && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         let resize = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 15360, b: 11200, t_ns: 4 }
-        assert window_input(sh, mut w, mut scene, mut app, resize) is .Redraw
-        assert open_sheet(mut app.chat, app.editor.defaults.modes, "sql")
-        window_paint(mut sh, mut w, mut scene, mut rt, mut app, 5)
-        assert rt.cols == 99 && rt.rows == 31 && window_row(rt.grid, 0).contains("SQL")
-        assert window_input(sh, mut w, mut scene, mut app, key) is .Redraw
-        assert app.chat.worksheet is .None && app.chat.draft.text() == "x"
+        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, resize) is .Redraw
+        let first = d.tabs.pop_linear()?
+        assert open_sheet(mut first.panel.app.chat, first.panel.app.editor.defaults.modes, "sql")
+        d.tabs.push_linear(move first)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 5)
+        assert rt.cols + rail.cols == 99 && rt.rows == 31 && window_row(rt.grid, 0).contains("SQL")
+        let second = start_panel(move defaults, "/work", .None, false, false, wake.waker(), .None)?
+        d.tabs.push_linear(WindowTab { id: 2, panel: move second })
+        desk_focus(mut d, 2)
+        let background = desk_index(d, 1) ?? 2
+        let foreground = desk_index(d, 2) ?? 2
+        assert d.tabs.view_linear()[background].panel.inbox.try_send(.Branch { cwd: "/work", label: "live" }) is .Ok(_)
+        let _ = desk_drain(mut d)
+        assert d.tabs.view_linear()[background].panel.app.chat.branch == "live"
+        assert d.tabs.view_linear()[foreground].panel.app.chat.branch == "" && d.tabs.view_linear()[foreground].panel.app.chat.draft.is_empty()
+        // Escape at trust retires only this panel. The first still owns the worksheet.
+        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
+        assert d.selected == .Some(1) && d.tabs.len_linear() == 1 && d.tabs.view_linear()[0].panel.app.chat.worksheet is .Some(_)
+        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.worksheet is .None && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
     }
+}
+
+test "desktop groups by folder, uses live paths and titles, and never executes row text" {
+    let c = WindowCatalog { roots: ["/z"], saved: [
+        WindowEntry { sid: "first", cwd: "/old", title: "First" },
+        WindowEntry { sid: "other", cwd: "/a", title: "/quit" },
+    ] }
+    let live: Vec<WindowEntry> = [WindowEntry { sid: "first", cwd: "/a", title: "", live: .Some(5), busy: true }]
+    let nav = WindowNav { catalog: c.clone(), rows: catalog_rows(c, live), page: 2 }
+    assert nav.rows.len() == 4 && nav.rows[0].folder && nav.rows[0].label == "a" && nav.rows[3].label == "z"
+    assert nav.rows[2].label.contains("First") && nav.rows[2].working
+    let click = terminal.Event.Mouse { row: 3, col: 1, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 }
+    assert nav_choose(mut nav, click, "/z", .None) is .Resume { sid } && sid == "other"
+    nav.cursor = 2
+    nav_reveal(mut nav)
+    assert nav.top == 1 && nav_choose(mut nav, click, "/z", .None) is .Focus { id: 5 }
+    assert rail_width(50, true) == 50 && rail_width(50, false) == 0
 }

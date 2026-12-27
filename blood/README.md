@@ -103,13 +103,20 @@ in `OPENAI_API_KEY` for this loopback example:
 "$preview/freehands" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --gui
 ```
 
-With no subcommand, the preview opens terminal chat. Add `--gui` to open
-one native chat window. Both use the same dispatcher, session, worksheets,
+With no subcommand, the preview opens terminal chat. Use `--gui` for the
+workspace chooser, or `--gui -c` to continue here. The chooser needs neither
+an API key nor an installed worker. Click a folder to start a session or a
+conversation to open it. F8 focuses the sidebar (↑/↓ and Enter); F9 refreshes
+the list. Ctrl+N creates a session in the active folder. Ctrl+W or `/quit`
+closes just the current session. Ctrl+Q or closing the window stops all
+sessions, including turns running in the background.
+
+Both interfaces use the same dispatcher, session, worksheets,
 rendered grid and keyboard handlers; the window does not run a PTY. Use
 Ctrl (Command on macOS) with `+`, `-`, or `0` to zoom or reset; use the same
 modifier with `V` to paste. `/copy` uses the native clipboard. Worker messages
-wake the event loop even when there is no input. Multi-workspace desktop
-navigation is not implemented yet.
+wake the event loop even when there is no input. Each open session retains
+its own draft and live interpreters; only the selected session receives input.
 
 [Desktop conversation](../docs/images/blood/window.png) ·
 [Live worksheet](../docs/images/blood/window-worksheet.png)
