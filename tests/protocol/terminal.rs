@@ -289,8 +289,9 @@ async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
     term.type_keys("/context\r");
-    term.until("Read only during turn").await;
+    term.until_visible("Read only during turn").await;
     term.type_keys("\x1b");
+    term.until_gone("Read only during turn").await;
     term.until_visible("Thinking").await;
     term.type_keys("/code\r");
     term.until("Read only during turn").await;
@@ -325,8 +326,11 @@ async fn busy_inspector_commands_stay_local_and_retain_blocked_drafts() -> anyho
         ("edits", "Edits"),
     ] {
         term.type_keys(&format!("/{name}\r"));
-        term.until(marker).await;
+        term.until_visible(marker).await;
         term.type_keys("\x1b");
+        // A read may stop halfway through drawing the inspector, leaving
+        // the *old* Thinking row below its header. Observe the exit first.
+        term.until_gone(marker).await;
         term.until_visible("Thinking").await;
     }
     term.type_keys("/undo\r");
