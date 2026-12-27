@@ -16,8 +16,15 @@ const PROBE: &str = "\x1b[6n";
 fn read_probe(reader: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let marker = PROBE.as_bytes();
-    while !bytes.ends_with(marker) && reader.read_until(marker[marker.len() - 1], &mut bytes)? != 0
-    {
+    while !bytes.ends_with(marker) {
+        match reader.read_until(marker[marker.len() - 1], &mut bytes) {
+            Ok(0) => break,
+            Ok(_) => (),
+            // PTY EOF can be EIO on Linux. Preserve any diagnostics the
+            // child printed before it exited without sending the probe.
+            Err(_) if !bytes.is_empty() => break,
+            Err(err) => return Err(err),
+        }
     }
     Ok(bytes)
 }
@@ -225,6 +232,9 @@ pub(crate) async fn launch_terminal_env(
         display: vt100::Parser::new(size.rows, size.cols, 0),
         _master: pair.master,
     };
+    // Otherwise a failed CLI launch leaves our own slave open, so the
+    // reader cannot report EOF while we are waiting for the first probe.
+    drop(pair.slave);
     #[cfg(unix)]
     {
         // Simulate a legacy terminal: answer the device attributes request

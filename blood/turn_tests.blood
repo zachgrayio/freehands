@@ -8,7 +8,10 @@ priv fn model_output(items: str) -> std.json.Value fails { std.json.Bad } {
 }
 
 test "only the public CLI is accepted, not disposable fixture commands" {
-    assert parse(["--version"])?.command == .Version && parse(["-V"])?.command == .Version
+    for flag in ["--version", "-V"] {
+        let .Err(u) = try parse([flag.clone()]) else { fail Usage {} }
+        assert u.code == 0 && cli.show(move u).trim() == "freehands 0.1.0"
+    }
     assert (try parse(["ask", "m", "--port", "1234"])) is .Err
     assert (try parse(["notebook", "sql"])) is .Err
     assert (try parse(["sessions", "check", "id"])) is .Err

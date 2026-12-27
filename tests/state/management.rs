@@ -55,6 +55,55 @@ fn version_and_retired_commands_never_touch_a_profile() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn nested_help_accepts_global_options_without_initializing_the_profile() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let run = |args: &[&str]| {
+        Command::new(crate::host::executable())
+            .current_dir(dir.path())
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("FREEHANDS_HOME")
+            .arg("--home=relative profile")
+            .args(args)
+            .output()
+    };
+    for (args, flag) in [
+        (&["exec", "--help"][..], "--max-turns"),
+        (&["sessions", "export", "--help"], "--html"),
+        (&["peer", "say", "--help"], "--to"),
+        (&["worktree", "finish", "--help"], "--delete-branch"),
+        (&["mcp", "add", "--help"], "--url"),
+        (&["code-mode", "add", "--help"], "--mise"),
+        (&["code_mode", "install", "--help"], "--yes"),
+    ] {
+        let output = run(args)?;
+        assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+        let text = success(output);
+        assert!(
+            text.contains(flag) && !text.contains("--logout"),
+            "{args:?}: {text}"
+        );
+    }
+    for args in [
+        &["sessions", "--limit=1", "list", "--all"][..],
+        &["sessions", "list", "--all", "--limit=1", "--model=local"],
+    ] {
+        assert_eq!(success(run(args)?), "No sessions yet.\n");
+    }
+    for args in [
+        &["exec", "--max-turns=0"][..],
+        &["sessions", "list", "--yes"],
+        &["login", "--logout", "--logout"],
+        &["mcp", "add", "server", "missing-separator"],
+    ] {
+        let output = run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!dir.path().join("relative profile").exists());
+    Ok(())
+}
+
 #[tokio::test]
 async fn lists_by_folder_and_exports_journal_including_tool_output_and_patches()
 -> anyhow::Result<()> {

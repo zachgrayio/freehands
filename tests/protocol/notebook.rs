@@ -772,7 +772,7 @@ async fn start_exec_in(
             .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
             .env_remove("RIPGREP_CONFIG_PATH");
     }
-    let child = command
+    let mut child = command
         .args([
             "--auth",
             "api",
@@ -794,7 +794,10 @@ async fn start_exec_in(
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
-    let (stream, _) = server.accept().await?;
+    let (stream, _) = tokio::select! {
+        accepted = server.accept() => accepted?,
+        status = child.wait() => anyhow::bail!("exec exited before connecting: {}", status?),
+    };
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     if tool == "auto" {

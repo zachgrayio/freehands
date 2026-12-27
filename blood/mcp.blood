@@ -9,30 +9,27 @@ priv enum Mcp {
     Invoke { query: McpQuery },
 }
 
-priv fn parse_mcp(words: Vec<str>, tail: Vec<str>) -> Mcp fails { Usage } {
-    if words == ["mcp", "list"] { return .List }
-    if words.len() < 3 || words[2].starts_with("-") { fail Usage {} }
-    let server = words[2].clone()
-    if words[1] == "remove" && words.len() == 3 { return .Remove { server } }
-    if words[1] == "tools" && words.len() <= 4 {
-        let tool: Option<str> = if words.len() == 4 { .Some(words[3].clone()) } else { .None }
-        return .Invoke { query: McpQuery { server, tool } }
+priv fn parse_mcp(move action: McpAction) -> Mcp fails { cli.Usage } {
+    match move action {
+        .List => .List
+        .Remove { name } => .Remove { server: name }
+        .Tools { server, tool } => .Invoke { query: McpQuery { server, tool } }
+        .Call { server, tool, arguments } => .Invoke { query: McpQuery { server, tool: .Some(tool), arguments: .Some(move arguments ?? "{}") } }
+        .Add { name, url, command } => {
+            let spec = std.json.object()
+            if url is .Some(address) && command.is_empty() {
+                spec.push("url", .Str { value: address.clone() })
+            } else if url is .None && !command.is_empty() && command[0].after_double_dash {
+                let args = std.buf.new<std.json.Value>()
+                for i in 0..command.len() {
+                    let value = command[i].path.to_str() ?? fail cli.refuse("Expected UTF-8 command argument")
+                    if i == 0 { spec.push("command", .Str { value }) } else { args.push(.Str { value }) }
+                }
+                spec.push("args", .List { items: move args })
+            } else { fail cli.refuse("Provide --url URL or -- COMMAND [ARGS]...") }
+            .Add { server: name, spec: spec.finish() }
+        }
     }
-    if words[1] == "call" && words.len() >= 4 && words.len() <= 5 {
-        let text = if words.len() == 5 { words[4].clone() } else { "{}" }
-        return .Invoke { query: McpQuery { server, tool: .Some(words[3].clone()), arguments: .Some(text) } }
-    }
-    if words[1] != "add" { fail Usage {} }
-    let spec = std.json.object()
-    if words.len() == 5 && words[3] == "--url" && tail.is_empty() {
-        spec.push("url", .Str { value: words[4].clone() })
-    } else if words.len() == 3 && !tail.is_empty() {
-        spec.push("command", .Str { value: tail[0].clone() })
-        let args = std.buf.new<std.json.Value>()
-        for i in 1..tail.len() { args.push(.Str { value: tail[i].clone() }) }
-        spec.push("args", .List { items: move args })
-    } else { fail Usage {} }
-    .Add { server, spec: spec.finish() }
 }
 
 priv fn config(home: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -1,0 +1,21 @@
+namespace freehands
+
+test "launch: optional argument precedence and explicit interactive flags" {
+    assert parse(["--worktree", "acp"])?.launch_tree == .Some("")
+    assert parse(["--worktree", "topic", "--base=HEAD", "tui"])?.launch_tree == .Some("topic")
+    assert parse(["tui", "--notebook=false"])?.exec.notebook == .Some(false)
+    assert parse(["exec", "--advertise-editing", "false", "task"])?.exec.advertise == .Some(false)
+    assert parse(["--chatgpt-websocket=false", "acp"])?.exec.chatgpt_websocket == .Some(false)
+    assert parse(["--resume", "tui"])?.picker
+    assert parse(["--resume=abc"])?.prefix == "abc"
+    assert parse(["--resume", "abc"])?.prefix == "abc"
+    assert parse(["--gui", "--notebook", "tui"])?.exec.notebook == .Some(true)
+    assert parse(["--parallel-reads", "exec", "task"])?.exec.parallel_reads == .Some(4)
+    assert parse(["exec", "--parallel-reads", "2", "task"])?.exec.parallel_reads == .Some(2)
+    assert parse(["exec", "--", "--resume"])?.exec.prompt == "--resume"
+    assert parse(["--auth=api", "exec", "--self-continuation=on", "task"])?.exec.custom_continuation
+    assert parse(["mcp", "add", "s", "--", "cmd", "--resume", "--parallel-reads", "--home"])?.mcp is .Add { .. }
+    for args in [["--resume", "-c"], ["--worktree", "--resume"], ["-c", "--continue"], ["--gui", "login"]] {
+        assert (try parse([args[0].clone(), args[1].clone()])) is .Err
+    }
+}

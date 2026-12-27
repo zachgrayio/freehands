@@ -7,23 +7,6 @@ priv enum WorktreeAction {
     Manage { target: Option<str>, integrate: bool, remove: bool, delete: bool }
 }
 
-priv fn parse_worktree(words: Vec<str>) -> WorktreeAction fails { Usage } {
-    if words.len() == 1 || words == ["worktree", "list"] { return .List }
-    let action = words[1]
-    if action == "add" && words.len() == 3 && !words[2].starts_with("-") { return .Add(words[2].clone()) }
-    if action != "merge" && action != "rm" && action != "finish" { fail Usage {} }
-    let target: Option<str> = .None
-    let delete = false
-    for i in 2..words.len() {
-        let arg = words[i]
-        if action != "merge" && !delete && (arg == "-d" || arg == "--delete-branch") { delete = true }
-        else if target is .None && !arg.starts_with("-") && !arg.is_empty() { target = .Some(arg.clone()) }
-        else { fail Usage {} }
-    }
-    if action != "merge" && target is .None { fail Usage {} }
-    .Manage { target, integrate: action != "rm", remove: action != "merge", delete }
-}
-
 priv struct Layout { priv main: str, priv current: str }
 
 priv fn checkout_layout(cwd: str) -> Layout needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {

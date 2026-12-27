@@ -4,23 +4,6 @@ namespace freehands.peer
 
 pub enum Command { List, Context(str), Diff(str), Say { to: Option<str>, message: str } }
 
-pub fn parse_command(words: Vec<str>) -> Option<Command> {
-    if words.len() == 2 && words[1] == "list" { return .Some(.List) }
-    if words.len() == 3 {
-        match words[1] {
-            "context" => return .Some(.Context(words[2].clone()))
-            "diff" => return .Some(.Diff(words[2].clone()))
-            "say" => return .Some(.Say { to: .None, message: words[2].clone() })
-            _ => return .None
-        }
-    }
-    if words.len() == 5 && words[1] == "say" {
-        if words[2] == "--to" { return .Some(.Say { to: .Some(words[3].clone()), message: words[4].clone() }) }
-        if words[3] == "--to" { return .Some(.Say { to: .Some(words[4].clone()), message: words[2].clone() }) }
-    }
-    .None
-}
-
 priv fn discover(node: Node, scope: str, strict: bool = false) -> Vec<Member> needs { Iox } fails { Invalid, IpcError } {
     let scan = Scan { inventory: true, discover: true, strict }
     expect_owner(mut scan, scope, std.Uuid.nil(), node.id)?
