@@ -65,6 +65,7 @@ priv struct Options {
     priv html: bool = false
     priv mcp: Mcp = .List
     priv worktree: WorktreeAction = .List
+    priv launch_tree: Option<str> = .None
     priv base: Option<str> = .None
     priv save: bool = false
     priv port: u16 = 0
@@ -81,8 +82,9 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     let first: u64 = 0
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
+        if args[first] == "--base" && args.contains("--worktree") { return parse_exec(args)? }
         match args[first] {
-            "--peer-share" | "--advertise-editing" | "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "--worktree" | "--peer-share" | "--advertise-editing" | "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()

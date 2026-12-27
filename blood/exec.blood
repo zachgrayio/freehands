@@ -20,6 +20,11 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 if n == 0 { fail Usage {} }
                 e.parallel_reads = .Some(n)
             }
+            "--worktree" if o.launch_tree is .None => {
+                let named = i < args.len() && !args[i].starts_with("-") && args[i] != "acp" && args[i] != "tui"
+                o.launch_tree = .Some(if named { i += 1; args[i-1].clone() } else { "" })
+            }
+            "--base" if i < args.len() && o.base is .None && !args[i].starts_with("-") => { o.base = .Some(args[i].clone()); i += 1 }
             "--self-continuation" | "--self-continuation=true" => { e.continuation = true; e.custom_continuation = true }
             "--self-continuation=false" => e.continuation = false
             "--resume" if action != "fork" && !o.picker && o.prefix.is_empty() && !o.latest => {
@@ -80,6 +85,10 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             }
         }
     }
+    if o.launch_tree is .Some(_) {
+        if action.is_empty() { action = "tui" }
+        if action != "tui" && action != "acp" || o.picker || o.latest || !o.prefix.is_empty() { fail Usage {} }
+    } else if o.base is .Some(_) { fail Usage {} }
     if e.notebook is .Some(_) {
         if action.is_empty() { action = "tui" }
         if action != "tui" { fail Usage {} }
@@ -483,6 +492,15 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
     if o.effort.is_empty() { o.effort = "medium" }
     if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
     if o.model.is_empty() { o.model = "gpt-6.3-astra" }
+    if options.launch_tree is .Some(branch) {
+        let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
+        let name = if !branch.is_empty() { branch.clone() } else {
+            let id = (std.Uuid.v4() ?? fail provider_error("Branch UUID")).text()
+            "freehands/${id[0..8]}"
+        }
+        o.checkout = .Some(add_checkout(home, cwd, name, options.base)?)
+        cfg = config(home)? // Includes the trust decision copied by worktree add.
+    }
     if options.command == .Acp { return serve_editor(home, o, endpoint, cfg, modes)? }
     let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
     if !plan(home, endpoint, o.auth, mode)? { let _ = api_key(endpoint)? }

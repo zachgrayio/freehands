@@ -405,7 +405,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {
     let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
-    let cwd = if resume is .Some(row) { row.cwd.clone() } else { here.clone() }
+    let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout ?? here.clone() }
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }

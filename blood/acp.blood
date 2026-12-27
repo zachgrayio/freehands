@@ -126,6 +126,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
                 if args.get_view(key) is .Some(v) && !v.is_null() && (key == "systemPrompt" || !v.is_array() || v.len() != 0) { fail bad_params() }
             }
             let cwd = required_text(args, "cwd")?
+            if fresh && d.options.checkout is .Some(root) { cwd = root.clone() }
             if !absolute_dir(cwd) || (std.sys.Fs.stat(cwd) ?? fail bad_params()).kind != .Dir { fail bad_params() }
             let servers = editor_servers(args)?
             if open {

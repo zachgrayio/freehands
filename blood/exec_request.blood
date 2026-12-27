@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct ExecOptions {
+    priv checkout: Option<str> = .None
     priv peer: bool = false
     priv peer_share: bool = false
     priv advertise: Option<bool> = .None
