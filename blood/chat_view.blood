@@ -5,9 +5,12 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
 } {
     match move msg {
         .Frame { .. } => return .None
-        .Peers { sid, view } => {
+        .Inline { title, text } => feed_diff(mut s.feed, title, text, false, true)
+        .Peers { sid, view, patches } => {
             if sid != s.sid { return .None }
             drawer_update(mut s.drawer, move view)
+            for item in move patches { s.deferred.push(move item) }
+            if s.started is .None { flush_peer_changes(e, mut s) }
         }
         .Line { text } => { feed_push(mut s.feed, text); s.streaming = .None }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
@@ -57,6 +60,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             s.live = false
             s.notice = ""
             if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
+            flush_peer_changes(e, mut s)
             let unknown = e.priority.with_mutex(|mut q: Priority| -> bool { q.reserved != 0 })
             if unknown { feed_push(mut s.feed, "Steer outcome unknown. Check before resubmitting.") }
             if !failed && !unknown {
@@ -150,11 +154,17 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
         draw_drawer(mut s.drawer, t, mut v)
         v.row(width: .Fill, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
             v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+                let marker = 0u64
+                let patches = s.feed.patch_rows
                 for y in 0..page {
                     let i = first + y
+                    while marker < patches.len() && patches[marker].1 <= i { marker += 1 }
                     let banner = i == 0
                     let text = if i < last { rows[i].clone() } else { "" }
                     let color = if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
+                        else if marker < patches.len() && patches[marker].0 <= i {
+                            if patches[marker].2 { t.ok.foreground } else { t.warn.foreground }
+                        }
                         else if text.starts_with("› ") { t.link.foreground }
                         else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
                         else { t.text.foreground }

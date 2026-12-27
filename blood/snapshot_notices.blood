@@ -58,3 +58,28 @@ priv fn visible_peer_paths(dir: str, row: PeerCheckpoint) -> Vec<str> needs { st
     }
     paths
 }
+
+/// A passive patch is a display payload, never an action. Filter by original
+/// NUL-delimited names, not sanitized labels. Ignored paths are metadata only.
+priv struct PeerPatch { priv title: str, priv text: str }
+
+priv fn public_patch(row: PeerCheckpoint, paths: Vec<str>, parts: Vec<PatchPart>) -> Option<PeerPatch> {
+    let text = ""
+    for part in parts {
+        if paths.contains(part.path) && !row.ignored.contains(part.path) { text.push(part.text) }
+    }
+    for name in row.ignored {
+        if paths.contains(name) && valid_edit_path(name) { text.push("Ignored: $name\n") }
+    }
+    if text.is_empty() { return .None }
+    .Some(PeerPatch { title: "Peer ${row.owner[0..8]} · Turn changes", text })
+}
+
+priv fn peer_turn_patch(repo: Snapshots, row: PeerCheckpoint) -> Option<PeerPatch> needs { std.sys.Fs, std.sys.Process } {
+    let paths = visible_peer_paths(repo.dir, row) ?? return .None
+    if paths.is_empty() { return .None }
+    let ev = row.evidence ?? return .None
+    let end = row.end ?? return .None
+    let parts = snapshot_parts(repo, ev.git_base ?? row.commit, end) ?? return .None
+    public_patch(row, paths, parts)
+}

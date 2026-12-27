@@ -24,6 +24,7 @@ priv struct Chat {
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()
     priv notice: str = ""
+    priv deferred: Vec<PeerPatch> = []
     priv feed: ChatFeed = ChatFeed {}
     priv notebook: bool = true
     priv drawer: Drawer = Drawer {}
@@ -90,6 +91,11 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
             match entry.role {
                 "user" => feed_prompt(mut feed, entry.text)
                 "assistant" => feed_push(mut feed, entry.text.clone())
+                "peer_diff" | "inline_diff" | "diff" => {
+                    if patch(saved.record.dir, entry.text) is .Some((summary, text)) {
+                        feed_diff(mut feed, summary, text, entry.role == "peer_diff", entry.role == "inline_diff")
+                    } else { feed_push(mut feed, "Saved diff unavailable") }
+                }
                 "tool" => {
                     let tool = historical_tool(entry)
                     let label = tool.clone()

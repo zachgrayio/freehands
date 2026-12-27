@@ -206,19 +206,20 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 patch = capture.patch
             }
             if jobs.editor is .Some(u) {
-                let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }
-                let report = command_report(row.output, repo, row.edits)
                 if u.console {
                     let display = CellDisplay { index, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
                     emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
+                } else {
+                    let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }
+                    let report = command_report(row.output, repo, row.edits)
+                    editor_emit(u, completed_call(tool_id, report, row.exit))?
                 }
-                else { editor_emit(u, completed_call(tool_id, report, row.exit))? }
             }
         }
     }
     row.ts = now_ms() / 1000
     append_row(r, row)?
-    if !patch.text.is_empty() { save_inline(r, patch)? }
+    if !patch.text.is_empty() { save_inline(r, jobs, patch)? }
     calls += 1
     (row.output, row.exit)
 }
@@ -410,7 +411,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 }
                 prefix.items.push(tool_output(call.id, output))
             }
-            if !patch.text.is_empty() { save_inline(r, patch, "Workspace during parallel reads")? }
+            if !patch.text.is_empty() { save_inline(r, jobs, patch, "Workspace during parallel reads")? }
             first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }

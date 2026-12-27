@@ -9,6 +9,7 @@ _BLOOD = "//src/bin:blood_test_host"
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
     ("acp", _BLOOD, ["--exact"] + ["sessions::" + case for case in [
         "blood_peer_cli_with_reference_editor",
+        "acp_and_terminal_exchange_intentions_and_retire",
         "peered_acp_sessions_and_cli",
         "invalid_frames_sessions_and_content_do_not_poison_stdio",
         "session_picker_paginates_equal_timestamps_and_filters_before_paging",

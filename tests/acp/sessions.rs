@@ -361,6 +361,32 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     finish(&mut editor, "confirmed").await;
     assert!(acp.reply(4).await.get("error").is_none());
     terminal.until("A foo.md").await;
+    // Use the actual session reader, not the screen alone. A passive peer
+    // comparison must remain readable after the file changes, but must not
+    // authorize restoring a file in another agent's workspace.
+    let observer = freehands::session::browse(&home, None)?
+        .into_iter()
+        .find(|s| s.id != session)
+        .expect("terminal session");
+    let dir = home.join("sessions").join(observer.id);
+    let rows = std::fs::read_to_string(dir.join("journal.jsonl"))?;
+    let diffs: Vec<Value> = rows
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|row| row["role"] == "peer_diff")
+        .collect();
+    assert_eq!(diffs.len(), 1, "{rows}");
+    let (title, patch, actions) = freehands::session::journal::read_diff(
+        &dir,
+        diffs[0]["text"].as_str().expect("peer diff id"),
+    )?;
+    assert_eq!(title, format!("Peer {} · Turn changes", &session[..8]));
+    assert!(actions.is_empty() && patch.contains("+hello"), "{patch}");
+    std::fs::write(workspace.join("foo.md"), "later")?;
+    terminal.click_label("A foo.md");
+    terminal.until("+hello").await;
     acp.close().await;
     terminal.type_keys("/quit\r");
     assert!(terminal.child.wait()?.success());

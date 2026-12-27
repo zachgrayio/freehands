@@ -2,7 +2,7 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Help, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv group: Option<u64>
@@ -20,9 +20,11 @@ priv struct FeedCell {
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Patch, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
+    priv diffs: Vec<FeedDiff> = []
+    priv patch_rows: Vec<(u64, u64, bool)> = []
     priv lines: Vec<FeedRow> = []
     priv cells: Vec<FeedCell> = []
     priv running: Vec<(str, u64)> = []
@@ -179,8 +181,14 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
     f.hits.clear()
     f.turns.clear()
+    f.patch_rows.clear()
     for line in f.lines {
         match line {
+            .Patch { index } => {
+                let start = rows.len()
+                diff_lines(f.diffs[index], index, width, mut rows, mut f.hits)
+                f.patch_rows.push((start, rows.len(), f.diffs[index].peer))
+            }
             .Help => chat_tail(command_sheet(width), width, mut rows)
             .Prompt { text } => { f.turns.push(rows.len()); chat_tail("› $text", width, mut rows) }
             .Text { text } => chat_tail(text, width, mut rows)
@@ -222,6 +230,8 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
             if hit.row != f.first + row.to_u64() { continue }
             let i = hit.index
             match hit.action {
+                .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
+                .File { file } => f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
                 .Tasks => f.groups[i].open = !f.groups[i].open
                 .Cell => { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
                 .Classic => f.cells[i].classic = !f.cells[i].classic

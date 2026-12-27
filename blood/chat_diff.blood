@@ -1,0 +1,97 @@
+/// ui/chat/feed/fold/diff. These folds are presentation only. In particular
+/// neither a patch label nor a path in a journal entry grants restore rights.
+namespace freehands
+
+priv struct FileFold {
+    priv heading: str
+    priv body: str = ""
+    priv expanded: bool = false
+}
+
+priv struct FeedDiff {
+    priv title: str
+    priv peer: bool
+    priv inline: bool
+    priv files: Vec<FileFold> = []
+    priv expanded: bool = false
+    priv plus: u64 = 0
+    priv minus: u64 = 0
+}
+
+priv fn diff_stats(line: str) -> Option<(u64, u64)> {
+    if line.len() < 8 || line.byte(1) != 32 { return .None }
+    match line.byte(0) { 'A' | 'M' | 'D' | 'T' => (), _ => return .None }
+    let a = line.rfind(" +") ?? return .None
+    let b = line.rfind(" -") ?? return .None
+    if a < 3 || b <= a + 2 { return .None }
+    let plus = std.num.parse_u64(line[a+2..b]) ?? return .None
+    let minus = std.num.parse_u64(line[b+2..line.len()]) ?? return .None
+    .Some((plus, minus))
+}
+
+priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool) {
+    let diff = FeedDiff { title: single(title), peer, inline }
+    for line in terminal.sanitize(text).split("\n") {
+        if line.is_empty() { continue }
+        if diff_stats(line) is .Some((plus, minus)) {
+            diff.plus = diff.plus.saturating_add(plus)
+            diff.minus = diff.minus.saturating_add(minus)
+        } else if !diff.files.is_empty() && !line.starts_with("Peer ") && !line.starts_with("Ignored: ") &&
+            !line.starts_with("Shared: ") && !line.starts_with("External: ") && !line.starts_with("Unknown: ") {
+            let i = diff.files.len() - 1
+            if !diff.files[i].body.is_empty() { diff.files[i].body.push("\n") }
+            diff.files[i].body.push(line)
+            continue
+        }
+        diff.files.push(FileFold { heading: line.clone() })
+    }
+    if diff.files.is_empty() { return }
+    diff.expanded = inline || diff.files.len() <= 3
+    let index = feed.diffs.len()
+    feed.lines.push(.Patch { index })
+    feed.diffs.push(move diff)
+}
+
+priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>) {
+    let n = diff.files.len()
+    let edge = if diff.inline { "┃" } else { "│" }
+    if !diff.inline {
+        let count = if n == 1 { "1 file" } else { "$n files" }
+        let stats = "$count · +${diff.plus} −${diff.minus}"
+        let title = diff.title.clone()
+        if n > 3 {
+            hits.push(FeedHit { row: rows.len(), index, action: .Patch })
+            let arrow = if diff.expanded { "▾" } else { "▸" }
+            title = "$arrow $title"
+        }
+        if std.text.str_width(title) + std.text.str_width(stats) + 8 <= width { title.push(" · $stats") }
+        rows.push(" ╭─ $title")
+    }
+    if diff.expanded {
+        for i in 0..n {
+            let file = diff.files[i]
+            let arrow = if file.body.is_empty() { " " } else if file.expanded { "▾" } else { "▸" }
+            if !file.body.is_empty() { hits.push(FeedHit { row: rows.len(), index, action: .File { file: i } }) }
+            rows.push(" $edge $arrow ${file.heading}")
+            if file.expanded {
+                let start = rows.len()
+                chat_tail(file.body, std.num.max(1u64, width.saturating_sub(5)), mut rows)
+                for j in start..rows.len() { rows[j] = " $edge   ${rows[j]}" }
+            }
+        }
+    }
+    if !diff.inline { let line = "─".repeat(width.saturating_sub(3)); rows.push(" ╰$line╯") }
+}
+
+/// Never borrow a live turn's recording or split a streamed assistant row.
+/// The session owns this queue, so switching sessions drops stale updates.
+priv fn flush_peer_changes(e: Dispatcher, mut s: Chat) needs { std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if s.deferred.is_empty() || e.ready.is_empty() { return }
+    let r = e.ready.view_linear()[0].record
+    if r.meta.id != s.sid { return }
+    for item in move std.mem.replace(mut s.deferred, []) {
+        feed_diff(mut s.feed, item.title, item.text, true, false)
+        let patch = InlineDiff { text: item.text }
+        save_diff(r, patch, item.title, true) ?? { s.notice = "Cannot save peer changes" }
+    }
+}

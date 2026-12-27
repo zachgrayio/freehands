@@ -1,0 +1,33 @@
+namespace freehands
+
+// ui/chat/view/tests/diffs.rs::peer_turns_have_green_outlines_during_and_between_turns
+test "peer patch folds preserve the author and open each file independently" {
+    let f = ChatFeed {}
+    let title = "Peer a1b2c3d4 · Turn changes"
+    feed_diff(mut f, title, "A foo.md +1 -0\n@@ -0,0 +1 @@\n+hello\n", true, false)
+    let large = ""
+    for i in 0..8 { large.push("M file-$i.rs +2 -1\n+new-$i\n") }
+    feed_diff(mut f, title, large, true, false)
+    let rows: Vec<str> = []
+    feed_layout(mut f, true, 94, mut rows)
+    let screen = std.text.join(rows, "\n")
+    assert screen.contains("╭─ $title") && screen.contains("▸ $title · 8 files · +16 −8")
+    assert screen.contains("A foo.md") && !screen.contains("+hello") && !screen.contains("file-7.rs")
+    assert feed_input(mut f, drawer_mouse(5, 1, terminal.MOUSE_PRESS))
+    assert feed_input(mut f, drawer_mouse(5, 3, terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f, false, 40, mut rows)
+    let expanded = std.text.join(rows, "\n")
+    assert expanded.contains(title) && expanded.contains("+hello") && expanded.contains("file-7.rs")
+    assert !expanded.contains("+new-") && !expanded.contains("Undo")
+}
+
+test "peer patch is filtered before display and ignored contents never leave the store" {
+    let parts: Vec<PatchPart> = [PatchPart { path: "mine", status: "A", text: "A mine +1 -0\n+public\n" },
+        PatchPart { path: "other", status: "A", text: "A other +1 -0\n+incidental\n" },
+        PatchPart { path: "cache", status: "M", text: "M cache +1 -0\n+private\n" }]
+    let row = PeerCheckpoint { owner: FIRST.clone(), commit: "start", label: "secret", time: 1.0, ignored: ["cache", "../bad"] }
+    assert public_patch(row, [], parts) is .None
+    let patch = public_patch(row, ["mine", "cache", "../bad"], parts) ?? fail Broken.Document
+    assert patch.text == "A mine +1 -0\n+public\nIgnored: cache\n" && !patch.title.contains("secret")
+}

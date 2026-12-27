@@ -44,7 +44,7 @@ priv struct DisplayRow {
 priv fn append_row(r: Recording, row: DisplayRow, images: Vec<str> = [], steer: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
     let data = if row.role == "user" && !steer {
         "{\"ts\":${row.ts},\"role\":\"user\",\"text\":${std.json.encode(row.text)},\"images\":${std.json.encode(images)}}"
-    } else if steer || row.role == "assistant" || row.role == "inline_diff" {
+    } else if steer || row.role == "assistant" || row.role == "inline_diff" || row.role == "peer_diff" {
         "{\"ts\":${row.ts},\"role\":\"${row.role}\",\"text\":${std.json.encode(row.text)}}"
     } else { std.json.encode(row) }
     if data.len() >= 32 << 20 { fail std.sys.io(.Invalid, "journal row exceeds 32 MiB") }
