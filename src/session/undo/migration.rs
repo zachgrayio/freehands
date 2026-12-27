@@ -300,7 +300,7 @@ impl Snapshots {
                     continue;
                 }
                 let (_, actions): (String, Option<super::Checkpoints>) =
-                    serde_json::from_str(&header)?;
+                    serde_json::from_str(&header).context("Invalid patch header")?;
                 for (_, a) in actions.unwrap_or_default() {
                     for id in [&a.turn, &a.before, &a.after] {
                         roots.insert(super::oid(id)?);

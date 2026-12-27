@@ -148,7 +148,7 @@ priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, comma
     }
 }
 
-priv fn finish_cell(mut p: Peering, capture: CommandDiff, user: bool) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
+priv fn report_changes(mut p: Peering, capture: CommandDiff) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
     if p.client is .None { return }
     let changed: Option<freehands.peer.Paths> = .None
     if !capture.observed.is_empty() {
@@ -167,8 +167,41 @@ priv fn finish_cell(mut p: Peering, capture: CommandDiff, user: bool) needs { st
             freehands.peer.edited(c, files, capture.before, capture.after, p.phase) ?? fail ModelError.Worker
         }
     }
+}
+
+priv fn finish_cell(mut p: Peering, capture: CommandDiff, user: bool) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
+    if p.client is .None { return }
+    report_changes(mut p, capture)?
     if user { skip_user_changes(mut p.box) }
     else if (try check_outbox(mut p.box)).ok() is .Some(.Some(text)) { p.plan = text.clone() }
     p.phase = "running"
     publish_status(p)?
+}
+
+/// peer::restore reserves against a fresh observation, before the Git lock.
+/// A failed apply invalidates the whole workspace just like a failed tool.
+priv fn reserve_restore(mut p: Peering, files: Vec<str>) needs {
+    std.sys.Clock, std.sys.Random, std.sys.Fs,
+} fails { std.sys.IoError } {
+    if files.is_empty() { return }
+    if p.command != 0 { fail provider_error("Already editing this workspace") }
+    if p.client is .Some(c) {
+        let (seen, _) = freehands.peer.prepare(c, true) ?? fail provider_error("Cannot verify peers before restoring")
+        let paths = freehands.peer.paths(p.root, p.mode, files, .Declaration)?
+        let id = freehands.peer.command_id() ?? fail provider_error("Cannot reserve workspace")
+        let deadline = std.sys.Clock.now().saturating_add(p.wait)
+        loop {
+            let answer = freehands.peer.claim(c, seen, id, paths) ?? fail provider_error("Cannot reserve workspace")
+            if answer == .Clear || answer == .Revalidated { p.command = id; return }
+            let remaining = deadline.saturating_sub(std.sys.Clock.now())
+            if answer != .Wait || remaining == 0 { fail provider_error(peer_conflict(answer)) }
+            std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, 50_000_000).to_i64() })
+        }
+    }
+}
+
+priv fn complete_restore(mut p: Peering, files: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if p.command == 0 { return }
+    let report = CommandDiff { observed: files.clone(), declared: files.clone(), verified: true }
+    report_changes(mut p, report) ?? fail provider_error("Restored files but could not notify peers. Reopen the session.")
 }

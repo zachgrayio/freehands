@@ -389,7 +389,10 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         if incremental && !socket_state.steered && reproducible(response, modes) {
             socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
         }
-        if !accepted.calls.is_empty() { recorded(jobs, accepted.recorded) }
+        if !accepted.calls.is_empty() {
+            recorded(jobs, accepted.recorded)
+            await_snapshot(mut jobs)
+        }
         let notes: Vec<str> = []
         let pending_calls: Vec<Dispatch> = []
         let results: Vec<Option<TimedOutcome>> = []

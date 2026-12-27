@@ -65,6 +65,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::live_inspector_completes_and_checks_drafts_in_the_tui",
         "terminal::fullscreen_inspectors_return_to_chat",
         "terminal::busy_inspector_commands_stay_local_and_retain_blocked_drafts",
+        "terminal::checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_back",
         "terminal::worksheet_history_preserves_the_live_draft_and_journal",
         "terminal::busy_inspector_keeps_streaming_and_unlocks_after_the_turn",
         "terminal::busy_inspector_ctrl_c_interrupts_instead_of_copying",

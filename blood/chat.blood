@@ -15,6 +15,8 @@ priv struct Chat {
     priv choices: Option<SettingPicker> = .None
     priv relocate_failed: bool = false
     priv worktree: Option<CheckoutPicker> = .None
+    priv undo: Option<UndoDialog> = .None
+    priv recovery: Option<UndoRecovery> = .None
     priv sid: str = ""
     priv model: str = ""
     priv sheets: Vec<Sheet> = []
@@ -285,6 +287,13 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if s.worksheet is .Some(index) { return worksheet_keys(mut e, mut s, index, ev, rx) }
+    if s.undo.take() is .Some(dialog) {
+        let page = dialog
+        if undo_input(mut page, ev) is .Some(yes) {
+            undo_choice(mut e, mut s, move page, yes) catch { std.sys.IoError { path, .. } => { s.notice = path } }
+        } else { s.undo = .Some(move page) }
+        return .Redraw
+    }
     if s.worktree is .Some(_) { return checkout_keys(mut e, mut s, ev, rx) }
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }

@@ -99,6 +99,7 @@ priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) ne
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process,
 } fails { std.sys.IoError } {
     s.relocate_failed = true
+    s.recovery = .None
     s.cwd = lane.record.meta.cwd.clone()
     s.drawer = Drawer {}
     s.deferred.clear()

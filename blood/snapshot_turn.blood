@@ -61,6 +61,10 @@ priv fn save_checkpoint(mut turn: SnapshotTurn) needs { std.sys.Fs } fails { std
 }
 
 priv fn start_checkpoint(move repo: Snapshots, r: Recording, prompt: str) -> SnapshotTurn needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    begin_snapshot(move repo, r.dir, r.meta.id, prompt)?
+}
+
+priv fn begin_snapshot(move repo: Snapshots, dir: str, id: str, prompt: str) -> SnapshotTurn needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
     let lock = snapshot_lock(repo)?
     defer release(move lock)
     let at = 0u64
@@ -72,9 +76,9 @@ priv fn start_checkpoint(move repo: Snapshots, r: Recording, prompt: str) -> Sna
     snapshot_init(repo)?
     refresh_ignores(repo)?
     let commit = snapshot_commit(repo, "before: $label")?
-    let _ = scan_peers(repo, r.meta.id, .None)?
-    let row = Checkpoint { commit, label, time: std.sys.Clock.wall().ns.to_f64() / 1e9, owner: r.meta.id.clone() }
-    let turn = SnapshotTurn { repo: move repo, path: std.path.join(r.dir, "snapshots.json"), row }
+    let _ = scan_peers(repo, id, .None)?
+    let row = Checkpoint { commit, label, time: std.sys.Clock.wall().ns.to_f64() / 1e9, owner: id.clone() }
+    let turn = SnapshotTurn { repo: move repo, path: std.path.join(dir, "snapshots.json"), row }
     save_checkpoint(mut turn)?
     turn
 }
@@ -89,4 +93,46 @@ priv fn finish_checkpoint(move turn: SnapshotTurn) -> Vec<str> needs { std.sys.F
     let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
     save_checkpoint(mut turn)?
     external
+}
+
+/// ui/chat/turn.rs starts the snapshot alongside inference, not before it.
+/// The worker only owns a copy of the session identity. The session lock and
+/// journal stay on the turn thread until it has joined this task.
+priv struct StartSnapshot { priv repo: Snapshots, priv dir: str, priv id: str, priv prompt: str }
+
+priv fn prepare_snapshot(move task: StartSnapshot) -> Option<SnapshotTurn> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let StartSnapshot { repo, dir, id, prompt } = move task
+    (try begin_snapshot(move repo, dir, id, prompt)).ok()
+}
+
+priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let repo = snapshots(r, jobs.env) ?? { warn_snapshot(jobs); return }
+    let task = StartSnapshot { repo: move repo, dir: r.dir.clone(), id: r.meta.id.clone(), prompt: prompt.clone() }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, prepare_snapshot) {
+        .Ok(t) => {
+            let old = std.mem.replace(mut jobs.starting, .Some(move t))
+            if move old is .Some(previous) { let _ = std.sys.Thread.join(move previous) }
+        }
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            jobs.checkpoint = prepare_snapshot(move arg)
+            if jobs.checkpoint is .None { warn_snapshot(jobs) }
+        }
+    }
+}
+
+/// Always join, including cancellation, refusal, and transport failures.
+/// The first tool must see the finished checkpoint or the snapshot warning.
+priv fn await_snapshot(mut jobs: Jobs) {
+    if move jobs.starting.take() is .Some(t) {
+        jobs.checkpoint = std.sys.Thread.join(move t)
+        if jobs.checkpoint is .None { warn_snapshot(jobs) }
+    }
+}
+
+priv fn warn_snapshot(jobs: Jobs) {
+    if jobs.editor is .Some(u) && u.console {
+        let text = "Snapshots unavailable. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected."
+        let _ = try emit_live(u, .Line { text })
+    }
 }

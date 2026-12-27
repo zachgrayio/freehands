@@ -35,7 +35,7 @@ priv fn require_file(root: str, path: str, version: Option<(git.Oid, u32)>) need
     std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
 } fails { std.sys.IoError } {
     let target = restore_path(root, path, false)?
-    let mismatch = provider_error("File changed during migration: $path")
+    let mismatch = provider_error("File changed during restore: $path")
     let info = try { std.sys.Fs.lstat(target)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => { if version is .None { return }; fail mismatch }
         _ => ?
@@ -61,7 +61,17 @@ priv fn install_version(root: str, path: str, expected: Option<(git.Oid, u32)>, 
     require_file(root, path, expected)?
     if expected == replacement { return }
     let target = restore_path(root, path, replacement is .Some(_))?
-    let (id, mode) = replacement ?? { std.sys.Fs.remove(target)?; return }
+    let (id, mode) = replacement ?? {
+        std.sys.Fs.remove(target)?
+        // Like checkout, prune empty directories only; never remove_tree.
+        let at = target.clone()
+        loop {
+            let parent = std.path.parent_in(std.path.host_flavor(), at) ?? break
+            if parent == root || (try std.os.rmdir(parent)) is .Err(_) { break }
+            at = parent.clone()
+        }
+        return
+    }
     let data = store.read_blob(id) ?? fail provider_error("Missing snapshot contents at $path")
     let parent = std.path.parent_in(std.path.host_flavor(), target) ?? fail provider_error("Missing parent")
     let nonce = std.Uuid.v4() ?? fail provider_error("Missing random source")
@@ -84,6 +94,7 @@ priv fn install_version(root: str, path: str, expected: Option<(git.Oid, u32)>, 
     else { std.sys.Fs.rename(tmp, target)? }
 }
 
+@derive(Eq)
 priv struct FileStep {
     priv path: str
     priv before: Option<(git.Oid, u32)>

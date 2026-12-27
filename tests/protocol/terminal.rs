@@ -1933,10 +1933,9 @@ async fn worktree_move_transfers_binary_edits_and_rust_undo() -> anyhow::Result<
     let bad = dir.join("outputs/diff-bad.patch");
     fs::write(&bad, "[broken\n")?;
     term.type_keys("/worktree feat/transfer\r");
-    // A subsequent command is the barrier regardless of which JSON decoder
-    // reported the bad header. No checkout or branch may remain on failure.
-    term.type_keys("/rename StillHere\r");
-    term.until("Renamed").await;
+    // Wait for the failed transaction, not a second input burst that can
+    // coalesce with /worktree on ConPTY. The retry reuses the same branch.
+    term.until("Invalid patch header").await;
     assert_eq!(layout.branches()?.len(), 1);
     assert_eq!(session::resolve(home.path(), &original.id)?.cwd, *main);
     assert_eq!(fs::read(main.join("keep.txt"))?, b"changed");

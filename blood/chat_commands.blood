@@ -103,6 +103,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
     }
     s.notice = ""
     match name {
+        "undo" => begin_undo(mut e, mut s)?
         "worktree" => {
             s.draft.clear()
             if arg.is_empty() { s.worktree = .Some(checkout_picker(s.cwd)?) }

@@ -98,7 +98,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         let _ = output.send(.Finished { error, stopped, final_text: "" })
         return lane
     }
-    if snapshots(lane.record, jobs.env) is .Some(repo) {
+    if console { arm_snapshot(mut jobs, lane.record, prompt.text) }
+    else if snapshots(lane.record, jobs.env) is .Some(repo) {
         jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
     }
     jobs.next = lane.books.next_job
@@ -118,6 +119,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     lane.books.next_job = jobs.next
     finish_notebooks(mut lane.books, defaults.modes)
     let stopped = stopping(jobs)
+    await_snapshot(mut jobs)
     let checkpoint = jobs.checkpoint.take()
     return_peer(mut lane, mut jobs)
     close_jobs(move jobs)

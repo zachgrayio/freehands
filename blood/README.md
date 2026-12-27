@@ -128,6 +128,24 @@ session uses its pinned pre-turn history, output inventory and journal position.
 Copied patches are for display only. Billing counters start at zero; files in
 the workspace are **not** copied or isolated.
 
+### Shared checkouts and undo
+
+TUI and ACP sessions can share a roster with the Rust host. Use F2 or
+`/peers` in chat or `peer list` from the same workspace and profile. If the
+roster is unavailable, do not edit concurrently in the uncoordinated session.
+A reservation serializes declared edits; it does not sandbox the command.
+
+`/worktree` opens the checkout picker. Moving a conversation transfers its
+private checkpoint objects, not just the current patch. The source is only
+cleaned after publication; review any skipped paths in the report. Use
+`/worktree finish` to merge and return, not to discard uncommitted work.
+
+`/undo` previews the most recent turn while idle. Select Yes with ↓ and Enter.
+Overlapping later writes require a second confirmation, initially No. The
+next `/undo` can put those overwritten files back while this workspace stays
+open. The host rechecks versions and peer evidence on confirmation. Never
+rely on undo for ignored files, unverified edits or unsaved editor buffers.
+
 ## Migration gates
 
 The Rust suites remain enabled. The starting tree at `ed6413c` contains 771
@@ -139,9 +157,8 @@ successful build of this preview. Check behavioral compatibility in particular:
   rollback, clean API boundaries, compaction, usage and pricing.
 * Model streams, prompt assembly, cancellation, ACP and code-mode v1 workers;
   provider selection, explicit mise installation and supervised jobs.
-* The protocol 2 admission policy and path comparison are tested in Blood.
-  Still needed: live roster and IPC integration, dead-owner recovery and writer
-  fencing. Never allow uncoordinated preview writes to a shared workspace.
+* Protocol 2 live roster, IPC, reader and writer reservations, dead-owner
+  recovery, surviving processes, capacity stress and mixed-host operation.
 * Per-worktree Git object stores, ignore semantics, peer evidence, guarded
   restore, finish/merge, and recovery. Display patches are **not** undo data.
 * Interactive editing, streaming timeline, rendering and OS integrations on
@@ -165,8 +182,8 @@ It skips new files over 1 MiB for the batch; files already captured stay tracked
 through ignore changes. The preview refuses scans beyond 64 levels, 100,000
 entries or 64 MiB of regular file data per scan. Patches over the display budget
 are marked omitted; they are not restore inputs. Nested Git repositories are
-not represented as submodule commits. Shared-workspace capture, durable undo
-and restore still require peer ownership and recovery checks.
+not represented as submodule commits. Unlike the interactive host, the disposable runner
+does not retain history for undo.
 
 ### Local model turns
 
@@ -263,8 +280,8 @@ at the default endpoint; `--auth chatgpt` requires that route. Refresh uses
 the same `auth.lock` and `auth.json` as Rust. `login` prints the authorization
 URL and tries to open it in a browser; the callback listens on 127.0.0.1:1455.
 `login --logout` removes local credentials before attempting issuer revocation.
-Keep test profiles separate. HTTP/2 fallback, peer coordination and solo exec
-snapshots are not yet supported here.
+Keep test profiles separate. HTTP/2 fallback is not supported. Solo
+`exec` does not take workspace checkpoints.
 
 Bazel links the pinned upstream rustls-ffi static archive from the Blood
 `rustls` package. This new binding has not been independently audited. The
@@ -275,7 +292,7 @@ including rejection before upgrade. No build or test needs an API key.
 `exec --json --sync` prints a ready record, reads one JSON string line and
 holds the session lock until stdin closes, even on a failed turn. Use
 `--compaction-threshold N` to enable SELF compaction for that session.
-Unsupported `--peer` is rejected, never silently treated as solo. The host
+Use `exec --peer` to join workspace coordination and take snapshots. The host
 uses the original prompt templates and model catalog compiled into the binary.
 The original Auto routing and external Python worker fixtures exercise the
 CLI, WebSocket requests, continuation, provider-specific state and reset.
@@ -300,7 +317,7 @@ reader watches the latest sample without blocking the supervisor. Measured
 job tests use the original process-tree fixture, including its Linux setsid
 case. The subscribed foreground runner merges worker launch hints with OS
 samples for display only. Its held-job fixture runs the bundled V8 worker;
-the UI is not yet connected. Linux also samples bounded argv, but Windows
+the console exposes the samples in `/processes`. Linux also samples bounded argv, but Windows
 uses worker hints only. Resource member rows never include argv.
 
 Independent `inspect` calls in `exec` run as bounded waves, with the same
@@ -314,8 +331,8 @@ or model output order. Both hosts run the same OCaml barrier fixture.
 `--auth api --memory self --tool bash acp` serves ACP v1 over stdio with
 `OPENAI_BASE_URL=http://127.0.0.1:PORT/v1` or an HTTPS base URL. As in `exec`, only use a trusted
 server and disposable workspaces: **model tools run unsandboxed**. This is
-not yet a replacement for the production host. The preview does not support
-live peering or editor notices.
+not yet a replacement for the production host. ACP tests use the complete shared suite,
+including peered sessions and negotiated live editor notices.
 
 Each lane retains its own persistent notebook workers across prompts. Jobs
 and turn-scoped shells still stop when the turn ends. Reopening a session
@@ -375,8 +392,9 @@ and mode transitions, and checks overlapping live and departed checkpoints.
 A missing boundary or open peer cannot grant exclusive restore rights.
 `session/load` reads original blobs, never the current file. Explicit ignored
 writes are metadata only. The shared ACP tests include applying a saved
-command action with the Rust restore engine. The native host does **not**
-yet implement restore, mixed project Git transitions or peer reservations.
+command action with the Rust restore engine. The console supports guarded
+whole-turn undo. Selective restore and mixed project Git transitions still
+need parity testing.
 Use a separate profile and workspace, not concurrent agents on a real project.
 
 ## Interactive worksheets

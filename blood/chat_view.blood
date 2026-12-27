@@ -99,6 +99,12 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
         return
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
+    if s.undo.take() is .Some(dialog) {
+        let page = dialog
+        draw_undo(mut page, s.theme, mut v)
+        s.undo = .Some(move page)
+        return
+    }
     if s.worktree.take() is .Some(menu) {
         let p = menu
         draw_checkout(mut p, s.theme, mut v)
