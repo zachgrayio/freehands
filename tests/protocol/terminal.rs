@@ -2341,3 +2341,96 @@ async fn inline_cell_checks_before_running_and_preserves_the_question() -> anyho
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn replay_joins_reversed_samples_by_output_file_without_process_arguments()
+-> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let (home, work) = (home.path(), work.path());
+    let mut session = Session::open(home, work, Mode::Local, "model".into(), "low".into(), None)?;
+    let id = session.meta.id.clone();
+    let dir = session.dir.clone();
+    session.push(freehands::session::message("user", "compare runs"));
+    session.save().await?;
+    drop(session);
+    let mut events = String::new();
+    let mut journal = String::new();
+    for (key, name) in [("b", "second-child"), ("a", "first-child")] {
+        events.push_str(&format!(
+            "{}\n",
+            json!({"kind":"resources", "data":{
+                "command":"echo same", "output_file":key, "cpu":0.5, "ram":2,
+                "members":[{"pid":77, "parent":null, "created":11, "running":true,
+                    "bytes":512, "image":format!(r"X:\hidden\{name}"), "command":"do-not-replay"}]
+            }})
+        ));
+    }
+    for (key, label) in [("a", "First sample"), ("b", "Second sample")] {
+        events.push_str(&format!(
+            "{}\n",
+            json!({"kind":"tool_call", "data":{
+                "command":"echo same", "output_file":key
+            }})
+        ));
+        journal.push_str(&format!(
+            "{}\n",
+            json!({"role":"tool", "ts":1,"tool":"bash",
+                "command":"echo same", "output":"same\n[eval 0]", "exit":0,
+                "text":format!("{label} · exit 0 · 0.3s")
+            })
+        ));
+    }
+    fs::write(dir.join("events.jsonl"), events)?;
+    fs::write(dir.join("journal.jsonl"), journal)?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(work, home, &["--resume", &id, "--tool", "bash"]).await?;
+    term.skip_project().await;
+    term.until_visible("First sample").await;
+    term.click_label("First sample");
+    term.until_visible("Processes (1)").await;
+    term.click_label("Processes (1)");
+    term.until_visible("first-child").await;
+    let view = term.screen();
+    for private in ["second-child", "hidden", "do-not-replay", "1 running"] {
+        assert!(!view.contains(private), "{view}");
+    }
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await
+}
+
+#[tokio::test]
+async fn live_cell_process_disclosure_keeps_the_same_pid_after_exit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let gate = fs::File::create(dir.path().join("hold-job"))?;
+    gate.lock()?;
+    fs::write(dir.path().join("report-pid"), [])?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "javascript"]).await?;
+    term.skip_project().await;
+    term.type_keys("observe the helper\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let code = format!("run({exe}, ['--ignored','--exact','notebook::held_job'])");
+    let args = json!({"action":"eval", "code":code, "description":"Observe child"});
+    let call = json!({"type":"function_call","call_id":"job","name":"javascript","arguments":args.to_string()});
+    send(&mut ws, done("job", json!([call]))).await;
+    let path = dir.path().join("held.pid");
+    wait_for_file(&path).await?;
+    let pid = fs::read_to_string(path)?;
+    term.until_visible("▸ JavaScript").await;
+    term.click_label("▸ JavaScript");
+    term.until_visible("Processes (").await;
+    term.click_label("Processes (");
+    term.until_visible(&pid).await;
+    drop(gate);
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("child exited"))).await;
+    term.until_visible("Worked for").await;
+    term.until_visible("· sampled").await;
+    assert!(term.screen().contains(&pid), "{}", term.screen());
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await
+}

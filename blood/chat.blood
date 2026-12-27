@@ -104,6 +104,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
         resume_notebooks(mut saved, d.modes)
         let feed = ChatFeed {}
         let archive: Vec<SavedSheet> = []
+        let commands: Vec<[u8; 32]> = []
         for _ in d.modes.modes { archive.push(SavedSheet {}) }
         replay(saved.record.dir, |entry, _| {
             match entry.role {
@@ -135,6 +136,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
                         archive_sheet(mut archive[i], entry)
                         break
                     }
+                    commands.push(std.crypto.sha256(entry.command))
                     feed_start(mut feed, "", label, entry.text, entry.command)
                     feed_complete(mut feed, "", entry.text, entry.output, .None)
                 }
@@ -142,6 +144,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
             }
             true
         })?
+        replay_samples(mut feed, saved.record.dir, commands)
         ensure_sheets(mut s, d.modes)
         for i in 0..archive.len() { s.sheets[i].saved = archive[i].clone() }
         if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {

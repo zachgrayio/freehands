@@ -7,13 +7,13 @@ priv struct ProcessPage {
     priv active: bool = false
     priv scroll: u64 = 0
     priv height: u64 = 1
-    priv current: Option<Running> = .None
+    priv current: Vec<Running> = []
     priv history: std.VecDeque<Running> = std.VecDeque.new()
 }
 
 priv fn observe_foreground(mut page: ProcessPage, move report: Running) {
-    if !report.finished { page.current = .Some(move report); return }
-    page.current = .None
+    page.current.retain(|r| r.id != report.id)
+    if !report.finished { page.current.push(move report); return }
     if page.history.len() >= 32 { let _ = page.history.pop_back() }
     page.history.push_front(move report)
 }
@@ -49,7 +49,7 @@ priv fn process_lines(task: Running, mut rows: Vec<str>) {
 
 priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let lines: Vec<str> = []
-    if page.current is .Some(active) { process_lines(active, mut lines) }
+    for active in page.current { process_lines(active, mut lines) }
     if !page.active {
         for i in 0..page.history.len() { process_lines(page.history.get(i) ?? continue, mut lines) }
     }

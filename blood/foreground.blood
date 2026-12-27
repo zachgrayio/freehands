@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct Running {
+    priv id: str = ""
     priv command: str
     priv finished: bool = false
     priv report: ProcessReport = ProcessReport { cpu: .None, ram: .None }

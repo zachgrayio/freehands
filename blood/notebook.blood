@@ -105,13 +105,16 @@ priv fn tool_title(text: str) -> str {
 }
 
 priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0, fresh: bool = true, cache: Option<str> = .None) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
-    if jobs.editor is .Some(u) && u.console {
-        let sink = u.out.share()
+    if move watch_feed(jobs) is .Some(view) {
+        let WatchFeed { sid, sink } = move view
         defer std.sync.Sink.release(move sink)
+        let id = "${sid}:${std.path.file_name_in(std.path.host_flavor(), output) ?? fail WireError.Invalid}"
         let (done, _) = submit_watched(mut jobs, mut worker, p, cwd, session, cell, output, deadline, fresh, { sample =>
             // Only the final sample is mandatory. Never block the supervisor
             // while a process is alive and producing output.
-            let event = TurnEvent.Foreground { sample: sample.clone() }
+            let update = sample.clone()
+            update.id = id.clone()
+            let event = TurnEvent.Foreground { sample: move update }
             if sample.finished { return sink.send(move event) is .Err(_) }
             let _ = sink.try_send(move event)
             false

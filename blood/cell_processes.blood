@@ -1,0 +1,98 @@
+/// ui/chat/feed/fold/processes.rs. Reporting carries no worker/OS handles.
+/// An isolated inspection can update its own row but not the live editor.
+namespace freehands
+
+priv linear struct WatchFeed { priv sid: str, priv sink: std.sync.Sink<TurnEvent> }
+
+priv fn watch_feed(jobs: Jobs) -> Option<WatchFeed> {
+    if jobs.monitor is .Some(m) { return .Some(WatchFeed { sid: m.sid.clone(), sink: m.sink.share() }) }
+    if jobs.editor is .Some(u) && u.console { return .Some(WatchFeed { sid: u.sid.clone(), sink: u.out.share() }) }
+    .None
+}
+
+priv fn release_feed(move watch: Option<WatchFeed>) {
+    if move watch is .Some(m) {
+        let WatchFeed { sink, .. } = move m
+        std.sync.Sink.release(move sink)
+    }
+}
+
+priv fn feed_sample(mut f: ChatFeed, id: str, report: ProcessReport) {
+    for (key, index) in f.running {
+        if key == id { f.cells[index].resources = .Some(report.clone()); return }
+    }
+}
+
+priv fn member_name(image: str) -> str {
+    let path = image.replace("\\", "/")
+    let name = if (try path.rfind("/")).ok() is .Some(i) { path[i+1..path.len()].clone() } else { path }
+    if name.is_empty() { "process" } else { single(name) }
+}
+
+priv fn member_label(m: ProcessInfo) -> str {
+    let name = member_name(m.image)
+    if m.command is .Some(text) && !text.is_empty() {
+        if text == "[arguments hidden]" { return "$name $text" }
+        return single(text)
+    }
+    name
+}
+
+priv fn member_metrics(m: ProcessInfo, room: u64) -> str {
+    let duration = if m.duration_s is .Some(n) { " ${std.text.fmt_f64_fixed_ties_even(n, 1)}s" } else { "" }
+    if room >= 30 && (m.cpu is .Some(_) || m.bytes is .Some(_)) {
+        let ram = if m.bytes is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1048576.0, 1)} MiB" } else { "—" }
+        return "  CPU ${utilization(m.cpu)}  RAM $ram$duration"
+    }
+    if room >= 7 { duration } else { "" }
+}
+
+priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str>) {
+    let n = std.num.min(MEMBER_LIMIT, r.members.len())
+    if n == 0 { return }
+    let active = 0u64
+    for i in 0..n { if r.members[i].running { active += 1 } }
+    let mark = if open { "▾" } else { "▸" }
+    let detail = if active > 0 { " · $active running" } else if open { " · sampled" } else { "" }
+    rows.push("  │  $mark Processes ($n)$detail")
+    if !open { return }
+    // Sort indices, not argv. Looking only backwards for the most recent
+    // parent birth both disambiguates PID reuse and excludes cycles.
+    let order: Vec<u64> = []
+    let children: Vec<Vec<u64>> = [[]]
+    for i in 0..n { order.push(i); children.push([]) }
+    order.sort_by(|a,b| if r.members[a].created == r.members[b].created { r.members[a].pid.cmp(r.members[b].pid) }
+        else { r.members[a].created.cmp(r.members[b].created) })
+    for i in 0..n {
+        let child = r.members[order[i]]
+        let parent = n
+        if child.parent is .Some(pid) && pid != child.pid {
+            let prev = i
+            while prev > 0 {
+                prev -= 1
+                if r.members[order[prev]].pid == pid { parent = prev; break }
+            }
+        }
+        children[parent].push(i)
+    }
+    let stack: Vec<(u64, str, bool)> = [(n, "", true)]
+    while !stack.is_empty() {
+        let (i, indent, last) = stack.pop() ?? break
+        if i < n {
+            let m = r.members[order[i]]
+            let edge = if last { "└─" } else { "├─" }
+            let state = if m.running { "●" } else { " " }
+            let start = "  │  $indent$edge $state ${m.pid}  "
+            let space = width.saturating_sub(std.text.str_width(start))
+            let metrics = member_metrics(m, space.saturating_sub(12))
+            let label = ui.tokens.fit(member_label(m), space.saturating_sub(std.text.str_width(metrics)), .Right)
+            rows.push("$start$label$metrics")
+            if indent.len() < 64 { indent.push(if last { "   " } else { "│  " }) }
+        }
+        let j = children[i].len()
+        while j > 0 {
+            j -= 1
+            stack.push((children[i][j], indent.clone(), j + 1 == children[i].len()))
+        }
+    }
+}

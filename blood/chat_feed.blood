@@ -5,6 +5,8 @@ namespace freehands
 priv enum FeedRow { Help, Answer { text: str, body: Body }, Patch { index: u64 }, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
+    priv resources: Option<ProcessReport> = .None
+    priv processes: bool = false
     priv group: Option<u64>
     priv mode: str
     priv title: str
@@ -23,7 +25,7 @@ priv struct FeedCell {
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Processes, Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
@@ -181,6 +183,9 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
         let number = if c.number is .Some(n) { "[$n]" } else { "" }
         let kind = if c.isolated { " · isolated" } else { "" }
         let status = if c.status.is_empty() { "" } else { "  ${c.status}" }
+        if c.resources is .Some(report) && (report.cpu is .Some(_) || report.ram is .Some(_)) {
+            status.push("  CPU ${utilization(report.cpu)}  RAM ${utilization(report.ram)}")
+        }
         let title = " $mark ${c.mode} ${grid_fit(number, 5, false)}   ${c.label}$kind"
         let room = width.saturating_sub(std.text.str_width(status))
         if room < 12 { rows.push(ui.tokens.fit(title, width, .Right)) }
@@ -205,6 +210,10 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
     else {
         if !notebook && !c.body.is_empty() { rows.push("  │  Output") }
         cell_preview(c.body, inner, c.result_all, index, false, mut rows, mut hits)
+    }
+    if c.resources is .Some(report) && !report.members.is_empty() {
+        hits.push(FeedHit { row: rows.len(), index, action: .Processes })
+        draw_members(report, c.processes, width, mut rows)
     }
     if notebook { rows.push("") }
 }
@@ -300,6 +309,7 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                     }
                     f.cells[i].grid = page
                 }
+                .Processes => { f.cells[i].processes = !f.cells[i].processes; f.reveal = .Some(i) }
                 .Restore { .. } => continue
                 .Patch => {
                     f.diffs[i].expanded = !f.diffs[i].expanded

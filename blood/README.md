@@ -260,6 +260,10 @@ On Unix each job has a `--internal-job` supervisor with the same stdin lease,
 startup and completion frames, timeout grace and child accounting as the
 reference. Linux also adopts detached descendants. Windows uses the runtime's
 Job Object. Completed jobs append `notebook_job` events to `events.jsonl`.
+Click **Processes** in an expanded command to see the sampled tree. The last
+sample stays with the cell, even for parallel inspections that finish out of
+order. A resumed session shows executable names without argument lists.
+The saved command itself is still part of the journal.
 Foreground workers use separate leases and helper checks. Linux uses a
 subreaper, Darwin uses the supervisor control socket and kqueue, and Windows
 uses pinned Job Object members. Background job history includes sampled CPU,
