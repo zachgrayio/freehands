@@ -44,6 +44,7 @@ priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.s
                 if (try checked_process(cmd, "Browser")) is .Ok { continue }
                 .BrowserError
             }
+            .Document { root, name } if picture_kind(name) => .Picture { id: req.id, bitmap: read_picture(root, name) }
             .Document { root, name } => .Document { id: req.id, body: load_document(root, name) }
             .Git { index, repo, update } => .GitPatch { id: req.id, index, text: git_patch(repo, update) ?? "" }
             .Rows { request } => .Rows { id: req.id, reply: try read_grid(request) }

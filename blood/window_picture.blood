@@ -1,0 +1,74 @@
+/// A single texture for the visible document. On a pan, upload just the
+/// clipped source pixels, never the scaled canvas. Include the stable tab ID
+/// because every reader starts its own document counter at one.
+namespace freehands
+
+@derive(Copy, Eq)
+priv struct TextureKey {
+    priv tab: u64
+    priv request: u64
+    priv left: u64
+    priv top: u64
+    priv width: u64
+    priv height: u64
+}
+
+priv struct WindowPicture {
+    priv key: Option<TextureKey> = .None
+    priv handle: ui.ImageId = ui.ImageId.none()
+}
+
+@derive(Copy)
+priv struct TexturePlacement {
+    priv handle: ui.ImageId
+    priv left: f32
+    priv top: f32
+    priv width: f32
+    priv height: f32
+}
+
+priv fn source_region(a: Axis, size: u64) -> (u64,u64) {
+    let start = (a.offset*size)/a.extent
+    let end = ((a.offset + a.size)*size+a.extent-1)/a.extent
+    (start, end-start)
+}
+
+priv fn release_picture(mut sh: ui.Window, mut img: WindowPicture) needs { ui.WindowHost } {
+    if !img.handle.is_none() { sh.release_image(img.handle) }
+    img.handle = ui.ImageId.none()
+    img.key = .None
+}
+
+priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, tab: WindowTab, step: f32) -> Option<TexturePlacement> needs { ui.WindowHost } {
+    if tab.panel.app.chat.viewer is .Some(doc) && doc.picture is .Some(p) && p.x.size > 0 && p.y.size > 0 {
+        let sw = p.source.w.to_u64()
+        let sy = p.source.h.to_u64()
+        let (left,width) = source_region(p.x, sw)
+        let (top,height) = source_region(p.y, sy)
+        let key = TextureKey { tab: tab.id, request: doc.id, left, top, width, height }
+        if img.key != .Some(key) {
+            release_picture(mut sh, mut img)
+            let rgba = p.source.pixels.view_of()
+            if sw == width { img.handle = sh.upload_image(rgba[top*sw*4..(top+height)*sw*4], width, height) }
+            else {
+                let clip = Vec.with_capacity_u8(width*height*4)
+                for y in top..top+height {
+                    let at = (y*sw+left)*4
+                    clip.push_bytes(rgba[at..at+width*4])
+                }
+                img.handle = sh.upload_image(clip.view_of(), width, height)
+            }
+            if img.handle.is_none() { return .None }
+            img.key = .Some(key)
+        }
+        return .Some(TexturePlacement { handle: img.handle, left: p.x.start.to_f32(), top: step+p.y.start.to_f32(), width: p.x.size.to_f32(), height: p.y.size.to_f32() })
+    }
+    .None
+}
+
+priv fn draw_texture(mut view: ui.View<u8>, pos: TexturePlacement) {
+    let pad = ui.Insets { left: pos.left, top: pos.top, right: 0.0, bottom: 0.0 }
+    view.col("preview", ui.Box { w: .Fill, h: .Fill, pad }) { mut view =>
+        view.image("pixels", ui.Size { w: pos.width, h: pos.height }, pos.handle)
+    }
+}

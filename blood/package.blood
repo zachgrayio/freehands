@@ -27,5 +27,8 @@ Package {
         Dep { name: "ui.tokens" }
         Dep { name: "md" }
         Dep { name: "syntax" }
+        Dep { name: "image" }
+        Dep { name: "svg" }
+        Dep { name: "xml" }
     ]
 }

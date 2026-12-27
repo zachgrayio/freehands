@@ -1,0 +1,223 @@
+/// ui/chat/feed/images and images/decode. Decode only user-selected files
+/// under the trusted root, on the same bounded reader as Markdown pages.
+namespace freehands
+
+priv fn picture_kind(path: str) -> bool {
+    let i = path.rfind(".") ?? return false
+    match path[i+1..path.len()].lower() { "png" | "jpg" | "jpeg" | "webp" | "svg" => true, _ => false }
+}
+
+priv fn read_picture(root: str, name: str) -> Option<image.Image> needs { std.sys.Fs, std.os.Libc } {
+    let vector = name.lower().ends_with(".svg")
+    let bytes = read_local(root, name, if vector { 512 << 10 } else { 8 << 20 }) ?? return .None
+    decode_picture(bytes.view_of(), vector)
+}
+
+/// The rasterizer is deliberately permissive about incomplete XML. Require
+/// one closed SVG root, bounded nesting, and no document declarations.
+priv fn preview_svg(bytes: [u8]) -> bool {
+    let scanner = xml.Scanner.new()
+    scanner.try_push(bytes) ?? return false
+    scanner.finish()
+    let parents: Vec<xml.Token> = []
+    let nodes = 0u64
+    loop {
+        let step = scanner.next() ?? return false
+        let token = match step {
+            .NeedMore => return false
+            .Eof => return nodes > 0 && parents.is_empty()
+            .Token { token } => token
+        }
+        let data = scanner.buffer()
+        match token.kind {
+            .Declaration => return false
+            .Text | .Cdata if parents.is_empty() => {
+                let value = std.bytes.to_str(token.content(data)) ?? return false
+                if !value.trim().is_empty() { return false }
+            }
+            .StartTag | .EmptyTag => {
+                if parents.is_empty() && (nodes != 0 || !token.named(data, "svg")) { return false }
+                if nodes >= 32768 || parents.len() >= 64 || token.named(data, "feTurbulence") || token.named(data, "feConvolveMatrix") { return false }
+                nodes += 1
+                if token.kind is .StartTag { parents.push(token) }
+            }
+            .EndTag => {
+                let open = parents.pop() ?? return false
+                if !std.bytes.eq(open.qualified(data), token.qualified(data)) { return false }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn decode_picture(bytes: [u8], vector: bool) -> Option<image.Image> {
+    if vector {
+        // The pure Blood parser has no filesystem or network capabilities.
+        // Its bounded scanner charges repeated use, layers and path expansion.
+        if bytes.len > 512 << 10 { return .None }
+        if !preview_svg(bytes) { return .None }
+        let view = svg.probe_svg_viewport(bytes, 0, 0) ?? return .None
+        if view.width > 8192 || view.height > 8192 || view.width * view.height > 16 << 20 { return .None }
+        let canvas = svg.render(bytes, view.width, view.height) ?? return .None
+        let svg.Surface { width, height, pixels } = move canvas
+        return .Some(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels })
+    }
+    if bytes.len > 8 << 20 { return .None }
+    let limits = image.Caps { max_pixels: 16 << 20 }
+    let header = image.probe(bytes, limits) ?? return .None
+    if header.w > 8192 || header.h > 8192 { return .None }
+    match header.format {
+        .Png | .Jpeg | .Webp => (try image.decode(bytes, limits)).ok()
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Axis {
+    priv start: u64 = 0
+    priv size: u64 = 0
+    priv offset: u64 = 0
+    priv extent: u64 = 0
+    priv pan: i64 = 0
+    priv limit: i64 = 0
+}
+
+/// Keep only the intersection of the projected source with the viewport.
+/// The zoomed canvas itself is never allocated, even at 400%.
+priv fn picture_axis(source: u64, viewport: u64, scale: f64, pan: i64) -> Axis {
+    let extent = std.num.max(1u64, std.f64.round(source.to_f64() * scale).to_u64())
+    let size = std.num.min(viewport, extent)
+    let excess = extent - size
+    let limit = ((excess + 1)/2).to_i64()
+    let shift = std.num.clamp(pan, -limit, limit)
+    let offset = std.num.clamp((excess/2).to_i64() + shift, 0, excess.to_i64()).to_u64()
+    Axis { start: (viewport - size)/2, size, offset, extent, pan: shift, limit }
+}
+
+priv struct Picture {
+    priv source: image.Image
+    priv zoom: u64 = 0
+    priv fit: u64 = 100
+    priv x: Axis = Axis {}
+    priv y: Axis = Axis {}
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv pressed: Option<(u32,u32)> = .None
+    priv controls: Vec<(u64,u64,u32)> = []
+}
+
+priv fn project_picture(mut p: Picture, width: u64, height: u64) {
+    p.width = width
+    p.height = height
+    let fit = std.num.min(width.to_f64()/p.source.w.to_f64(), height.to_f64()/p.source.h.to_f64())
+    p.fit = std.num.clamp(std.f64.round(100.0*fit).to_u64(), 1, 65535)
+    let scale = if p.zoom == 0 { fit } else { p.zoom.to_f64()/100.0 }
+    p.x = picture_axis(p.source.w.to_u64(), width, scale, p.x.pan)
+    p.y = picture_axis(p.source.h.to_u64(), height, scale, p.y.pan)
+}
+
+priv fn picture_percent(p: Picture) -> str { if p.zoom == 0 { "Fit ${p.fit}%" } else { "${p.zoom}%" } }
+
+priv fn picture_key(mut p: Picture, code: u32) {
+    let dx = std.num.max(24u64, p.width/8).to_i64()
+    let dy = std.num.max(24u64, p.height/8).to_i64()
+    if code == terminal.KEY_LEFT { p.x.pan -= dx }
+    if code == terminal.KEY_RIGHT { p.x.pan += dx }
+    if code == terminal.KEY_UP { p.y.pan -= dy }
+    if code == terminal.KEY_DOWN { p.y.pan += dy }
+    if code == terminal.KEY_PAGE_UP { p.y.pan -= std.num.max(24u64, p.height/2).to_i64() }
+    if code == terminal.KEY_PAGE_DOWN { p.y.pan += std.num.max(24u64, p.height/2).to_i64() }
+    if code == terminal.KEY_HOME || code == 48 || code == 49 { p.x.pan = 0; p.y.pan = 0 }
+    if code == 48 { p.zoom = 0 }
+    if code == 49 { p.zoom = 100 }
+    if code == 43 || code == 61 || code == 45 || code == 95 {
+        let larger = code == 43 || code == 61
+        let current = if p.zoom == 0 { p.fit } else { p.zoom }
+        let next = if larger { 400u64 } else { 25u64 }
+        for stop in [25u64, 33, 50, 67, 75, 100, 125, 150, 200, 250, 300, 400] {
+            if larger && stop > current { next = stop; break }
+            if !larger && stop < current { next = stop }
+        }
+        let ratio = next.to_f64()/current.to_f64()
+        p.x.pan = std.f64.round(p.x.pan.to_f64()*ratio).to_i64()
+        p.y.pan = std.f64.round(p.y.pan.to_f64()*ratio).to_i64()
+        p.zoom = next
+    }
+    project_picture(mut p, p.width, p.height)
+}
+
+priv fn picture_sample(p: Picture, x: u64, y: u64, bg: tui.Color) -> tui.Color {
+    if x < p.x.start || x >= p.x.start+p.x.size || y < p.y.start || y >= p.y.start+p.y.size { return bg }
+    let w = p.source.w.to_u64()
+    let sx = (x-p.x.start+p.x.offset)*w/p.x.extent
+    let sy = (y-p.y.start+p.y.offset)*p.source.h.to_u64()/p.y.extent
+    let at = (sy*w+sx)*4
+    let rgba = p.source.pixels.view_of()
+    let rgb = tui.Color.rgb(rgba[at], rgba[at+1], rgba[at+2])
+    if rgba[at+3] == 255 { rgb } else { tui.Color.tint(bg, rgb, rgba[at+3]) }
+}
+
+priv fn picture_input(mut p: Picture, ev: terminal.Event) {
+    if ev is .Key { kind, code, .. } && kind != terminal.KEY_RELEASE { picture_key(mut p, code) }
+    if ev is .Mouse { button, row, col, kind, mods, .. } {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        let shift = (mods & terminal.MOD_SHIFT) != 0
+        let code = if kind == terminal.MOUSE_SCROLL_UP { if ctrl { 43u32 } else if shift { terminal.KEY_LEFT } else { terminal.KEY_UP } }
+            else if kind == terminal.MOUSE_SCROLL_DOWN { if ctrl { 45u32 } else if shift { terminal.KEY_RIGHT } else { terminal.KEY_DOWN } }
+            else if kind == terminal.MOUSE_SCROLL_LEFT { terminal.KEY_LEFT }
+            else if kind == terminal.MOUSE_SCROLL_RIGHT { terminal.KEY_RIGHT }
+            else { 0u32 }
+        if code != 0 { picture_key(mut p, code); return }
+        let old = p.pressed.take()
+        if row == 0 && button == 0 {
+            for (left, right, key) in p.controls {
+                if col.to_u64() < left || col.to_u64() >= right { continue }
+                if kind == terminal.MOUSE_PRESS { p.pressed = .Some((col,key)) }
+                if kind == terminal.MOUSE_RELEASE && old == .Some((col,key)) { picture_key(mut p, key); return }
+            }
+        }
+    }
+}
+
+priv fn picture_heading(mut p: Picture, cols: u64, name: str) -> str {
+    p.controls.clear()
+    let title = " $name"
+    let label = picture_percent(p)
+    let right = "[-] $label [+] [Fit] [100%]"
+    let len = std.text.str_width(title)
+    if len + right.len() + 3 >= cols { return title }
+    let x = cols - right.len() - 1
+    p.controls.push((x,x+4,45))
+    let plus = x + 4 + label.len()
+    p.controls.push((plus,plus+4,43))
+    p.controls.push((plus+4,plus+10,48))
+    p.controls.push((plus+10,plus+17,49))
+    "$title${" ".repeat(x-len)}$right"
+}
+
+/// Portable terminal fallback: the same logical 10×20 pixel cells as
+/// ratatui-image's halfblock picker. Desktop uses a real texture instead.
+priv fn paint_picture(mut p: Picture, name: str, t: tui.Theme, mut v: tui.View<TurnEvent>, metrics: Option<tui.gpu.Options>) {
+    let cols = v.width().to_u64()
+    let rows = v.height().to_u64().saturating_sub(2)
+    if metrics is .Some(m) { project_picture(mut p, (cols.to_f32()*m.width).to_u64(), (rows.to_f32()*m.height).to_u64()) }
+    else { project_picture(mut p, cols*10, rows*20) }
+    let title = picture_heading(mut p, cols, name)
+    v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
+        v.text_untrusted(title, width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
+        if metrics is .Some(_) { v.spacer(.Fill, .Fixed { cells: rows.to_u16() }) }
+        else {
+            for y in 0..rows {
+                v.rich(width: .Fill) { mut v =>
+                    for x in 0..cols {
+                        let upper = picture_sample(p, x*10+5, y*20+5, t.base)
+                        let lower = picture_sample(p, x*10+5, y*20+15, t.base)
+                        v.span("▀", tui.Style { foreground: upper, background: lower })
+                    }
+                }
+            }
+        }
+        let extra = if p.x.limit > 0 || p.y.limit > 0 { "  ·  ↑↓←→/scroll pan" } else { "" }
+        v.text(" Esc close  ·  +/- zoom  ·  0 fit  ·  1 100%$extra", foreground: t.quiet.foreground)
+    }
+}

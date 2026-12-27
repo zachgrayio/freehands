@@ -22,6 +22,7 @@ priv enum TurnEvent {
     Page { id: u64, page: ContextView },
     Rows { id: u64, reply: Result<GridReply, std.sys.IoError> },
     BrowserError,
+    Picture { id: u64, bitmap: Option<image.Image> },
     Document { id: u64, body: Option<Body> },
     GitPatch { id: u64, index: u64, text: str },
     Compared { id: u64, result: Result<str, std.sys.IoError> },

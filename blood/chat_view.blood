@@ -50,6 +50,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Rows { id, reply } => show_grid(mut s, id, move reply)
         .Page { id, page } => show_page(mut s, id, move page)
         .BrowserError => s.notice = "Cannot open browser"
+        .Picture { id, bitmap } => show_picture(mut s, id, move bitmap)
         .Document { id, body } => show_document(mut s, id, move body)
         .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
         .Compared { id, result } => {
@@ -131,7 +132,7 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false) needs { std.sys.Clock } {
+priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { std.sys.Clock } {
     let elapsed: Option<u64> = .None
     if s.started is .Some(start) {
         let age = v.now().saturating_sub(start)
@@ -143,7 +144,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     s.height = v.height().to_u64()
     if s.viewer.take() is .Some(page) {
         let doc = page
-        draw_document(mut doc, appearance(s.theme, v.color_depth()), mut v)
+        draw_document(mut doc, appearance(s.theme, v.color_depth()), mut v, metrics)
         s.viewer = .Some(move doc)
         return
     }

@@ -18,6 +18,7 @@ priv struct ChatWindow {
     priv sidebar: SidebarRail = SidebarRail {}
     priv font: u8 = 15
     priv advance: f32 = 0.0
+    priv image: WindowPicture = WindowPicture {}
     priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
     priv title: str = ""
     priv theme: str = ""
@@ -108,20 +109,28 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     if w.rail != 0 {
         rail.paint_with_canvas(now, |mut v| { draw_nav(mut desk.nav, desk.selected, theme, mut v) }, |_, _, mut _| {})
     }
+    let placement: Option<TexturePlacement> = .None
     if right != 0 && idx is .Some(i) {
         let tab = desk.tabs.swap_remove(i) ?? return
-        rt.paint_with_canvas(now, |mut v| { draw_chat(tab.panel.app.editor, mut tab.panel.app.chat, mut v) }, |_, _, mut _| {})
+        rt.paint_with_canvas(now, |mut v| { draw_chat(tab.panel.app.editor, mut tab.panel.app.chat, mut v, false, .Some(metrics)) }, |_, _, mut _| {})
+        placement = upload_picture(mut sh, mut w.image, tab, metrics.height)
         desk.tabs.push_linear(move tab)
     } else {
         // Consume the old view's animation deadline even in narrow chooser mode.
         rt.paint_with_canvas(now, |mut v| { draw_welcome(desk.nav.error, theme, mut v) }, |_, _, mut _| {})
     }
+    if placement is .None && w.image.key is .Some(_) { release_picture(mut sh, mut w.image) }
     if w.title != rt.title { w.title = rt.title.clone(); let _ = sh.set_title(w.title) }
     scene.invalidate()
     let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
         view.row("window", ui.Box { w: .Fill, h: .Fill }) { mut view =>
             if w.rail > 0 { tui.gpu.draw(mut view, "sessions", rail.grid, metrics) }
-            if right > 0 { tui.gpu.draw(mut view, "chat", grid, metrics) }
+            if right > 0 && placement is .Some(pos) {
+                view.stack("document", ui.Box.fill()) { mut view =>
+                    tui.gpu.draw(mut view, "chat", grid, metrics)
+                    draw_texture(mut view, pos)
+                }
+            } else if right > 0 { tui.gpu.draw(mut view, "chat", grid, metrics) }
         }
     })
     let _ = sh.present(mut scene, kind, false)
@@ -266,6 +275,7 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
     let rt = desktop_runtime()
     let rail = desktop_runtime()
     let w = ChatWindow {}
+    defer release_picture(mut sh, mut w.image)
     let scene = ui.Scene.new<u8>(w.width, w.height)
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     loop {

@@ -1,0 +1,62 @@
+namespace freehands
+
+test "image viewer fills viewport zooms and pans" {
+    let red = tui.Color.rgb(255,0,0)
+    let blue = tui.Color.rgb(0,0,255)
+    let bg = tui.Color.default()
+    let pixels: Vec<u8> = []
+    for i in 0..20000 {
+        if i%200 < 100 { pixels.push_bytes([255u8,0,0,255]) }
+        else { pixels.push_bytes([0u8,0,255,255]) }
+    }
+    let img = image.Image { w: 200, h: 100, pixels }
+    let bytes = image.png_encode(img)?
+    let decoded = decode_picture(bytes.view_of(), false) ?? fail std.NotFound {}
+    let p = Picture { source: move decoded }
+    project_picture(mut p, 600, 280)
+    assert picture_percent(p) == "Fit 280%"
+    assert picture_sample(p,105,145,bg) == red && picture_sample(p,505,145,bg) == blue
+    picture_key(mut p,49)
+    assert picture_percent(p) == "100%" && picture_sample(p,105,145,bg) == bg
+    assert picture_sample(p,255,145,bg) == red && picture_sample(p,355,145,bg) == blue
+    for _ in 0..7 { picture_key(mut p,43) }
+    assert picture_percent(p) == "400%"
+    for _ in 0..4 { picture_key(mut p,terminal.KEY_LEFT) }
+    assert picture_sample(p,305,145,bg) == red
+    for _ in 0..8 { picture_key(mut p,terminal.KEY_RIGHT) }
+    assert picture_sample(p,305,145,bg) == blue
+    picture_key(mut p,48)
+    assert picture_percent(p) == "Fit 280%" && p.x.pan == 0 && p.y.pan == 0
+}
+
+test "SVG uses intrinsic dimensions and rejects oversized previews and disallowed filters" {
+    let v = decode_picture("<svg viewBox='0 0 30 20'><rect width='30' height='20' fill='#ff0000'/></svg>", true) ?? fail std.NotFound {}
+    assert v.w == 30 && v.h == 20 && v.pixels[0] == 255 && v.pixels[3] == 255
+    assert decode_picture("<svg width='8193' height='1'/>", true) is .None
+    assert decode_picture("<svg><feTurbulence/></svg>", true) is .None
+    assert decode_picture("<svg><feConvolveMatrix/></svg>", true) is .None
+    assert !preview_svg("<svg><rect></svg>") && !preview_svg("<svg/><svg/>")
+    let deep = "<svg>".repeat(65)
+    deep.push("</svg>".repeat(65))
+    assert !preview_svg(deep)
+    assert decode_picture("<svg>", true) is .None && decode_picture("not a PNG", false) is .None
+}
+
+test "image title hits commit on matching release and only visible pixels upload" {
+    let p = Picture { source: image.Image { w: 200, h: 100, pixels: [] } }
+    project_picture(mut p, 600, 280)
+    let title = picture_heading(mut p, 60, "split.png")
+    let native = title.find("100%")?
+    picture_input(mut p, drawer_mouse(native.to_u32(),0,terminal.MOUSE_PRESS))
+    picture_input(mut p, drawer_mouse(native.to_u32(),1,terminal.MOUSE_RELEASE))
+    assert p.zoom == 0
+    picture_input(mut p, drawer_mouse(native.to_u32(),0,terminal.MOUSE_PRESS))
+    picture_input(mut p, drawer_mouse(native.to_u32(),0,terminal.MOUSE_RELEASE))
+    assert p.zoom == 100 && source_region(p.x, 200) == (0u64,200u64)
+    for _ in 0..7 { picture_key(mut p,43) }
+    assert source_region(p.x,200) == (25u64,150u64)
+    for _ in 0..4 { picture_key(mut p,terminal.KEY_RIGHT) }
+    assert source_region(p.x,200) == (50u64,150u64)
+    project_picture(mut p, 0, 0)
+    assert p.x.size == 0 && p.y.size == 0
+}

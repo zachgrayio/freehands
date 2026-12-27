@@ -5,6 +5,7 @@ namespace freehands
 priv struct DocumentView {
     priv id: u64
     priv name: str
+    priv picture: Option<Picture> = .None
     priv body: Body = Body {}
     priv loading: bool = true
     priv width: u64 = 0
@@ -23,6 +24,18 @@ priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
     s.viewer = .Some(move doc)
 }
 
+priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>) {
+    let doc = s.viewer.take() ?? return
+    if doc.id == id && doc.loading {
+        doc.loading = false
+        match move bitmap {
+            .Some(img) => doc.picture = .Some(Picture { source: move img })
+            .None => doc.body = Body { text: "Cannot preview image." }
+        }
+    }
+    s.viewer = .Some(move doc)
+}
+
 priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
     doc.page = height.saturating_sub(2)
     if doc.loading { return }
@@ -36,7 +49,13 @@ priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
     doc.top = std.num.min(doc.top, doc.rows.len().saturating_sub(doc.page))
 }
 
-priv fn draw_document(mut doc: DocumentView, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+priv fn draw_document(mut doc: DocumentView, t: tui.Theme, mut v: tui.View<TurnEvent>, metrics: Option<tui.gpu.Options>) {
+    if doc.picture.take() is .Some(img) {
+        let p = img
+        paint_picture(mut p, doc.name, t, mut v, metrics)
+        doc.picture = .Some(move p)
+        return
+    }
     document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
     v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
         v.text_untrusted(" ${doc.name}", width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
@@ -129,6 +148,11 @@ priv fn viewer_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool
     } else if ev is .Mouse { kind, .. } {
         if kind == terminal.MOUSE_SCROLL_UP { doc.top = doc.top.saturating_sub(3) }
         if kind == terminal.MOUSE_SCROLL_DOWN { doc.top = doc.top.saturating_add(3) }
+    }
+    if doc.picture.take() is .Some(img) {
+        let p = img
+        picture_input(mut p, ev)
+        doc.picture = .Some(move p)
     }
     s.viewer = .Some(move doc)
     true
