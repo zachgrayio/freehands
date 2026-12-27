@@ -35,7 +35,7 @@ priv struct SocketState {
     priv first: Option<u64> = .None
 }
 
-priv fn api_call(mut conn: ResponseSocket, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> Vec<Segment> needs { rustls.Native,
+priv fn api_call(pool: PlanPool, mut conn: ResponseSocket, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> Vec<Segment> needs { rustls.Native, std.sys.Dns,
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Fs, std.sys.Process,
 } fails { ModelError } {
     let now = std.sys.Clock.now()
@@ -48,7 +48,18 @@ priv fn api_call(mut conn: ResponseSocket, mut socket_state: SocketState, jobs: 
     let idle = if reused { now.saturating_sub(socket_state.last) / 1_000_000 } else { 0u64 }
     if !reused { socket_state.opened = now }
     defer { socket_state.last = std.sys.Clock.now() }
-    try { socket_response(mut conn, body, jobs, mut socket_state, parent, quiet)? } catch {
+    if conn.post {
+        if !parent.is_empty() || socket_state.steer is .Some(_) { fail ModelError.Correlation }
+        if conn.fallback_notice {
+            conn.fallback_notice = false
+            steering_window(jobs, false, "WebSocket unavailable; using HTTP/2. Messages will queue for the next step.")
+        }
+        let url = http.parse_url("$API_BASE/responses") ?? fail ModelError.Connect
+        return post_response(pool, url, r.meta.id, conn.token, body, jobs, mut socket_state, quiet)?
+    }
+    let ws = match move conn.channel.take() { .Some(active) => move active, .None => fail ModelError.Connect }
+    defer { if move std.mem.replace(mut conn.channel, .Some(move ws)) is .Some(old) { abort_ws(move old) } }
+    try { socket_response(mut ws, conn.identity is .Some(_), body, jobs, mut socket_state, parent, quiet)? } catch {
         ModelError.Closed { code } => {
             let age = std.sys.Clock.now().saturating_sub(socket_state.opened) / 1_000_000
             let phase = if socket_state.received { "streaming" } else { "waiting" }

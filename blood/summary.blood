@@ -2,19 +2,19 @@
 /// transport but never its parent, tools, streamed UI or visible context.
 namespace freehands
 
-priv fn summary_body(meta: Meta, prompt: str, cap: u64, plan: bool = false) -> str {
+priv fn summary_body(meta: Meta, prompt: str, cap: u64, plan: bool = false, post: bool = false) -> str {
     let item = message("user", prompt)
-    let lane = if plan { "" } else { r#""stream_id":"main","# }
+    let wire = wire_fields(plan, post)
     let ceiling = if plan { "" } else { "\"max_output_tokens\":$cap," }
     """
-    {"type":"response.create",$lane"store":false,"include":["reasoning.encrypted_content"],
+    {$wire"store":false,"include":["reasoning.encrypted_content"],
      "prompt_cache_key":${std.json.encode(meta.id)},"model":${std.json.encode(meta.model)},
      "instructions":${std.json.encode(SUMMARY_INSTRUCTIONS)},"reasoning":{"effort":${std.json.encode(meta.effort)}},
      "tools":[],"parallel_tool_calls":true,$ceiling"input":[${std.json.encode(item)}]}
     """
 }
 
-priv fn summarize(endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs: Jobs, r: Recording, mut usage: UsageTotals,
+priv fn summarize(pool: PlanPool, endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs: Jobs, r: Recording, mut usage: UsageTotals,
     mut conn: ResponseSocket, mut state: SocketState, mut source: SummaryPrompt) -> Option<str> needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
@@ -26,8 +26,8 @@ priv fn summarize(endpoint: ApiEndpoint, window: u64, policy: ModelPolicy, jobs:
     loop {
         shrink_summary(mut source, limit)
         let cap = summary_cap(source.text, window) ?? return .None
-        let body = summary_body(r.meta, source.text, cap, conn.identity is .Some(_))
-        let segments = try { api_call(mut conn, mut state, jobs, r, body, "", true)? } catch {
+        let body = summary_body(r.meta, source.text, cap, conn.identity is .Some(_), conn.post)
+        let segments = try { api_call(pool, mut conn, mut state, jobs, r, body, "", true)? } catch {
             ModelError.Interrupted => fail ModelError.Interrupted
             ModelError.Auth { reason } if !state.refreshed => {
                 reconnect(mut conn, mut state, endpoint, r, .Some(reason))?
@@ -89,7 +89,7 @@ priv fn commit_summary(mut r: Recording, mut prefix: SavedPrefix, usage: UsageTo
     .Some(archive)
 }
 
-priv fn compact_local(endpoint: ApiEndpoint, budget: EditorBudget, context: LocalContext, policy: ModelPolicy, jobs: Jobs,
+priv fn compact_local(pool: PlanPool, endpoint: ApiEndpoint, budget: EditorBudget, context: LocalContext, policy: ModelPolicy, jobs: Jobs,
     mut r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut state: SocketState,
     forced: bool) -> bool needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc,
@@ -105,7 +105,7 @@ priv fn compact_local(endpoint: ApiEndpoint, budget: EditorBudget, context: Loca
     let notes: Vec<str> = []
     let failure = "Summary did not complete"
     for i in 0..plan.prompts.len() {
-        let text = summarize(endpoint, budget.window, policy, jobs, r, mut usage, mut conn, mut state, mut plan.prompts[i])? ?? break
+        let text = summarize(pool, endpoint, budget.window, policy, jobs, r, mut usage, mut conn, mut state, mut plan.prompts[i])? ?? break
         notes.push(text)
     }
     if stopping(jobs) { fail ModelError.Interrupted }

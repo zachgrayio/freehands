@@ -11,6 +11,7 @@ priv linear struct ActiveTurn {
 }
 
 priv linear struct TurnTask {
+    priv http_pool: PlanPool
     priv lane: Lane
     priv id: str
     priv done: std.sync.Sink<()>
@@ -30,7 +31,7 @@ priv fn join_turn(move run: ActiveTurn) -> Lane {
     lane
 }
 
-priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs { rustls.Native, std.sys.Dns,
+priv fn editor_turn(pool: PlanPool, mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     if stopping(jobs) { fail ModelError.Interrupted }
@@ -51,7 +52,10 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     save_meta(lane.record, lane.usage)?
     let bearer = credentials(d.endpoint, lane.record.meta.mode)?
     let conn = if move lane.socket.take() is .Some(old) {
-        if old.identity == bearer_id(bearer) { move old }
+        if old.identity == bearer_id(bearer) {
+            if old.post { old.token = bearer.token.clone() }
+            move old
+        }
         else {
             abort_socket(move old)
             authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)?
@@ -59,8 +63,9 @@ priv fn editor_turn(mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: E
     } else { authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)? }
     errdefer abort_socket(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
-    let result = run_model(d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
+    let result = run_model(pool, d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
     lane.books.notes.clear()
+    conn.token = ""
     let previous = std.mem.replace(mut lane.socket, .Some(move conn))
     if move previous is .Some(old) { abort_socket(move old) }
     result
@@ -79,7 +84,8 @@ priv fn return_peer(mut lane: Lane, mut jobs: Jobs) needs { std.sys.Clock, std.s
 priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
-    let TurnTask { lane, jobs, id, output, console, done, defaults, prompt } = move task
+    let TurnTask { http_pool, lane, jobs, id, output, console, done, defaults, prompt } = move task
+    defer close_plan_pool(move http_pool)
     defer std.sync.Sink.release(move done)
     defer std.sync.Sink.release(move output)
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
@@ -106,7 +112,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     jobs.next = lane.books.next_job
     let final_text = ""
     let reply = try {
-        let answer = editor_turn(mut lane, mut jobs, defaults, prompt)?
+        let answer = editor_turn(http_pool, mut lane, mut jobs, defaults, prompt)?
         if console && !answer.streamed { final_text = answer.answer }
         stop_reason(if answer.refused { "refusal" } else { "end_turn" })
     } catch {
@@ -114,6 +120,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         ModelError.Filtered => stop_reason("refusal")
         ModelError.Limit => stop_reason("max_tokens")
         ModelError.Steps => stop_reason("max_turn_requests")
+        ModelError.StreamEnd { reason, count } => .Err(RpcError { reason: end_message(reason, count) })
+        ModelError.Submission { bytes, elapsed, budget } => .Err(RpcError { reason: submission_message(bytes, elapsed, budget) })
         ModelError.Closed { .. } => .Err(RpcError { reason: "Model connection interrupted. Check completed work before resuming." })
         _ => .Err(RpcError { reason: "Turn failed. Check Freehands credentials, model and session logs." })
     }
@@ -180,13 +188,14 @@ priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt
     let jobs = job_pool(.None, std.sys.Env.vars(), .Some(move stop), .Some(move updates), .Some(Inspectors { budget: e.permits.share() }))
     jobs.home = e.defaults.home.clone()
     if lane.pool is .Some(pool) { release_slots(std.mem.replace(mut jobs.slots, share_slots(pool.slots))) }
-    let task = TurnTask { lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),
+    let task = TurnTask { http_pool: share_plan_pool(e.http_pool), lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),
         prompt: prompt.clone(), console: e.console, output: e.output.share(), done: done.sink() }
     let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_editor_task) {
         .Ok(handle) => handle
         .Err(error) => {
             let std.sys.Thread.SpawnError { arg, .. } = move error
-            let TurnTask { lane: old, done: notify, output, jobs: unused, .. } = move arg
+            let TurnTask { http_pool, lane: old, done: notify, output, jobs: unused, .. } = move arg
+            close_plan_pool(move http_pool)
             e.ready.push_linear(move old)
             close_jobs(move unused)
             std.sync.Sink.release(move output)

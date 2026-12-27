@@ -24,6 +24,14 @@ priv fn configured_endpoint(home: str, mut o: ExecOptions, file_key: str = "") -
     if o.base_url.is_empty() { o.base_url = std.sys.Env.var_non_empty("OPENAI_BASE_URL") ?? API_BASE.clone() }
     let key = std.sys.Env.var("OPENAI_API_KEY") ?? (if o.allow_private_http { "" } else { file_key.clone() })
     let e = api_endpoint(o.base_url, key, o.allow_private_http && o.auth == "api")?
+    if o.chatgpt_websocket is .Some(ws) { e.chatgpt_websocket = ws }
+    else if std.sys.Env.var("FREEHANDS_CHATGPT_WEBSOCKET") is .Some(value) {
+        e.chatgpt_websocket = match value {
+            "true" => true
+            "false" => false
+            _ => fail provider_error("Invalid FREEHANDS_CHATGPT_WEBSOCKET")
+        }
+    }
     e.home = home.clone()
     e.auth = o.auth.clone()
     if !e.local && e.base != API_BASE && !o.custom_continuation { o.continuation = false }

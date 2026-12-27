@@ -16,6 +16,7 @@ priv struct ExecOptions {
     priv memory: str = ""
     priv tool: str = ""
     priv providers: Option<str> = .None
+    priv chatgpt_websocket: Option<bool> = .None
     priv continuation: bool = true
     priv custom_continuation: bool = false
     priv allow_private_http: bool = false

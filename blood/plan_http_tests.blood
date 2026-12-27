@@ -1,0 +1,132 @@
+/// Translated from src/agent/transport/tests/mod.rs. Exercise the production
+/// rustls adapter over loopback with a test-only issuer, never a live account.
+namespace freehands
+
+priv fn exchange_plan(mut socket: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if socket.alpn() != .Some("h2") { return false }
+    try {
+        let out = std.bytes.Bytes.new()
+        let server = http.H2Conn.open(.Server, http.H2Config { mode: .Streaming }, mut out)
+        let buf = std.bytes.Bytes.new()
+        let body = std.bytes.Bytes.new()
+        let sent = false
+        loop {
+            if !out.is_empty() { socket.write_all(out.view_of(), std.u64.MAX)?; out.clear() }
+            if sent && server.queued_out(1) == 0 {
+                // Stay open for the final WINDOW_UPDATE frames. Completion, not
+                // a TCP close, must let the client return and release its socket.
+                loop {
+                    buf.clear()
+                    if (socket.read(mut buf, 16384, std.u64.MAX) ?? return true) == 0 { return true }
+                }
+            }
+            buf.clear()
+            if socket.read(mut buf, 16384, std.u64.MAX)? == 0 { return false }
+            let at = 0u64
+            while server.receive_stream(buf.view_of(), mut at, mut out)? is .Some(event) {
+                match move event {
+                    .Headers { stream: 1, headers, end_stream: false } => {
+                        let found = Map.new<str, str>()
+                        for h in headers {
+                            found.put(std.text.from_utf8_slice(h.name.view_of())?, std.text.from_utf8_slice(h.value.view_of())?)
+                        }
+                        if found.get_cloned_str(":method") != .Some("POST") || found.get_cloned_str(":path") != .Some("/v1/responses") ||
+                            found.get_cloned_str("authorization") != .Some("Bearer test-only") || found.get_cloned_str("session_id") != .Some("test-session") ||
+                            found.get_cloned_str("content-type") != .Some("application/json") { return false }
+                    }
+                    .Data { stream: 1, bytes, end_stream } => {
+                        server.release_stream_capacity(1, bytes.len(), mut out)?
+                        body.push_bytes(bytes.view_of())
+                        if !end_stream { continue }
+                        if body.len() < 131072 { return false }
+                        let request = std.json.Value.parse(std.text.from_utf8_slice(body.view_of())?)?
+                        if request.get("stream")?.as_bool() != .Some(true) || request.get("store")?.as_bool() != .Some(false) { return false }
+                        for name in ["type", "stream_id", "previous_response_id", "max_output_tokens"] {
+                            if request.get_view(name) is .Some(_) { return false }
+                        }
+                        server.send_headers(1, [http.H2Field.new(":status", "200"), http.H2Field.new("content-type", "text/event-stream")], false, mut out)?
+                        // The peer must replenish capacity for comments too.
+                        let prefix = ":${"x".repeat(70000)}\r\n"
+                        server.send_data(1, prefix, false, mut out)?
+                        let event = std.bytes.of_str("data: {\"type\":\"response.output_text.delta\",\r\ndata: \"delta\":\"hello α")
+                        server.send_data(1, event.view_of()[0..event.len()-1], false, mut out)?
+                        server.send_data(1, event.view_of()[event.len()-1..event.len()], false, mut out)?
+                        server.send_data(1, "\"}\r\n\r\ndata: $COMPLETION\n\n", true, mut out)?
+                        sent = true
+                    }
+                    _ => return false
+                }
+            }
+        }
+    } catch { _ => false }
+}
+
+test "plan HTTP/2 authenticates before submission, replenishes both windows and streams split UTF-8" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(.Plan)?
+    }
+}
+
+test "plan HTTP/2 disables socket continuation only for ChatGPT and respects explicit flags" {
+    provide { std.sys.Env.Empty } {
+        let opts = parse(["acp"])?.exec
+        assert configured_endpoint("", mut opts)?.chatgpt_websocket
+        assert parse(["tui", "--chatgpt-websocket=false"])?.exec.chatgpt_websocket == .Some(false)
+        assert parse(["--chatgpt-websocket", "acp"])?.exec.chatgpt_websocket == .Some(true)
+        assert (try parse(["--chatgpt-websocket=other", "acp"])) is .Err
+    }
+    let vars = std.sys.EnvMap.from_in(.Exact, [("FREEHANDS_CHATGPT_WEBSOCKET", "false")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let opts = parse(["exec", "task"])?.exec
+        assert !configured_endpoint("", mut opts)?.chatgpt_websocket
+        let explicit = parse(["--chatgpt-websocket=true", "tui"])?.exec
+        assert configured_endpoint("", mut explicit)?.chatgpt_websocket
+    }
+    assert wire_fields(true, true) == r#""stream":true,"#
+    assert wire_fields(true, false) == r#""type":"response.create","#
+    assert wire_fields(false, false).contains("stream_id")
+}
+
+test "plan HTTP/2 fallback requires a refused upgrade with no retry-after" {
+    let refused = "HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n"
+    assert plan_fallback(426, refused)
+    for code in [0u16, 101, 301, 401, 403, 429, 500] { assert !plan_fallback(code, refused) }
+    assert !plan_fallback(503, "HTTP/1.1 503 Unavailable\r\nRetry-AFTER: 90\r\n\r\n")
+}
+
+test "plan HTTP/2 rejection distinguishes refresh, rollback, throttling and insufficient quota" {
+    assert post_rejection(400, 0, "", false) == .Auth { reason: .Empty }
+    assert post_rejection(400, 0, "null", true) == .Http { status: 400 }
+    assert post_rejection(401, 0, "", false) == .Auth { reason: .Unauthorized }
+    assert post_rejection(422, 0, "invalid input", false) == .Http { status: 422 }
+    assert post_rejection(429, 160, "rate limit", false) == .Rejected { status: 429, after: 160 }
+    assert post_rejection(503, 0, "", false) == .Rejected { status: 503, after: 0 }
+    assert post_rejection(429, 0, r#"{"error":{"code":"insufficient_quota"}}"#, false) == .Http { status: 429 }
+    assert post_rejection(400, 0, "context_length_exceeded", false) == .Overflow
+}
+
+test "plan HTTP/2 no replay after progress, truncated events cannot complete and comments are charged" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let jobs = job_pool(.None, [])
+        defer close_jobs(move jobs)
+        let failure = r#"{"type":"response.failed","response":{"id":"r","status":"failed","output":[],"error":{"code":"context_length_exceeded"}}}"#
+        for early in [true, false] {
+            let stream = PlanStream { deadline: std.u64.MAX, status: 200 }
+            let state = SocketState {}
+            if !early {
+                assert post_chunk(mut stream, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n", jobs, mut state, true)? is .None
+            }
+            let error = try post_chunk(mut stream, "data: $failure\n\n", jobs, mut state, true)
+            if early { assert error is .Err(ModelError.Overflow) } else { assert error is .Err(ModelError.Failed) }
+        }
+        let state = SocketState {}
+        let s = PlanStream { deadline: std.u64.MAX, status: 200 }
+        assert post_chunk(mut s, "data: $COMPLETION\n", jobs, mut state, true)? is .None && !state.received
+        s.remaining = 1
+        assert (try post_chunk(mut s, ":comment", jobs, mut state, true)) is .Err(ModelError.Limit)
+        let done = PlanStream { deadline: std.u64.MAX, status: 200 }
+        assert (try post_chunk(mut done, "data: [DONE]\n\n", jobs, mut state, true)) is .Err(ModelError.StreamEnd { reason: .Done, count: 0 })
+        assert post_eof(s) == .StreamEnd { reason: .Partial, count: 0 }
+        assert post_eof(done) == .StreamEnd { reason: .Eof, count: 0 }
+    }
+}

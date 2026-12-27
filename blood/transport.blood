@@ -73,6 +73,10 @@ priv enum ReadError { Timeout, Broken }
 priv fn read_wire(mut socket: http.Socket, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
     std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ReadError } {
+    if deadline == 0 {
+        let got = socket.try_read_plain(mut dst, 16384) ?? fail ReadError.Broken
+        return got ?? fail ReadError.Timeout
+    }
     try { socket.read(mut dst, 16384, deadline)? } catch {
         std.sys.IoError { kind: .TimedOut, .. } => fail ReadError.Timeout
         _ => fail ReadError.Broken
@@ -87,7 +91,8 @@ priv fn receive_record(mut socket: http.Socket, mut client: rustls.Client, mut w
     if wire.is_empty() && read_wire(mut socket, mut wire, deadline)? == 0 { fail .Broken }
     let n = client.receive(wire.view_of()) ?? fail ReadError.Broken
     wire.consume(n)
-    flush_records(mut socket, mut client, deadline) ?? fail ReadError.Broken
+    let reply_by = if deadline == 0 { http.read_deadline(std.sys.Clock.now(), 1000) } else { deadline }
+    flush_records(mut socket, mut client, reply_by) ?? fail ReadError.Broken
 }
 
 priv fn read_transport(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
@@ -108,15 +113,16 @@ priv fn read_transport(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64
     read_wire(mut t.socket, mut dst, deadline)?
 }
 
-priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>) -> Transport needs {
+priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>, protocol: str = "http/1.1") -> Transport needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ModelError } {
     let encrypted = url.scheme == .Https
     let host = if url.host.starts_with("[") && url.host.ends_with("]") { url.host[1..url.host.len()-1].clone() } else { url.host.clone() }
+    if !encrypted && protocol != "http/1.1" { fail .Connect }
     let socket = dial(host, url.port, encrypted, deadline)?
     errdefer socket.close_before(0)
     if !encrypted { return Transport { socket, secure: .None } }
-    let config = rustls.Config.open(["http/1.1"], roots) ?? fail ModelError.Connect
+    let config = rustls.Config.open([protocol.clone()], roots) ?? fail ModelError.Connect
     defer config.close()
     let client = rustls.Client.open(config, host) ?? fail ModelError.Connect
     errdefer client.close()
@@ -125,21 +131,38 @@ priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>) -> 
     while client.handshaking() {
         receive_record(mut socket, mut client, mut incoming, deadline) ?? fail ModelError.Connect
     }
-    if (client.alpn() ?? fail ModelError.Connect) is .Some(proto) && proto != "http/1.1" { fail .Connect }
+    let negotiated = client.alpn() ?? fail ModelError.Connect
+    if (negotiated ?? "http/1.1") != protocol { fail .Connect }
     Transport { socket, secure: .Some(move client), incoming }
 }
 
+/// WebSocket connections may span prompts. A plan POST carries the bearer
+/// only while a turn is active and has no socket-local history.
 priv linear struct ResponseSocket {
+    priv channel: Option<WebSocket>
+    priv identity: Option<[u8; 32]>
+    priv post: bool = false
+    priv fallback_notice: bool = false
+    priv token: str = ""
+}
+
+priv linear struct WebSocket {
     priv io: Transport
     priv ws: http.WsClient
-    priv identity: Option<[u8; 32]>
     priv upgrade_status: u16 = 0
+    priv upgrading_plan: bool = false
+    priv upgrade_head: std.bytes.Bytes = std.bytes.Bytes.new()
     priv pending: std.VecDeque<http.WsEvent> = std.VecDeque.new()
     priv failed: bool = false
 }
 
 priv fn abort_socket(move conn: ResponseSocket) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let ResponseSocket { io, .. } = move conn
+    let ResponseSocket { channel, .. } = move conn
+    if move channel is .Some(ws) { abort_ws(move ws) }
+}
+
+priv fn abort_ws(move conn: WebSocket) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let WebSocket { io, .. } = move conn
     abort_transport(move io)
 }
 
@@ -148,7 +171,7 @@ priv fn mask() -> [u8; 4] needs { std.sys.Random } fails { ModelError } {
     [bytes[0], bytes[1], bytes[2], bytes[3]]
 }
 
-priv fn flush_ws(mut c: ResponseSocket, deadline: u64) needs {
+priv fn flush_ws(mut c: WebSocket, deadline: u64) needs {
     rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     errdefer { c.failed = true }
@@ -160,7 +183,7 @@ priv fn flush_ws(mut c: ResponseSocket, deadline: u64) needs {
     }
 }
 
-priv fn send_ws_text(mut c: ResponseSocket, text: str, deadline: u64) needs {
+priv fn send_ws_text(mut c: WebSocket, text: str, deadline: u64) needs {
     rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if c.failed { fail .Transport }
@@ -168,7 +191,7 @@ priv fn send_ws_text(mut c: ResponseSocket, text: str, deadline: u64) needs {
     flush_ws(mut c, deadline)?
 }
 
-priv fn next_ws_event(mut c: ResponseSocket, deadline: u64) -> Option<http.WsEvent> needs {
+priv fn next_ws_event(mut c: WebSocket, deadline: u64) -> Option<http.WsEvent> needs {
     rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ReadError } {
     let buf = std.bytes.Bytes.new()
@@ -180,6 +203,7 @@ priv fn next_ws_event(mut c: ResponseSocket, deadline: u64) -> Option<http.WsEve
         let events: Vec<http.WsEvent> = []
         if read_transport(mut c.io, mut buf, deadline)? == 0 { c.ws.on_eof(mut events) }
         else {
+            if c.upgrading_plan && c.upgrade_head.len() <= 65536 { c.upgrade_head.push_bytes(buf.view_of()) }
             if (try c.ws.receive(buf.view_of(), mut events)) is .Err(error) {
                 if error is .BadUpgrade { status, .. } { c.upgrade_status = status }
                 c.failed = true

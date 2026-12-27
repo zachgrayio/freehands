@@ -1,0 +1,170 @@
+/// src/agent/transport/http.rs. A plan POST is a standalone, non-steerable
+/// submission. Only a complete SSE event may finish it, never EOF or [DONE].
+namespace freehands
+
+priv const STREAM_LIMIT: u64 = 32 << 20
+
+priv fn wire_fields(plan: bool, post: bool) -> str {
+    if post { r#""stream":true,"# }
+    else if plan { r#""type":"response.create","# }
+    else { r#""type":"response.create","stream_id":"main","# }
+}
+
+priv fn plan_socket(bearer: Bearer, fallback_notice: bool = false) -> ResponseSocket {
+    ResponseSocket { channel: .None, post: true, fallback_notice, token: bearer.token.clone(), identity: bearer_id(bearer) }
+}
+
+/// Only a refused upgrade, never a TLS error, an auth failure, a server
+/// backoff request, or anything after submission can change transports.
+priv fn plan_fallback(status: u16, raw: [u8]) -> bool {
+    match status {
+        400 | 404 | 405 | 426 | 501 | 502 | 503 | 504 => ()
+        _ => return false
+    }
+    if raw.len() > 65536 { return false }
+    for line in std.text.from_utf8_lossy(raw).split("\r\n") {
+        if line.is_empty() { return true }
+        if line.lower().starts_with("retry-after:") { return false }
+    }
+    false
+}
+
+priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> ModelError {
+    let text = std.text.from_utf8_lossy(raw)
+    if status == 401 { return .Auth { reason: .Unauthorized } }
+    if refresh_reason(status, text) {
+        let empty = text.trim().is_empty() || text.trim().lower() == "null"
+        if !empty { return .Auth { reason: .BadRequest } }
+        if !refreshed { return .Auth { reason: .Empty } }
+    }
+    let event = std.json.Value.parse(text) ?? std.json.Value.Null
+    if !no_generation(event) { return .Failed }
+    if status == 429 || status >= 500 && status <= 599 {
+        if permanent_error(event) || event.get_view("error") is .Some(e) && permanent_error(e) { return .Http { status } }
+        return .Rejected { status, after }
+    }
+    if status >= 400 && status < 500 && status != 403 {
+        if context_overflow(text) { return .Overflow }
+        if status == 413 && !text.lower().contains("rate limit") && !text.lower().contains("throttl") && !text.lower().contains("too many requests") { return .Overflow }
+    }
+    .Http { status }
+}
+
+priv struct PlanStream {
+    priv status: u16 = 0
+    priv count: u64 = 0
+    priv after: u64 = 0
+    priv deadline: u64
+    priv remaining: u64 = STREAM_LIMIT
+    priv rejected: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv sse: http.SseParser = http.SseParser { max_line: STREAM_LIMIT, max_data: STREAM_LIMIT }
+    priv events: StreamState = StreamState {}
+    priv answer: str = ""
+}
+
+priv fn post_headers(mut s: PlanStream, headers: Vec<http.H2Field>) needs { std.sys.Clock } fails { ModelError } {
+    if s.status != 0 { fail ModelError.Malformed }
+    for h in headers {
+        if h.named(":status") { s.status = http.h2.parse_status_bytes(h.value.view_of()) ?? fail ModelError.Malformed }
+        if h.named("retry-after") { s.after = retry_after(std.text.from_utf8_lossy(h.value.view_of())) }
+    }
+    if s.status < 200 { fail ModelError.Malformed }
+    let success = s.status < 300
+    if !success { s.remaining = 64 << 10 }
+    s.deadline = http.read_deadline(std.sys.Clock.now(), if success { 120_000 } else { 30_000 })
+}
+
+priv fn post_chunk(mut s: PlanStream, data: [u8], jobs: Jobs, mut state: SocketState, quiet: bool) -> Option<Segment> needs {
+    std.sys.Process, std.sys.Clock,
+} fails { ModelError } {
+    if s.status == 0 { fail ModelError.Malformed }
+    // Charge comments, partial lines and malformed events before assembly.
+    if data.len() > s.remaining { fail ModelError.Limit }
+    s.remaining -= data.len()
+    if s.status >= 300 { s.rejected.push_bytes(data); return .None }
+    let at = 0u64
+    while (s.sse.step(data, mut at) ?? fail ModelError.Malformed) is .Some(event) {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        if std.sys.Clock.now() >= s.deadline { fail ModelError.Transport }
+        if event.data == "[DONE]" { fail ModelError.StreamEnd { reason: .Done, count: s.count } }
+        s.count += 1
+        let frame = std.json.Value.parse(event.data) ?? fail ModelError.Malformed
+        match receive_update(mut s.events, frame, true, jobs, mut state, quiet, mut s.deadline)? {
+            .Text { delta } => { if !quiet { s.answer.push(delta) } }
+            .Complete { response } => return .Some(Segment { response, before: .None, deltas: std.mem.replace(mut s.answer, "") })
+            .Ignore => ()
+        }
+    }
+    .None
+}
+
+priv fn start_post(mut h2: http.H2Conn, url: http.Url, session: str, token: str, size: u64, mut out: std.bytes.Bytes) -> u32 fails { ModelError } {
+    let request = http.H2Message.request(.Post, url) ?? fail ModelError.Malformed
+    let key = http.H2Field.new("authorization", "Bearer $token")
+    key.never_index = true
+    request.headers.push(move key)
+    request.headers.push(http.H2Field.new("session_id", session))
+    request.headers.push(http.H2Field.new("user-agent", "freehands/0.1"))
+    request.headers.push(http.H2Field.new("content-type", "application/json"))
+    request.headers.push(http.H2Field.new("content-length", "$size"))
+    h2.open_stream(move request.headers, false, mut out) ?? fail ModelError.Malformed
+}
+
+priv fn post_eof(s: PlanStream) -> ModelError {
+    let partial = !s.sse.line.is_empty() || s.sse.has_data
+    .StreamEnd { reason: if partial { .Partial } else { .Eof }, count: s.count }
+}
+
+priv fn end_message(reason: PostEnd, count: u64) -> str {
+    let detail = match reason { .Done => "[DONE]", .Eof => "EOF", .Partial => "EOF during an SSE frame" }
+    "HTTP stream ended without response.completed ($detail; events received: $count)"
+}
+
+priv fn submission_message(bytes: u64, elapsed: u64, budget: u64) -> str {
+    "Model submission timed out waiting for response headers; outcome unknown; phase=submit transport=http2 request_bytes=$bytes submit_ms=$elapsed budget_ms=$budget"
+}
+
+priv fn post_response(pool: PlanPool, url: http.Url, session: str, token: str, body: [u8], jobs: Jobs, mut state: SocketState,
+    quiet: bool, roots: Option<[u8]> = .None) -> Vec<Segment> needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process,
+} fails { ModelError } {
+    if stopping(jobs) { fail ModelError.Interrupted }
+    if url.scheme != .Https || token.is_empty() || body.len() == 0 { fail ModelError.Connect }
+    let extra = std.num.min(60u64, 1 + (body.len() - 1) / (1 << 20))
+    let started = std.sys.Clock.now()
+    let budget = 120_000 + extra * 1000
+    let s = PlanStream { deadline: http.read_deadline(started, budget) }
+    let ticket = with_plan(pool) { mux => try open_post(mut mux, url, session, token, body.len(), roots) }
+    let lane = match ticket { .Ok(t) => t, .Err(e) => fail e }
+    defer { with_plan(pool) { mux => release_post(mut mux, lane) } }
+    loop {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        let now = std.sys.Clock.now()
+        if now >= s.deadline {
+            if s.status == 0 { fail ModelError.Submission { bytes: body.len(), elapsed: now.saturating_sub(started) / 1_000_000, budget } }
+            fail ModelError.Transport
+        }
+        let result = with_plan(pool) { mux => try pump_post(mut mux, lane, body, s.status, s.deadline) }
+        let event = match move result {
+            .Ok(.Some(e)) => e
+            .Ok(.None) => continue
+            .Err(ModelError.Truncated) if s.status >= 200 && s.status < 300 => fail post_eof(s)
+            .Err(e) => fail e
+        }
+        // Parsing and delivering a delta to an editor never holds the pool lock.
+        let done = match move event {
+            .Headers { headers, end_stream, .. } => { post_headers(mut s, headers)?; end_stream }
+            .Data { bytes, end_stream, .. } => {
+                if post_chunk(mut s, bytes.view_of(), jobs, mut state, quiet)? is .Some(segment) { return [segment] }
+                end_stream
+            }
+            .Trailers { .. } => true
+            .Informational { .. } => false
+            _ => fail ModelError.Transport
+        }
+        if done {
+            if s.status >= 300 { fail post_rejection(s.status, s.after, s.rejected.view_of(), state.refreshed) }
+            fail post_eof(s)
+        }
+    }
+}

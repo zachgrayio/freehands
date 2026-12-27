@@ -292,8 +292,22 @@ at the default endpoint; `--auth chatgpt` requires that route. Refresh uses
 the same `auth.lock` and `auth.json` as Rust. `login` prints the authorization
 URL and tries to open it in a browser; the callback listens on 127.0.0.1:1455.
 `login --logout` removes local credentials before attempting issuer revocation.
-Keep test profiles separate. HTTP/2 fallback is not supported. Solo
-`exec` does not take workspace checkpoints.
+Keep test profiles separate. Solo `exec` does not take workspace checkpoints.
+
+For ChatGPT, `--chatgpt-websocket=false` (or `FREEHANDS_CHATGPT_WEBSOCKET=false`)
+selects HTTP/2 with streamed responses. API-key requests still use WebSockets.
+A refused ChatGPT WebSocket upgrade can also select HTTP/2 before the first
+submission. Certificate failures, requests for backoff, or errors after a
+submission never cause that switch. HTTP/2 sends full SELF history without
+socket-local continuation IDs, and follow-up messages queue instead of steering.
+Concurrent editor sessions share a connection but have separate stream IDs,
+response limits and cancellation. Both transports use the platform verifier.
+
+At startup, `.env` and `.env.local` in the Freehands home and then a previously
+trusted working directory can set `OPENAI_API_KEY`, `OPENAI_MODEL`,
+`OPENAI_REASONING_EFFORT` and `OPENAI_CONTEXT_WINDOW`. Values are literal;
+use environment variables or CLI flags to override them. Files cannot redirect
+requests or populate the environment passed to a worker.
 
 Bazel links the pinned upstream rustls-ffi static archive from the Blood
 `rustls` package. This new binding has not been independently audited. The

@@ -26,6 +26,9 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 o.launch_tree = .Some(if named { i += 1; args[i-1].clone() } else { "" })
             }
             "--base" if i < args.len() && o.base is .None && !args[i].starts_with("-") => { o.base = .Some(args[i].clone()); i += 1 }
+            "--chatgpt-websocket" if e.chatgpt_websocket is .None => e.chatgpt_websocket = .Some(true)
+            "--chatgpt-websocket=true" if e.chatgpt_websocket is .None => e.chatgpt_websocket = .Some(true)
+            "--chatgpt-websocket=false" if e.chatgpt_websocket is .None => e.chatgpt_websocket = .Some(false)
             "--self-continuation" => { e.continuation = true; e.custom_continuation = true }
             _ if flag.starts_with("--self-continuation=") => {
                 e.continuation = boolish(flag["--self-continuation=".len()..flag.len()]) ?? fail Usage {}
@@ -121,7 +124,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
     o
 }
 
-priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false, tail: str = "") -> str {
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false, tail: str = "", post: bool = false) -> str {
     let input: Vec<std.json.Value> = []
     if r.meta.mode == .Local && previous.is_empty() {
         input.push(message("developer", prompt))
@@ -138,9 +141,9 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
         "store":true,"instructions":$text,"context_management":[{"type":"compaction","compact_threshold":${budget.compact_threshold}}],
         """
     } else { r#""store":false,"include":["reasoning.encrypted_content"],"# }
-    let lane = if plan { "" } else { r#""stream_id":"main","# }
+    let wire = wire_fields(plan, post)
     """
-    {"type":"response.create",$lane$memory
+    {$wire$memory
      "prompt_cache_key":${std.json.encode(r.meta.id)},"model":${std.json.encode(r.meta.model)},
      ${model_fields(policy, r.meta.effort)}
      "tools":${std.json.encode(tools)},"parallel_tool_calls":true,${continuation}"input":${std.json.encode(input)}}
@@ -271,7 +274,9 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     let usage = UsageTotals {}
     let books = notebooks()
     defer close_books(move books)
-    let result = run_model(o, endpoint, policy, modes, mut r, mut jobs, mut books, mut prefix, mut usage, mut conn, mut socket_state, budget)?
+    let pool = plan_pool()
+    defer close_plan_pool(move pool)
+    let result = run_model(pool, o, endpoint, policy, modes, mut r, mut jobs, mut books, mut prefix, mut usage, mut conn, mut socket_state, budget)?
     let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
     std.sys.Stdio.write_out("$line\n")?
     // Agent::turn discards Outcome. A completed refusal is an answer, not
@@ -281,7 +286,7 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
 
 priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str, priv streamed: bool }
 
-priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
+priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
     mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
@@ -309,23 +314,23 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
         if !results_only && steps > 0 && prepare {
             reconnect(mut conn, mut socket_state, endpoint, r, .None, true)?
         }
-        if !results_only && socket_state.completed.len() >= 1024 {
+        if !results_only && !conn.post && (socket_state.completed.len() >= 1024 || !reusable(mut conn, socket_state)) {
             reconnect(mut conn, mut socket_state, endpoint, r)?
         }
         if prepare && !results_only {
             prepare = false
             recovered = false
             observe_notebooks(mut books, modes, mut jobs, mut prefix, stored)
-            let _ = compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
+            let _ = compact_local(pool, endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
         }
-        let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental)
+        let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental && !conn.post)
         let previous = if stored { chain.clone() } else { parent.clone() }
         let tail = if results_only { "" } else { prepare_peers(mut jobs.peering, r.meta, prefix)? }
         let body = if socket_state.steer is .Some(s) {
             let results = required_results(s, prefix.items)?
             request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions, conn.identity is .Some(_))
-        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_), tail) }
-        let segments = try { api_call(mut conn, mut socket_state, jobs, r, body, parent)? } catch {
+        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_), tail, conn.post) }
+        let segments = try { api_call(pool, mut conn, mut socket_state, jobs, r, body, parent)? } catch {
             // A pending or even rejected steer cannot be regenerated on
             // a fresh connection. Leave its input available for review.
             ModelError.Auth { reason } if !socket_state.refreshed && !socket_state.steered => {
@@ -347,7 +352,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 continue
             }
             ModelError.Overflow => {
-                if socket_state.steered || recovered || !compact_local(endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
+                if socket_state.steered || recovered || !compact_local(pool, endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
                     fail ModelError.Overflow
                 }
                 recovered = true
@@ -360,7 +365,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
                 continue
             }
             ModelError.Http { status } => {
-                if socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
+                if status != 400 && status != 422 || socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
                 let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
@@ -391,7 +396,7 @@ priv fn run_model(o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, mo
             continue
         }
         empty_count = 0
-        if incremental && !socket_state.steered && reproducible(response, modes) {
+        if incremental && !conn.post && !socket_state.steered && reproducible(response, modes) {
             socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
         }
         if !accepted.calls.is_empty() {
@@ -568,6 +573,8 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
         .Ok(exec_turn(o, policy, budget, endpoint, modes, mut r, context, mut peer)?)
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
+        ModelError.StreamEnd { reason, count } => .Err(provider_error(end_message(reason, count)))
+        ModelError.Submission { bytes, elapsed, budget } => .Err(provider_error(submission_message(bytes, elapsed, budget)))
         reason => .Err(provider_error("exec failed: $reason"))
     }
     if o.sync {

@@ -2,10 +2,13 @@
 /// the CLI always uses the platform verifier. No external network access.
 namespace freehands
 
+@derive(Eq, Copy)
+priv enum Exchange { Mcp, WebSocket, Plan, Multiplex }
+
 priv linear struct SecureFixture {
     priv listener: std.os.Fd
     priv server: tls.TlsServer
-    priv mcp: bool
+    priv mode: Exchange
 }
 
 priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
@@ -29,13 +32,19 @@ priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys
         http.ws_encode_frame_into(mut reply, true, 9, b"ping", .None)
         s.write_all(reply.view_of(), std.u64.MAX)?
         let wire = std.bytes.Bytes.new()
-        for opcode in [10u8, 1u8] {
+        for opcode in [10u8, 9u8, 1u8] {
             loop {
                 match http.ws_decode_frame(wire.view_of(), 65536) {
                     .Incomplete => { if s.read(mut wire, 8192, std.u64.MAX)? == 0 { return false } }
                     .Frame { frame, consumed } => {
                         if frame.opcode != opcode || !frame.masked { return false }
                         if opcode == 10 && frame.payload.view_of() != b"ping" { return false }
+                        if opcode == 9 {
+                            if frame.payload.len() != 16 { return false }
+                            let pong = http.ws_encode_frame(true, 10, b"stale", .None)
+                            http.ws_encode_frame_into(mut pong, true, 10, frame.payload.view_of(), .None)
+                            s.write_all(pong.view_of(), std.u64.MAX)?
+                        }
                         if opcode == 1 && frame.payload.len() != 49152 { return false }
                         wire.consume(consumed)
                         break
@@ -76,7 +85,7 @@ priv fn exchange_mcp(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Cl
 }
 
 priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
-    let SecureFixture { server, listener, mcp } = move f
+    let SecureFixture { server, listener, mode } = move f
     defer server.close()
     defer std.sys.Net.close_quiet(move listener)
     let fd = std.sys.Net.accept(listener) ?? return false
@@ -84,10 +93,15 @@ priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sy
     let hs = tls.io.Handshake.server_manual(server, move fd, [5u8; 32])
     let s: http.Socket = try { http.Socket.handshake(move hs, std.u64.MAX)? } catch { _ => return false }
     defer s.close()
-    if mcp { exchange_mcp(mut s) } else { exchange_frames(mut s) }
+    match mode {
+        .Mcp => exchange_mcp(mut s)
+        .WebSocket => exchange_frames(mut s)
+        .Plan => exchange_plan(mut s)
+        .Multiplex => exchange_concurrent(mut s)
+    }
 }
 
-priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process } fails { Usage, std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, ReadError, ModelError } {
+priv fn verified_exchange(mode: Exchange) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process } fails { Usage, std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, ReadError, ModelError } {
     let validity = tls.CertValidity {
         not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
         not_after: std.time.Timestamp { ns: 4_102_444_800_000_000_000 },
@@ -102,10 +116,10 @@ priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys
             let port = std.sys.Net.local_port(listener)?
             let endpoint = api_endpoint("https://127.0.0.1:$port/v1", "test-only")?
             let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2u8; 32])?, names: ["localhost"] }
-            let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+            let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: [if mode == .Plan || mode == .Multiplex { "h2" } else { "http/1.1" }] })?
             (endpoint, server)
         }
-        let fixture = SecureFixture { listener, server, mcp }
+        let fixture = SecureFixture { listener, server, mode }
         let thread = match std.sys.Thread.spawn(move fixture, std.sys.Thread.Options {}, serve_fixture) {
             .Ok(t) => t
             .Err(e) => {
@@ -117,7 +131,29 @@ priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys
             }
         }
         defer { assert std.sys.Thread.join(move thread) == trust }
-        if mcp {
+        if mode == .Multiplex {
+            assert concurrent_posts(endpoint, if trust { .Some(pem.view_of()) } else { .None }) == trust
+            continue
+        }
+        if mode == .Plan {
+            let url = http.parse_url("${endpoint.base}/responses") ?? fail Usage {}
+            let jobs = job_pool(.None, [])
+            defer close_jobs(move jobs)
+            let state = SocketState {}
+            let large = "α".repeat(66000)
+            let body = summary_body(Meta { id: "test-session", cwd: "", mode: .Local, model: "test", effort: "low",
+                updated: 0, calls: 0, input: 0, cached: 0, output: 0, context: 0, cost: 0.0 }, large, 2000, true, true)
+            let pool = plan_pool()
+            defer close_plan_pool(move pool)
+            let result = try post_response(pool, url, "test-session", "test-only", body, jobs, mut state, false, if trust { .Some(pem.view_of()) } else { .None })
+            if trust {
+                let parts = match move result { .Ok(value) => value, .Err(err) => fail err }
+                assert parts.len() == 1 && field(parts[0].response, "id") == "abc" && parts[0].deltas == "hello α"
+                assert state.first is .Some(_) && state.progress && !state.steered && state.parent is .None
+            } else { assert result is .Err(ModelError.Connect) && !state.received }
+            continue
+        }
+        if mode == .Mcp {
             let spec = McpServer { name: "demo", url: endpoint.base.clone(), headers: [("authorization", "Bearer test-only")] }
             let client = McpClient { child: .None }
             defer drop_client(move client)
@@ -132,13 +168,18 @@ priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys
         match move result {
             .Err(err) => { assert !trust && err is .Connect }
             .Ok(conn) => {
-                defer abort_socket(move conn)
+                let ResponseSocket { channel, .. } = move conn
+                let ws = match move channel { .Some(c) => move c, .None => fail Usage {} }
+                defer abort_ws(move ws)
                 assert trust
-                assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Ping(_))
+                assert next_ws_event(mut ws, std.u64.MAX)? is .Some(.Ping(_))
+                assert idle_ready(mut ws) && probe_ws(mut ws)
                 let text = ""
                 for _i in 0..49152 { text.push("x") }
-                send_ws_text(mut conn, text, std.u64.MAX)?
-                assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Message(.Text("done")))
+                send_ws_text(mut ws, text, std.u64.MAX)?
+                assert next_ws_event(mut ws, std.u64.MAX)? is .Some(.Message(.Text("done")))
+                ws.pending.push_back(.Message(.Text("unsolicited")))
+                assert !idle_ready(mut ws)
             }
         }
     }
@@ -146,12 +187,12 @@ priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys
 
 test "WSS verifies the server before upgrade and carries ping and multi-record frames" {
     provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
-        verified_exchange(false)?
+        verified_exchange(.WebSocket)?
     }
 }
 
 test "MCP HTTPS verifies before POST and decodes chunked events and session headers" {
     provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
-        verified_exchange(true)?
+        verified_exchange(.Mcp)?
     }
 }

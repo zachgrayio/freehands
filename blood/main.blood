@@ -89,8 +89,8 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         if args[first] == "--base" && args.contains("--worktree") { return parse_exec(args)? }
         match args[first] {
             "--worktree" | "--peer-share" | "--advertise-editing" | "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
-            "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" => return parse_exec(args)?
-            _ if args[first].starts_with("--parallel-reads=") || args[first].starts_with("--self-continuation=") => return parse_exec(args)?
+            "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" | "--chatgpt-websocket" => return parse_exec(args)?
+            _ if args[first].starts_with("--parallel-reads=") || args[first].starts_with("--self-continuation=") || args[first].starts_with("--chatgpt-websocket=") => return parse_exec(args)?
             _ => ()
         }
     }

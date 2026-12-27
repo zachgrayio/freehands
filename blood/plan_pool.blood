@@ -1,0 +1,205 @@
+/// One verified HTTP/2 connection per dispatcher. Each active turn can
+/// advance the wire; no reader thread, background timer or idle polling.
+/// Only the requesting turn consumes its events or returns stream credit.
+namespace freehands
+
+priv linear struct PlanPool {
+    priv inner: std.sync.Shared<std.sync.Mutex<PlanMux>>
+    priv tail: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.Latch>>>>
+}
+priv linear struct PlanMux {
+    priv generation: u64 = 0
+    priv link: Option<PlanLink> = .None
+}
+priv linear struct PlanLink {
+    priv authority: str
+    priv io: Transport
+    priv h2: http.H2Conn
+    priv out: std.bytes.Bytes
+    priv inbox: Vec<PostInbox> = []
+}
+priv struct PostInbox {
+    priv id: u32
+    priv sent: u64 = 0
+    priv events: std.VecDeque<http.H2StreamEvent> = std.VecDeque.new()
+}
+@derive(Copy)
+priv struct PostTicket { priv generation: u64, priv id: u32 }
+
+priv fn plan_pool() -> PlanPool {
+    PlanPool { inner: std.sync.Shared.new_mutex(PlanMux {}),
+        tail: std.sync.Shared.new_mutex<Option<std.sync.Shared<std.sync.Latch>>>(.None) }
+}
+priv fn share_plan_pool(pool: PlanPool) -> PlanPool { PlanPool { inner: pool.inner.share(), tail: pool.tail.share() } }
+
+priv fn drop_link(move link: PlanLink) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let PlanLink { io, .. } = move link
+    abort_transport(move io)
+}
+
+priv fn close_plan_pool(move pool: PlanPool) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let PlanPool { inner, tail } = move pool
+    std.sync.Shared.release_mutex_with(move tail) { move last =>
+        if move last is .Some(gate) { std.sync.Shared.release(move gate) }
+    }
+    std.sync.Shared.release_mutex_with(move inner) { move mux =>
+        let PlanMux { link, .. } = move mux
+        if move link is .Some(c) { drop_link(move c) }
+    }
+}
+
+/// Mutex acquisition alone is unfair: a reader waiting for a response could
+/// keep reacquiring the socket before another caller submits its request.
+/// Exchange latches under a separate short lock. The successor parks outside
+/// both locks until its predecessor has returned the wire, even on errors.
+@inline
+priv fn with_plan<R>(pool: PlanPool, f: |mut PlanMux| -> R from { f }) -> R {
+    let gate = std.sync.Shared.new(std.sync.Latch.new(1))
+    let previous = pool.tail.with_mutex { tail => std.mem.replace(mut tail, .Some(gate.share())) }
+    if move previous is .Some(waiter) {
+        waiter.with { l => l.wait() }
+        std.sync.Shared.release(move waiter)
+    }
+    defer {
+        gate.with { l => l.count_down() }
+        std.sync.Shared.release(move gate)
+    }
+    pool.inner.with_mutex(f)
+}
+
+priv fn put_link(mut mux: PlanMux, move link: PlanLink) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if move std.mem.replace(mut mux.link, .Some(move link)) is .Some(old) { drop_link(move old) }
+}
+
+/// A peer may have sent GOAWAY or closed its TLS session while no turns
+/// were active. Consume control frames before committing a new submission;
+/// never reconnect in response to a failed body write or partial response.
+priv fn idle_plan(mut link: PlanLink) -> bool needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if link.h2.draining() { return false }
+    let buf = std.bytes.Bytes.new()
+    for _i in 0..8 {
+        buf.clear()
+        match try read_transport(mut link.io, mut buf, 0) {
+            .Err(ReadError.Timeout) => return true
+            .Ok(n) if n > 0 => ()
+            _ => return false
+        }
+        let at = 0u64
+        if (link.h2.receive_stream(buf.view_of(), mut at, mut link.out) ?? return false) is .Some(_) { return false }
+    }
+    false
+}
+
+priv fn open_post(mut mux: PlanMux, url: http.Url, session: str, token: str, size: u64, roots: Option<[u8]>) -> PostTicket needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll,
+} fails { ModelError } {
+    let authority = "${url.host}:${url.port}"
+    if mux.link is .Some(c) && c.authority != authority { fail ModelError.Connect }
+    if move mux.link.take() is .Some(old) {
+        if old.inbox.is_empty() && !idle_plan(mut old) { drop_link(move old) }
+        else { put_link(mut mux, move old) }
+    }
+    if mux.link is .None {
+        let io = connect_transport(url, http.read_deadline(std.sys.Clock.now(), 15_000), roots, "h2")?
+        let out = std.bytes.Bytes.new()
+        let h2 = http.H2Conn.open(.Client, http.H2Config { mode: .Streaming, max_body: STREAM_LIMIT }, mut out)
+        mux.generation += 1
+        put_link(mut mux, PlanLink { authority, io, h2, out })
+    }
+    let link = match move mux.link.take() { .Some(c) => move c, .None => fail ModelError.Connect }
+    defer put_link(mut mux, move link)
+    let id = start_post(mut link.h2, url, session, token, size, mut link.out)?
+    link.inbox.push(PostInbox { id })
+    PostTicket { generation: mux.generation, id }
+}
+
+priv fn release_post(mut mux: PlanMux, t: PostTicket) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if mux.generation != t.generation { return }
+    let link = match move mux.link.take() { .Some(c) => move c, .None => return }
+    for i in 0..link.inbox.len() {
+        if link.inbox[i].id != t.id { continue }
+        let _ = try link.inbox.swap_remove(i)
+        link.h2.cancel(t.id, mut link.out)
+        break
+    }
+    if !link.out.is_empty() {
+        if (try write_transport(mut link.io, link.out.view_of(), http.read_deadline(std.sys.Clock.now(), 1000))) is .Err(_) {
+            drop_link(move link)
+            return
+        }
+        link.out.clear()
+    }
+    put_link(mut mux, move link)
+}
+
+priv fn dispatch_post(mut link: PlanLink, move event: http.H2StreamEvent) fails { ModelError } {
+    let stream = match event {
+        .Headers { stream, .. } => stream
+        .Data { stream, .. } => stream
+        .Trailers { stream, .. } => stream
+        .Reset { stream, .. } => stream
+        .Informational { .. } => return
+        .GoAway { last, code: 0 } => {
+            for i in 0..link.inbox.len() {
+                if link.inbox[i].id > last { link.inbox[i].events.push_back(.Reset { stream: link.inbox[i].id, code: 7 }) }
+            }
+            return
+        }
+        _ => fail ModelError.Transport
+    }
+    for i in 0..link.inbox.len() {
+        if link.inbox[i].id == stream {
+            link.inbox[i].events.push_back(move event)
+            return
+        }
+    }
+}
+
+/// Process at most one bounded read per lock acquisition. A dead transport
+/// invalidates every outstanding ticket: stream IDs restart at 1 on reconnect.
+priv fn pump_post(mut mux: PlanMux, t: PostTicket, body: [u8], status: u16, deadline: u64) -> Option<http.H2StreamEvent> needs {
+    rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll,
+} fails { ModelError } {
+    if t.generation != mux.generation { fail ModelError.Transport }
+    let link = match move mux.link.take() { .Some(c) => move c, .None => fail ModelError.Transport }
+    errdefer drop_link(move link)
+    let result = poll_post(mut link, t.id, body, status, deadline)?
+    put_link(mut mux, move link)
+    move result
+}
+
+priv fn poll_post(mut link: PlanLink, id: u32, body: [u8], status: u16, deadline: u64) -> Option<http.H2StreamEvent> needs {
+    rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll,
+} fails { ModelError } {
+    let i = for idx in 0..link.inbox.len() { if link.inbox[idx].id == id { break idx } } else { fail ModelError.Transport }
+    if link.inbox[i].events.pop_front() is .Some(event) {
+        if event is .Data { bytes, .. } {
+            link.h2.release_stream_capacity(id, bytes.len(), mut link.out) ?? fail ModelError.Transport
+        }
+        return .Some(move event)
+    }
+    let credit = link.h2.send_credit(id)
+    let sent = link.inbox[i].sent
+    if credit > 0 && sent < body.len() && status < 300 {
+        let end = std.num.min(body.len(), sent + std.num.min(credit.to_u64(), 65536))
+        link.h2.send_data(id, body[sent..end], end == body.len(), mut link.out) ?? fail ModelError.Transport
+        link.inbox[i].sent = end
+    }
+    if !link.out.is_empty() {
+        write_transport(mut link.io, link.out.view_of(), deadline)?
+        link.out.clear()
+    }
+    if link.inbox[i].sent < body.len() && status < 300 && link.h2.send_credit(id) > 0 { return .None }
+    let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
+    let buf = std.bytes.Bytes.new()
+    let n = try { read_transport(mut link.io, mut buf, slice)? } catch {
+        ReadError.Timeout => return .None
+        _ => fail ModelError.Transport
+    }
+    if n == 0 { fail ModelError.Truncated }
+    let at = 0u64
+    while (link.h2.receive_stream(buf.view_of(), mut at, mut link.out) ?? fail ModelError.Transport) is .Some(event) {
+        dispatch_post(mut link, move event)?
+    }
+    .None
+}

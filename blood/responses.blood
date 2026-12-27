@@ -3,7 +3,11 @@
 namespace freehands
 
 @derive(Show, Eq, Copy)
+priv enum PostEnd { Done, Eof, Partial }
+
+@derive(Show, Eq, Copy)
 priv enum ModelError {
+    StreamEnd { reason: PostEnd, count: u64 }, Submission { bytes: u64, elapsed: u64, budget: u64 },
     Auth { reason: AuthReason }, Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
     Rejected { status: u16, after: u64 }, ParentMiss, Overflow, Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
 }

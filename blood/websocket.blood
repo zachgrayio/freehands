@@ -8,6 +8,7 @@ priv struct ApiEndpoint {
     priv local: bool = false
     priv home: str = ""
     priv auth: str = "api"
+    priv chatgpt_websocket: bool = true
 }
 
 priv fn api_endpoint(base: str, token: str, private_http: bool = false) -> ApiEndpoint fails { std.sys.IoError } {
@@ -38,6 +39,7 @@ priv fn connect_responses(endpoint: ApiEndpoint, session: str, bearer: Bearer, r
     std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if bearer.plan && endpoint.base != API_BASE { fail ModelError.Connect }
+    if bearer.plan && !endpoint.chatgpt_websocket { return plan_socket(bearer) }
     let key = bearer.token
     let url = http.parse_url("${endpoint.base}/responses") ?? fail ModelError.Connect
     let host = if url.port == http.default_port(url.scheme) { url.host.clone() } else { "${url.host}:${url.port}" }
@@ -49,23 +51,29 @@ priv fn connect_responses(endpoint: ApiEndpoint, session: str, bearer: Bearer, r
     let client = http.WsClient.connect(host, url.target, nonce, headers, .None, limits) ?? fail ModelError.Connect
     let deadline = http.read_deadline(std.sys.Clock.now(), 20_000)
     let io = connect_transport(url, deadline, roots)?
-    let conn = ResponseSocket { io, ws: client, identity: bearer_id(bearer) }
-    errdefer abort_socket(move conn)
+    let conn = WebSocket { io, ws: client, upgrading_plan: bearer.plan }
+    errdefer abort_ws(move conn)
     flush_ws(mut conn, deadline) ?? fail ModelError.Connect
     let event = next_ws_event(mut conn, deadline) ?? {
         if bearer.plan && conn.upgrade_status == 401 { fail ModelError.Auth { reason: .Unauthorized } }
+        if bearer.plan && plan_fallback(conn.upgrade_status, conn.upgrade_head.view_of()) {
+            abort_ws(move conn)
+            return plan_socket(bearer, true)
+        }
         fail ModelError.Connect
     }
     if !(event is .Some(.Opened { .. })) || conn.failed { fail ModelError.Connect }
-    move conn
+    conn.upgrading_plan = false
+    conn.upgrade_head = std.bytes.Bytes.new()
+    ResponseSocket { channel: .Some(move conn), identity: bearer_id(bearer) }
 }
 
-priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> Vec<Segment> needs { rustls.Native,
+priv fn socket_response(mut conn: WebSocket, plan: bool, body: str, jobs: Jobs, mut socket_state: SocketState, parent: str, quiet: bool) -> Vec<Segment> needs { rustls.Native,
     std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
 } fails { ModelError } {
     if stopping(jobs) { fail ModelError.Interrupted }
-    if body.len() > 32 << 20 { fail ModelError.Limit }
-    send_ws_text(mut conn, body, http.read_deadline(std.sys.Clock.now(), 90_000)) ?? fail ModelError.Transport
+    let budget_ms = 30_000u64 + 1000 * ((body.len() + (1 << 20) - 1) / (1 << 20))
+    send_ws_text(mut conn, body, http.read_deadline(std.sys.Clock.now(), budget_ms)) ?? fail ModelError.Transport
     let state = StreamState { parent: parent.clone() }
     let segments: Vec<Segment> = []
     let before: Option<str> = .None
@@ -74,7 +82,7 @@ priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut soc
     defer { if live { steering_window(jobs, false) } }
     let answer = ""
     let budget: u64 = 32 << 20
-    let deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
+    let deadline = http.read_deadline(std.sys.Clock.now(), 120_000)
     loop {
         if stopping(jobs) { fail ModelError.Interrupted }
         let ready = !quiet && !state.active.is_empty() && socket_state.steer is .None && !rejected
@@ -107,35 +115,8 @@ priv fn socket_response(mut conn: ResponseSocket, body: str, jobs: Jobs, mut soc
         if data.len() > budget { fail ModelError.Limit }
         budget -= data.len()
         let frame = std.json.Value.parse(data) ?? fail ModelError.Malformed
-        let initial = state.first
-        socket_state.received = true
         let kind = field(frame, "type")
-        if initial && conn.identity is .Some(_) && socket_state.steer is .None && !socket_state.steered &&
-            auth_rejection(frame, !state.parent.is_empty()) is .Some(reason) && !(reason == .Empty && socket_state.refreshed) {
-            fail ModelError.Auth { reason }
-        }
-        let update = try { model_update(mut state, frame, socket_state.steer is .Some(_))? } catch {
-            ModelError.Failed => {
-                if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
-                if initial && retry_rejection(frame) is .Some(reason) { fail reason }
-                if initial && overflow_rejection(frame, !state.active.is_empty()) { fail ModelError.Overflow }
-                fail ModelError.Failed
-            }
-            _ => ?
-        }
-        if kind == "response.created" || kind == "response.steer.accepted" || kind == "response.output_item.added" || kind == "response.output_item.done" ||
-            kind.starts_with("response.") && kind.ends_with(".delta") && !field(frame, "delta").is_empty() {
-            socket_state.progress = true
-            deadline = http.read_deadline(std.sys.Clock.now(), 90_000)
-        }
-        if !state.active.is_empty() && socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
-        if update is .Text { .. } && socket_state.first is .None { socket_state.first = .Some(std.sys.Clock.now()) }
-        if !quiet && jobs.editor is .Some(editor) {
-            if update is .Text { delta } { emit_text(editor, delta, false)? }
-            else if kind == "response.reasoning_summary_text.delta" {
-                emit_text(editor, field(frame, "delta"), true)?
-            }
-        }
+        let update = receive_update(mut state, frame, plan, jobs, mut socket_state, quiet, mut deadline)?
         match kind {
             "response.created" => {
                 let response = frame.get_view("response") ?? fail ModelError.Correlation
@@ -211,11 +192,89 @@ priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: Ap
 } fails { ModelError, std.sys.IoError } {
     let rejected: Option<[u8; 32]> = if reason is .Some(_) { conn.identity } else { .None }
     let bearer = credentials(endpoint, r.meta.mode, rejected)?
-    if only_changed && bearer_id(bearer) == conn.identity { return }
+    if bearer_id(bearer) == conn.identity && (only_changed || conn.post && reason is .None) { return }
     if reason is .Some(why) {
         event_row(r.dir, "auth_refresh", "{\"reason\":\"${auth_reason(why)}\"}")?
         state.refreshed = true
     }
     let fresh = authenticated_socket(endpoint, r, mut state, move bearer)?
     abort_socket(std.mem.replace(mut conn, move fresh))
+}
+
+/// Decode and account for events identically on both transports. After
+/// progress no error may turn into an auth refresh or request replay.
+priv fn receive_update(mut state: StreamState, frame: std.json.Value, plan: bool, jobs: Jobs,
+    mut socket_state: SocketState, quiet: bool, mut deadline: u64) -> Update needs { std.sys.Clock } fails { ModelError } {
+    let initial = state.first
+    socket_state.received = true
+    let kind = field(frame, "type")
+    if initial && plan && socket_state.steer is .None && !socket_state.steered &&
+        auth_rejection(frame, !state.parent.is_empty()) is .Some(reason) && !(reason == .Empty && socket_state.refreshed) {
+        fail ModelError.Auth { reason }
+    }
+    let update = try { model_update(mut state, frame, socket_state.steer is .Some(_))? } catch {
+        ModelError.Failed => {
+            if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
+            if initial && retry_rejection(frame) is .Some(reason) { fail reason }
+            if initial && overflow_rejection(frame, !state.active.is_empty()) { fail ModelError.Overflow }
+            fail ModelError.Failed
+        }
+        _ => ?
+    }
+    if kind == "response.created" || kind == "response.steer.accepted" || kind == "response.output_item.added" || kind == "response.output_item.done" ||
+        kind.starts_with("response.") && kind.ends_with(".delta") && !field(frame, "delta").is_empty() {
+        socket_state.progress = true
+        deadline = http.read_deadline(std.sys.Clock.now(), 180_000)
+    }
+    if !state.active.is_empty() && socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
+    if update is .Text { .. } && socket_state.first is .None { socket_state.first = .Some(std.sys.Clock.now()) }
+    if !quiet && jobs.editor is .Some(editor) {
+        if update is .Text { delta } { emit_text(editor, delta, false)? }
+        else if kind == "response.reasoning_summary_text.delta" {
+            emit_text(editor, field(frame, "delta"), true)?
+        }
+    }
+    move update
+}
+
+/// src/agent/transport/websocket.rs. Never take a socket-local delta before
+/// checking for a queued close or unsolicited application frame. A pending
+/// steer owns the socket and must not enter this path.
+priv fn reusable(mut conn: ResponseSocket, state: SocketState) -> bool needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} {
+    if state.last == 0 { return true }
+    let ws = match move conn.channel.take() { .Some(active) => move active, .None => return false }
+    defer { if move std.mem.replace(mut conn.channel, .Some(move ws)) is .Some(old) { abort_ws(move old) } }
+    idle_ready(mut ws) && (std.sys.Clock.now().saturating_sub(state.last) < 25_000_000_000 || probe_ws(mut ws))
+}
+
+priv fn idle_ready(mut ws: WebSocket) -> bool needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} {
+    for _i in 0..8 {
+        match try next_ws_event(mut ws, 0) {
+            .Err(ReadError.Timeout) => return true
+            .Ok(.Some(.Ping(_))) | .Ok(.Some(.Pong(_))) => continue
+            _ => return false
+        }
+    }
+    false
+}
+
+priv fn probe_ws(mut ws: WebSocket) -> bool needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} {
+    let nonce = std.sys.Random.bytes(16) ?? return false
+    let end = http.read_deadline(std.sys.Clock.now(), 3000)
+    ws.ws.send_ping(nonce.view_of(), mask() ?? return false) ?? return false
+    flush_ws(mut ws, end) ?? return false
+    for _i in 0..8 {
+        match next_ws_event(mut ws, end) ?? return false {
+            .Some(.Pong(data)) => { if data.view_of() == nonce.view_of() { return idle_ready(mut ws) } }
+            .Some(.Ping(_)) => continue
+            _ => return false
+        }
+    }
+    false
 }
