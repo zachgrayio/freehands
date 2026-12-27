@@ -1,0 +1,160 @@
+/// ui/settings/mod.rs. A single draft, never a live config file. Validate
+/// the entire replacement, including its Auto order, before taking the lock.
+namespace freehands
+
+priv struct Preferences {
+    priv original: std.json.Value
+    priv json: tui.TextInputState = tui.TextInputState.multiline()
+    priv focus: bool = false
+    priv replace: bool = false
+    priv message: str = ""
+    priv discard: bool = false
+}
+
+priv fn preferences(home: str) -> Option<Preferences> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let menu = Preferences { original: config(home)? }
+    menu.json.set_text(std.json.encode_pretty(menu.original))
+    .Some(menu)
+}
+
+priv fn validate_preferences(cfg: std.json.Value, entries: Vec<Registration>) fails { std.sys.IoError } {
+    if !cfg.is_object() { fail provider_error("Expected a config object") }
+    for key in ["theme", "reasoning_effort", "tool", "openai_model"] {
+        let value = cfg.get_view(key) ?? continue
+        if value.is_null() { continue }
+        let text = value.as_str() ?? fail provider_error("Expected text: $key")
+        if text.trim_view().is_empty() { fail provider_error("Missing $key") }
+        if key == "theme" && !theme_names().contains(text) { fail provider_error("Unknown theme") }
+        if key == "reasoning_effort" && !efforts().contains(text) { fail provider_error("Invalid reasoning_effort") }
+    }
+    for key in ["show_cost", "advertise_editing"] {
+        if cfg.get_view(key) is .Some(v) && !v.is_null() && v.as_bool() is .None { fail provider_error("Expected boolean: $key") }
+    }
+    for key in ["parallel_reads", "peer_claim_wait_ms"] {
+        if cfg.get_view(key) is .Some(v) && !v.is_null() {
+            let n = v.as_u64() ?? fail provider_error("Expected nonnegative integer: $key")
+            if key == "parallel_reads" && n == 0 || key == "peer_claim_wait_ms" && n > 60000 { fail provider_error("Invalid $key") }
+        }
+    }
+    let names: Vec<str> = []
+    if cfg.get_view("auto_providers") is .Some(ids) && !ids.is_null() {
+        names = std.json.decode<Vec<str>>(std.json.encode(ids)) ?? fail provider_error("Invalid auto_providers")
+        if names.is_empty() { fail provider_error("auto_providers must include at least one provider") }
+        for i in 0..names.len() {
+            for j in 0..i { if names[i] == names[j] { fail provider_error("Duplicate auto_providers entry: ${names[i]}") } }
+        }
+    }
+    let tool = field(cfg, "tool")
+    if !tool.is_empty() && tool != "auto" { names.push(tool) }
+    for id in names {
+        let found = false
+        for entry in entries {
+            if entry.mode.name == id && !entry.pending { found = true; break }
+        }
+        if !found { fail provider_error("Code mode not installed: $id") }
+    }
+    for key in ["projects", "mcp_servers", "model_overrides"] {
+        let map = cfg.get_view(key) ?? continue
+        if map.is_null() { continue }
+        if map is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let value = values[i]
+                if key == "projects" {
+                    let choice = value.as_str() ?? ""
+                    if choice != "trusted" && choice != "untrusted" { fail provider_error("Invalid trust setting") }
+                } else if key == "mcp_servers" {
+                    let url = !field(value,"url").trim_view().is_empty()
+                    let command = !field(value,"command").trim_view().is_empty()
+                    if url == command { fail provider_error("mcp_servers.${keys[i]}: Expected either url or command") }
+                } else if !value.is_object() { fail provider_error("Invalid model override") }
+            }
+        } else { fail provider_error("Expected an object: $key") }
+    }
+    let _ = model_policy(field(cfg,"openai_model"), cfg)?
+    let _ = compaction_policy(cfg)?
+}
+
+priv fn save_preferences(home: str, original: std.json.Value, cfg: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    defer release(move lock)
+    let before = std.json.encode(original)
+    if std.json.encode(config(home)?) != before { fail provider_error("Config changed on disk. Cancel and reopen before applying.") }
+    if std.json.encode(cfg) != before { std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(cfg))? }
+}
+
+priv fn apply_preferences(mut e: Dispatcher, mut s: Chat, page: Preferences) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let cfg = std.json.Value.parse(page.json.text()) ?? fail provider_error("Invalid JSON")
+    let entries = registry(e.defaults.home)?
+    validate_preferences(cfg, entries)?
+    let next: Option<Route> = .None
+    if e.defaults.modes.auto && !pinned_auto(e.defaults.options) && std.json.encode(page.original.get("auto_providers") ?? .Null) != std.json.encode(cfg.get("auto_providers") ?? .Null) {
+        next = .Some(route(ExecOptions { tool: "auto" }, cfg, entries, true)?)
+    }
+    save_preferences(e.defaults.home, page.original, cfg)?
+    s.theme = configured_theme(cfg)
+    s.notice = "Settings applied"
+    if next is .Some(_) {
+        s.pending_auto = next
+        if s.started is .Some(_) { s.notice = "Auto providers will update after this turn" }
+        else { commit_auto(mut e, mut s) }
+    }
+}
+
+priv fn preferences_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
+    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
+} {
+    let p = s.preferences.take() ?? return .None
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 100 || p.discard && (code == 121 || code == 89) { return .Redraw }
+        if p.discard { p.discard = false }
+        else if code == terminal.KEY_ESCAPE {
+            if p.json.text() == std.json.encode_pretty(p.original) { return .Redraw }
+            p.discard = true
+        } else if ctrl && code == 115 {
+            match try apply_preferences(mut e, mut s, p) {
+                .Ok => return .Redraw
+                .Err(err) => p.message = err.path
+            }
+        } else if code == terminal.KEY_TAB { p.focus = !p.focus; p.replace = false }
+        else if p.focus {
+            if ctrl && code == 97 { p.replace = true }
+            else {
+                if p.replace && !ctrl && (code < 0x110000 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) { p.json.clear() }
+                p.replace = false
+                p.message = ""
+                let _ = p.json.handle_key(tui.KeyEvent { code, mods, kind })
+            }
+        }
+    } else if p.focus && !p.discard && ev is .Paste { span } {
+        let start = span.off.to_u64()
+        let end = start + span.len.to_u64()
+        if end <= rx.len() {
+            if p.replace { p.json.clear(); p.replace = false }
+            let _ = p.json.paste(std.text.from_utf8_lossy(rx[start..end]))
+            p.message = ""
+        }
+    }
+    s.preferences = .Some(p)
+    .Redraw
+}
+
+priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let modified = p.json.text() != std.json.encode_pretty(p.original)
+    let label = if p.focus { "JSON · editing" } else { "JSON · preview" }
+    let status = if modified { "Modified" } else { "Saved" }
+    p.json.sync_scroll(v.width().to_u64().saturating_sub(2).to_u16(), v.height().to_u64().saturating_sub(5).to_u16())
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.text("Settings  /  $label · $status", foreground: t.title.foreground, bold: true)
+        tui.text_input(mut v, "settings-json", mut p.json, "{}", tui.TextInputOptions {
+            width: .Fill, height: .Fill, border: .Single, border_color: t.border, disabled: !p.focus,
+            foreground: t.text.foreground, background: t.raised,
+        })
+        if p.discard { v.text("Discard changes?  y / N", foreground: t.warn.foreground) }
+        else if !p.message.is_empty() { v.text_untrusted(p.message, foreground: t.warn.foreground) }
+        else if p.replace { v.text("All selected", foreground: t.accent.foreground) }
+        v.text("Tab edit / preview · Ctrl+S apply · Esc cancel · Ctrl+D discard", foreground: t.quiet.foreground)
+    }
+}

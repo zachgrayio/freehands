@@ -30,6 +30,7 @@ priv struct ExecOptions {
 
 priv struct Route {
     priv modes: Vec<Plugin> = []
+    priv warnings: Vec<str> = []
     priv interactive: bool = false
     priv peered: bool = false
     priv chat_prompt: Option<str> = .None
@@ -42,7 +43,7 @@ priv fn command_only(r: Route) -> bool {
     !r.interactive && !r.peered && !r.auto && r.modes[0].command_description is .Some(_)
 }
 
-priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>) -> Route needs { std.sys.Env } fails { std.sys.IoError } {
+priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>, strict: bool = false) -> Route needs { std.sys.Env } fails { std.sys.IoError } {
     let names: Vec<str> = []
     let tool = opts.tool.clone()
     let list = opts.providers.clone()
@@ -71,12 +72,22 @@ priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>
         }
     }
     let r = Route { auto: tool == "auto" }
+    let required = strict || list is .Some(_) || !r.auto
+    let seen: Vec<str> = []
     for name in names {
+        if name == "auto" || seen.contains(name) {
+            if required { fail provider_error("Invalid or duplicate auto provider: $name") }
+            continue
+        }
+        seen.push(name.clone())
         let before = r.modes.len()
         for e in entries {
             if e.mode.name == name && !e.pending { r.modes.push(e.mode.clone()); break }
         }
-        if r.modes.len() == before { fail provider_error("Code mode not installed: $name") }
+        if r.modes.len() == before {
+            if required { fail provider_error("Code mode not installed: $name") }
+            r.warnings.push("$name: Code mode not installed")
+        }
     }
     if r.modes.is_empty() { fail provider_error("No code modes installed") }
     r

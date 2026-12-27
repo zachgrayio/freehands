@@ -72,19 +72,28 @@ priv fn parse_checkout(arg: str, sid: str) -> CheckoutRequest fails { std.sys.Io
     }
 }
 
-priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str) needs {
+priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<bool> = .None, memory: Option<Mode> = .None) needs {
     freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Fs,
     std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let cfg = config(e.defaults.home)?
     let folder = project(dir, cfg)
-    let trusted = folder.trusted ?? false
+    let trusted = trust ?? folder.trusted ?? false
+    if trust is .Some(_) {
+        // /trust affects this session, unlike the saved startup decision.
+        folder.trusted = trust
+        let projects = cfg.get("projects") ?? std.json.object().finish()
+        let choice = if trusted { "trusted" } else { "untrusted" }
+        cfg = replace_key(cfg, "projects", .Some(replace_key(projects, folder.root, .Some(.Str { value: choice }))))
+    }
     let next = Chat { cwd: dir.clone(), folder, notebook: s.notebook, theme: configured_theme(cfg) }
     let opts = e.defaults.options.clone()
     let m = e.ready.view_linear()[0].record.meta.clone()
     opts.model = m.model.clone()
     opts.effort = m.effort.clone()
-    opts.memory = if m.mode == .Api { "api" } else { "self" }
+    let mode = memory ?? m.mode
+    if mode != m.mode && !plan(e.defaults.home, e.defaults.endpoint, opts.auth, mode)? { let _ = api_key(e.defaults.endpoint)? }
+    opts.memory = if mode == .Api { "api" } else { "self" }
     let modes = route(opts, cfg, registry(e.defaults.home)?)?
     modes.interactive = true
     let previous = std.mem.replace(mut e.defaults.modes, modes)

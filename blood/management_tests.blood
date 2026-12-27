@@ -81,3 +81,50 @@ test "file export infers HTML from extension or flag, with Markdown as default" 
         assert std.sys.Fs.read_text("/home/out.md")? == export_session("/home", selected, false)?
     }
 }
+
+test "workspace trash requires every reviewed session lock and rejects a newly saved session" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        fixture(FIRST, "/repo", 1)?
+        fixture(SECOND, "/repo", 2)?
+        let p = Cleanup { root: "/repo", folder: false }
+        p.rows.put(SECOND.clone(), "/repo")
+        let stale = try { release_batch(claim_batch("/home", p)?); false } catch { _ => true }
+        assert stale && inventory("/home", .None)?.len() == 2
+        p.rows.put(FIRST.clone(), "/repo")
+        {
+            let lock = claim("/home/sessions", inventory("/home", .None)?[1])?
+            defer release(move lock)
+            let busy = try { release_batch(claim_batch("/home", p)?); false } catch { _ => true }
+            assert busy && inventory("/home", .None)?.len() == 2
+        }
+        trash_batch("/home", claim_batch("/home", p)?)?
+        assert inventory("/home", .None)?.is_empty() && std.sys.Fs.list("/home/trash")?.len() == 2
+    }
+}
+
+test "folder trust cleanup removes descendants but leaves a path-prefix neighbor" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/config.json", r#"{"projects":{"/repo":"trusted","/repo/nested":"trusted","/repo-two":"trusted"},"theme":"dark"}"#)?
+        clear_workspace_trust("/home", "/repo")?
+        let cfg = config("/home")?
+        assert configured_theme(cfg) == "dark" && cfg.get("projects")?.len() == 1
+        assert field(cfg.get("projects")?, "/repo-two") == "trusted"
+    }
+}
+
+test "a dialog does not authorize a replacement folder with the same name" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let base = std.os.temp_dir(std.sys.temp_dir(), "pinned")?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+        let path = child_path(base, "work")
+        std.sys.Fs.create_dir(path)?
+        let dir = std.os.DirFd.open_dir_nofollow(path)?
+        let pin = std.os.from_raw(std.os.DirFd.into_raw(move dir))
+        defer std.sys.Fs.close_quiet(move pin)
+        verify_pinned(pin, path)?
+        std.sys.Fs.rename(path, child_path(base, "old"))?
+        std.sys.Fs.create_dir(path)?
+        assert (try verify_pinned(pin, path)) is .Err
+    }
+}

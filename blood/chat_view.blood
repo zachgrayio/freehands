@@ -66,6 +66,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             s.notice = ""
             if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
             flush_peer_changes(e, mut s)
+            commit_auto(mut e, mut s)
             let unknown = e.priority.with_mutex(|mut q: Priority| -> bool { q.reserved != 0 })
             if unknown { feed_push(mut s.feed, "Steer outcome unknown. Check before resubmitting.") }
             if !failed && !unknown {
@@ -94,12 +95,37 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
     s.width = v.width().to_u64()
     s.height = v.height().to_u64()
+    if s.preferences.take() is .Some(page) {
+        let menu = page
+        draw_preferences(mut menu, appearance(s.theme, v.color_depth()), mut v)
+        s.preferences = .Some(menu)
+        return
+    }
+    if s.warnings {
+        let t = appearance(s.theme, v.color_depth())
+        v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+            v.text("Warnings", foreground: t.title.foreground, bold: true)
+            if e.defaults.modes.warnings.is_empty() { v.text("No warnings", foreground: t.quiet.foreground) }
+            for warning in e.defaults.modes.warnings { v.text_untrusted(warning, foreground: t.warn.foreground) }
+            v.text("Esc back", foreground: t.quiet.foreground)
+        }
+        return
+    }
     if s.worksheet is .Some(i) {
         s.tabs = visible_tabs(s, e.defaults.modes, i, v.width().to_u64(), v.height().to_u64())
         draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.tabs, s.sheets.len(), i, s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
         return
     }
-    if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
+    if s.picker.take() is .Some(picker) {
+        let page = picker
+        if page.cleanup.take() is .Some(p) {
+            let dialog = p
+            draw_cleanup(mut dialog, appearance(s.theme, v.color_depth()), mut v)
+            page.cleanup = .Some(dialog)
+        } else { draw_picker(page, s.sid.is_empty(), s.theme, mut v) }
+        s.picker = .Some(page)
+        return
+    }
     if s.undo.take() is .Some(dialog) {
         let page = dialog
         draw_undo(mut page, s.theme, mut v)
@@ -199,6 +225,11 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
             if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
         }
         tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
-        v.text_untrusted(chat_footer(s, s.width), foreground: t.quiet.foreground)
+        let mode = mode_label(e.defaults.modes)
+        let space = s.width.saturating_sub(std.text.str_width(mode) + 1)
+        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+            v.text_untrusted(chat_footer(s, space), width: .Fill, foreground: t.quiet.foreground)
+            v.text_untrusted(mode, foreground: t.accent.foreground)
+        }
     }
 }

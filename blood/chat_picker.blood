@@ -11,6 +11,7 @@ priv struct SessionPicker {
     priv rename: tui.TextInputState = tui.TextInputState.single_line()
     priv editing: bool = false
     priv replace: bool = false
+    priv cleanup: Option<Cleanup> = .None
     priv confirm: Option<bool> = .None
     priv notice: str = ""
     priv all: bool = false
@@ -49,7 +50,7 @@ priv fn draw_picker(p: SessionPicker, startup: bool, theme: str, mut v: tui.View
     let t = appearance(theme, v.color_depth())
     let scope = if p.all { "every folder" } else { "this folder" }
     let verb = if p.fork { "Fork" } else { "Resume" }
-    let page = std.num.max(1u64, v.height().to_u64().saturating_sub(7) / 2)
+    let page = std.num.max(1u64, v.height().to_u64().saturating_sub(8) / 2)
     let top = p.selected.saturating_sub(page - 1)
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         v.text("$verb a session · $scope · ${p.hits.len()}", foreground: t.title.foreground, bold: true)
@@ -72,11 +73,37 @@ priv fn draw_picker(p: SessionPicker, startup: bool, theme: str, mut v: tui.View
             let open = if p.fork { "fork" } else { "open" }
             let toggle = if p.all { "this folder" } else { "all folders" }
             v.text("Ctrl+A $toggle · Ctrl+R rename · Ctrl+D delete · Enter $open · Esc $esc", foreground: t.text.foreground)
+            if !p.fork { v.text("Workspace: Ctrl+W delete sessions · Ctrl+F delete folder", foreground: t.quiet.foreground) }
         }
     }
 }
 
-priv enum Pick { Stay, Close, Open { row: Meta } }
+priv fn draw_cleanup(mut p: Cleanup, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let lines: Vec<str> = []
+    let width = std.num.max(1u64, v.width().to_u64().saturating_sub(4))
+    chat_tail(p.root, width, mut lines)
+    let count = if p.rows.len() == 1 { "1 session" } else { "${p.rows.len()} sessions" }
+    let text = if p.folder {
+        let files = if p.linked is .Some(_) { "Permanently remove the checkout and ignored files. Git keeps the branch and commits." }
+            else { "Permanently delete all files and subfolders, including ignored files, uncommitted changes and any local Git history." }
+        "$files This cannot be undone. Freehands clears trust for this folder and its subfolders and moves $count to session trash."
+    } else { "Move $count in this folder to session trash, including hidden sessions? Files, trust and sessions in subfolders will be kept." }
+    lines.push("")
+    chat_tail(text, width, mut lines)
+    p.visible = width >= 26 && lines.len() + 3 <= v.height().to_u64()
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        if !p.visible { v.text("Resize to confirm · Esc cancels", foreground: t.warn.foreground); return }
+        v.text(if p.folder { "Delete folder?" } else { "Delete sessions?" }, foreground: t.warn.foreground, bold: true)
+        for line in lines { v.text_untrusted("  $line", foreground: t.text.foreground) }
+        v.text("")
+        v.row(width: .Fill) { mut v =>
+            v.text("  No  ", selection(t, !p.yes))
+            v.text("  Yes  ", selection(t, p.yes))
+        }
+    }
+}
+
+priv enum Pick { Stay, Close, Cleanup { folder: bool }, Open { row: Meta } }
 
 priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: terminal.Event, rx: [u8]) -> Pick needs { std.sys.Fs } fails { std.sys.IoError } {
     if ev is .Paste { span } && p.confirm is .None {
@@ -134,6 +161,7 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
                 let _ = p.rename.handle_key(tui.KeyEvent { code, kind, mods })
             }
         } else if ctrl && code == 97 { p.all = !p.all; p.selected = 0; p.refresh(cwd) }
+        else if ctrl && !p.fork && (code == 119 || code == 102) && !p.hits.is_empty() { return .Cleanup { folder: code == 102 } }
         else if ctrl && code == 114 && !p.hits.is_empty() {
             p.editing = true
             p.replace = true
@@ -157,7 +185,35 @@ priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]
 } {
     let picker = s.picker.take() ?? return .None
     let result = try {
+        if picker.cleanup.take() is .Some(page) {
+            let dialog = page
+            if ev is .Key { code, kind: terminal.KEY_PRESS, .. } {
+                if code == terminal.KEY_ESCAPE || code == 110 || code == 78 || code == 99 || code == terminal.KEY_ENTER {
+                    let pin = e.deletion.take()
+                    if code == terminal.KEY_ENTER && dialog.yes && dialog.visible {
+                        execute_cleanup(e.defaults.home, dialog, move pin)?
+                        let fresh = new_picker(e.defaults.home, s, false)? ?? SessionPicker { rows: [], branches: Map.new(), fork: false }
+                        picker.rows = fresh.rows
+                        picker.branches = fresh.branches
+                        picker.refresh(s.cwd)
+                        picker.notice = if dialog.folder { "Folder deleted" } else { "Sessions moved to trash" }
+                    } else { close_pin(move pin) }
+                    s.picker = .Some(picker)
+                    return .Redraw
+                }
+                if code == terminal.KEY_LEFT || code == terminal.KEY_UP { dialog.yes = false }
+                if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { dialog.yes = true }
+                if code == terminal.KEY_TAB { dialog.yes = !dialog.yes }
+            }
+            picker.cleanup = .Some(dialog)
+            s.picker = .Some(picker)
+            return .Redraw
+        }
         match picker.input(e.defaults.home, s.cwd, ev, rx)? {
+            .Cleanup { folder } => {
+                let dir = picker.rows[picker.hits[picker.selected]].cwd.clone()
+                picker.cleanup = .Some(plan_cleanup(mut e, s, dir, folder)?)
+            }
             .Close => {
                 if picker.fork { return .Quit }
                 if s.sid.is_empty() && s.folder.trusted is .Some(trusted) { open_chat(mut e, mut s, trusted)? }

@@ -150,3 +150,56 @@ test "binding rows are grouped, sorted and filtered by name only" {
     binding_rows(items, "a", mut rows)
     assert rows[0] == "  Values  1" && rows[1] == "  Alpha" && !rows.contains("  north")
 }
+
+test "Auto settings reject duplicate, missing and recursive selections but startup reports partial availability" {
+    let entries: Vec<Registration> = [Registration { mode: plugin(MANIFEST, "demo")?, directory: "", pending: false, bundled: true }]
+    for ids in ["[]", "[\"demo\",\"demo\"]", "[\"auto\"]", "[\"demo\",\"missing\"]"] {
+        let cfg = std.json.Value.parse("{\"auto_providers\":$ids}")?
+        assert (try validate_preferences(cfg, entries)) is .Err
+    }
+    for ids in ["null", "[\"demo\"]"] {
+        validate_preferences(std.json.Value.parse("{\"auto_providers\":$ids}")?, entries)?
+    }
+    provide { std.sys.SystemEnv } {
+        let config = std.json.Value.parse(r#"{"auto_providers":["demo","missing"]}"#)?
+        let loose = route(ExecOptions { tool: "auto" }, config, entries)?
+        assert mode_label(loose).contains("Auto · 1/2") && loose.warnings[0].starts_with("missing:")
+        assert (try route(ExecOptions { tool: "auto" }, config, entries, true)) is .Err
+        assert (try route(ExecOptions { providers: .Some("demo,missing") }, config, entries)) is .Err
+    }
+}
+
+test "Auto reorder moves open drafts by provider, not index, and retires removed slots" {
+    provide { std.sys.SystemProcess } {
+        let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+        let books = notebooks()
+        defer close_books(move books)
+        for name in ["sql", "bash", "cpp"] {
+            let sheet = Sheet {}
+            sheet.editor.set_text(name.clone())
+            s.sheets.push(sheet)
+            books.slots.push_linear(.None)
+        }
+        s.worksheet = .Some(2)
+        s.selected_sheet = .Some(2)
+        reorder_books(mut books, mut s, ["sql", "bash", "cpp"], ["cpp", "sql", "ocaml"])
+        assert s.worksheet == .Some(0) && s.selected_sheet == .Some(0)
+        assert s.sheets[0].editor.text() == "cpp" && s.sheets[1].editor.text() == "sql" && s.sheets[2].editor.is_empty()
+        assert books.slots.len_linear() == 3 && books.notes.len() == 1 && books.notes[0].contains("providers: bash.")
+    }
+}
+
+test "settings refuse stale writes and reject invalid config before publication" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let original = config("/home")?
+        let draft = std.json.Value.parse(r#"{"theme":"paper"}"#)?
+        std.sys.write_text("/home/config.json", r#"{"theme":"dark"}"#)?
+        assert (try save_preferences("/home", original, draft)) is .Err
+        assert configured_theme(config("/home")?) == "dark"
+        for text in ["[]", r#"{"parallel_reads":0}"#, r#"{"theme":"unknown"}"#, r#"{"peer_claim_wait_ms":60001}"#,
+            r#"{"projects":{"/cwd":true}}"#, r#"{"mcp_servers":{"bad":{"command":"cmd","url":"http://localhost"}}}"#] {
+            assert (try validate_preferences(std.json.Value.parse(text)?, [])) is .Err
+        }
+    }
+}

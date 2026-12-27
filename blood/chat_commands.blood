@@ -75,12 +75,15 @@ priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) nee
     feed_push(mut s.feed, "Set $name to $arg")
 }
 
-priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, std.sys.Clock } {
+priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
     if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
         let menu = s.choices.take() ?? return .None
         if code == terminal.KEY_ESCAPE { return .Redraw }
         if code == terminal.KEY_ENTER {
-            set_chat_option(mut e, mut s, menu.name, menu.values[menu.selected]) ?? { s.notice = "Cannot save session setting" }
+            let command = "/${menu.name} ${menu.values[menu.selected]}"
+            session_command(mut e, mut s, command) catch { std.sys.IoError { path, .. } => { s.notice = path } }
             return .Redraw
         }
         if code == terminal.KEY_UP { menu.selected = menu.selected.saturating_sub(1) }
@@ -97,6 +100,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
     let name = text[1..end]
     let arg = text[end..text.len()].trim()
     let home = e.defaults.home.clone()
+    let trusted = s.folder.trusted
     let m = {
         let lane = e.ready.view_linear()[0]
         accounted(lane.record, lane.usage)
@@ -107,6 +111,33 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
             defer e.ready.push_linear(move lane)
             feed_push(mut s.feed, peer_action(mut lane, arg)?)
+        }
+        "reset" => fresh_checkout(mut e, mut s, m.cwd, trusted)?
+        "trust" if arg.is_empty() => feed_push(mut s.feed, "Trusted: ${s.folder.trusted == .Some(true)} · /trust on|off starts fresh")
+        "trust" => {
+            if arg != "on" && arg != "off" { fail provider_error("Use /trust on|off") }
+            fresh_checkout(mut e, mut s, m.cwd, .Some(arg == "on"))?
+        }
+        "mode" if arg.is_empty() => {
+            let values: Vec<str> = if m.mode == .Api { ["api", "self"] } else { ["self", "api"] }
+            s.choices = .Some(SettingPicker { name: "mode", values })
+        }
+        "mode" => {
+            let mode: Mode = match arg { "self" => .Local, "api" => .Api, _ => fail provider_error("Use /mode self|api") }
+            if mode == m.mode { fail provider_error("Already in that mode") }
+            fresh_checkout(mut e, mut s, m.cwd, trusted, .Some(mode))?
+        }
+        "mcp" => feed_push(mut s.feed, "MCP servers: ${std.text.join(global_servers(config(home)?), ", ")}")
+        "skills" => {
+            let names: Vec<str> = []
+            for (key, _) in s.commands.entries() { names.push(key.clone()) }
+            names.sort_by(|a,b| a.cmp(b))
+            feed_push(mut s.feed, "Skills and prompts: ${std.text.join(names, ", ")}")
+        }
+        "context" if arg == "path" => {
+            let size = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
+            let path = child_path(e.ready.view_linear()[0].record.dir, "transcript.json")
+            feed_push(mut s.feed, if m.mode == .Api { "Server-managed · last reported input: ${m.context} / $size tokens (configured window)" } else { path })
         }
         "undo" => begin_undo(mut e, mut s)?
         "worktree" => {
