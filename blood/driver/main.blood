@@ -81,6 +81,12 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
         execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
         return
     }
+    if operation == "worker" {
+        stage_worker(cwd, args, sources, manifest)?
+        execute(compiler, ["load", "--stage-only", "."], cwd, env)?
+        execute(compiler, ["build", "--dev", "blood.repl.main", "-o", input(args[4], manifest)?], cwd, env)?
+        return
+    }
     let lib = std.path.join(cwd, "pkg/rustls/lib")
     std.sys.Fs.make_dir_all(lib)?
     let name = if std.os.target() is .Windows { "rustls.lib" } else { "librustls.a" }

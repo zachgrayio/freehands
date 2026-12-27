@@ -547,25 +547,43 @@ async fn detached_foreground_helper_preserves_bindings_and_managed_build() -> Re
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn starlark_drains_detached_helper_ignoring_term() -> Result<()> {
-    let (dir, _home, mut child, mut ws) = job_session("starlark").await?;
+    drain_ignoring_term("starlark").await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn blood_drains_detached_helper_ignoring_term() -> Result<()> {
+    drain_ignoring_term("blood").await
+}
+
+#[cfg(target_os = "linux")]
+async fn drain_ignoring_term(provider: &str) -> Result<()> {
+    let (dir, _home, mut child, mut ws) = job_session(provider).await?;
     let _lease = fixture_lease(dir.path(), "escape")?;
     fs::write(dir.path().join("ignore-term"), b"")?;
     let exe = serde_json::to_string(&std::env::current_exe()?)?;
-    let code = format!(
-        r#"saved = 42
-run({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
-    );
-    for (id, code, expected) in [
-        ("launch", code.as_str(), "[new notebook 0]"),
-        ("check", "print(saved)", "42"),
-    ] {
-        let text = call_mode(
-            &mut ws,
-            "starlark",
-            id,
-            json!({"action":"eval","code":code}),
+    let (code, check, launch) = if provider == "blood" {
+        (
+            format!(
+                r##"let saved = 42
+run(r#"[{exe},"--ignored","--exact","notebook::jobs::tree_fixture"]"#)
+saved"##
+            ),
+            "saved",
+            "42",
         )
-        .await?;
+    } else {
+        (
+            format!(
+                r#"saved = 42
+run({exe}, ["--ignored", "--exact", "notebook::jobs::tree_fixture"])"#
+            ),
+            "print(saved)",
+            "[new notebook 0]",
+        )
+    };
+    for (id, code, expected) in [("launch", code.as_str(), launch), ("check", check, "42")] {
+        let text = call_mode(&mut ws, provider, id, json!({"action":"eval","code":code})).await?;
         ensure!(
             text.contains(expected) && !text.contains("notebook reset"),
             "{text}"

@@ -1763,6 +1763,26 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
         ),
         ("eval", r##"run(r#"["oops]"#)"##, "Expected JSON argv"),
         ("eval", r#"shell("exit 17")"#, "exit 17"),
+        ("eval", r#"capture("fh-missing-executable-009")"#, "127"),
+        (
+            "eval",
+            r##"parallel(r#"[["git","--version"],["fh-missing-executable-009"]]"#)"##,
+            "[2: exit 127]",
+        ),
+        #[cfg(unix)]
+        (
+            "eval",
+            r##"capture(r#"["/bin/sh","-c","printf a; printf b >&2; printf c"]"#)"##,
+            r#"[0,"abc"]"#,
+        ),
+        #[cfg(unix)]
+        (
+            "eval",
+            r#"shell("head -c 4194305 /dev/zero >&2; printf finished > drained")"#,
+            "4 MiB per stream",
+        ),
+        #[cfg(unix)]
+        ("eval", r#"read("drained")"#, "finished"),
         #[cfg(unix)]
         (
             "eval",

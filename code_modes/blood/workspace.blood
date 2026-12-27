@@ -1,0 +1,4 @@
+Workspace {
+    members: ["std", "compiler", "pkg/core", "pkg/binfmt", "pkg/diff", "pkg/verify",
+              "pkg/regex", "pkg/walk", "apps/bgrep"]
+}

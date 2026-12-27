@@ -1,0 +1,50 @@
+/// The notebook uses the compiler's private REPL APIs, but only the pinned
+/// std sources are available to :import. No compiler checkout is deployed.
+namespace driver
+
+priv fn pack_std(cwd: str, rel: str, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(std.path.join(cwd, rel))?
+    entries.sort_by(|a,b| a.name.cmp(b.name))
+    for entry in entries {
+        let path = "$rel/${entry.name}"
+        if entry.kind == .Dir { pack_std(cwd, path, mut bytes)?; continue }
+        if !path.ends_with(".blood") || path.ends_with("_tests.blood") || path == "std/package.blood" { continue }
+        let source = std.sys.Fs.read_text(std.path.join(cwd, path)) ?? fail std.sys.IoError { kind: .Invalid, path }
+        if source.contains("\x00") { fail std.sys.IoError { kind: .Invalid, path } }
+        bytes.push_str(path)
+        bytes.push_byte(0)
+        bytes.push_str(source)
+        bytes.push_byte(0)
+    }
+}
+
+priv fn stage_worker(cwd: str, args: Vec<str>, first: u64, manifest: Map<str, str>) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let package = std.path.join(cwd, "compiler/package.blood")
+    let text = std.sys.Fs.read_text(package) ?? fail std.sys.IoError { kind: .Invalid, path: package }
+    let caps = "[.Net, .Fs, .Env, .Stdio, .Process, .Scheduler, .Clock]"
+    let dep = "Dep { name: \"bgrep\", caps: $caps, allow_ffi: true }"
+    let patched = text.replace("caps: [.Net]", "caps: $caps").replace("deps: [Dep { name: \"verify\"", "deps: [$dep, Dep { name: \"verify\"")
+    std.sys.Fs.write_atomic(package, patched)?
+    let root = std.path.join(cwd, "compiler/repl")
+    let bytes = std.bytes.Bytes.new()
+    pack_std(cwd, "std", mut bytes)?
+    let data = std.compress.deflate.deflate(bytes.view_of())
+    let assets = "namespace blood.repl\npriv const std_pack: str = \"${std.enc.base64_str(data.view_of(), .Standard)}\"\n"
+    for i in first..args.len() {
+        let src = input(args[i], manifest)?
+        let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+        if name == "workspace.blood" {
+            std.sys.Fs.remove(std.path.join(cwd, name))?
+            let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, std.path.join(cwd, name))?
+            continue
+        }
+        if name.ends_with(".blood") {
+            let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, std.path.join(root, "fh_$name"))?
+        } else {
+            let content = std.sys.Fs.read_text(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+            let literal = std.json.encode(content).replace("$$", "$$$$")
+            assets.push("priv const ${name.split(".")[0]}_asset: str = $literal\n")
+        }
+    }
+    std.sys.Fs.write_atomic(std.path.join(root, "fh_assets.blood"), assets)?
+}

@@ -85,6 +85,20 @@ blood_build(
     crt = WINDOWS_CRT,
 )
 
+blood_build(
+    name = "worker",
+    out = select({
+        "@platforms//os:windows": "freehands_blood.exe",
+        "//conditions:default": "freehands_blood",
+    }),
+    compiler = ":compiler",
+    mode = "worker",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    srcs = ["//code_modes/blood:sources"],
+    visibility = ["//code_modes/blood:__pkg__"],
+)
+
 SOURCES = glob(["*.blood"])
 
 [alias(

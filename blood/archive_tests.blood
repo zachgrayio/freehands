@@ -12,7 +12,8 @@ priv fn archive_cells(id: str) -> Vec<Cell> fails { Usage } {
         "javascript" => return [Cell { action: .Eval, code: "const answer = 42" }, Cell { action: .Inspect, code: "typeof answer" },
             Cell { action: .Eval, code: "answer" }, Cell { action: .Stack }, Cell { action: .Pop }]
         "blood" => return [Cell { action: .Eval, code: ":import std.text.split" },
-            Cell { action: .Eval, code: r#"let words = std.text.split("red blue", " ")"# }, Cell { action: .Eval, code: "words[1]" }]
+            Cell { action: .Eval, code: r#"let words = std.text.split("red blue", " ")"# }, Cell { action: .Eval, code: "words[1]" },
+            Cell { action: .Eval, code: r#"shell("echo marker")"# }]
         "cpp" | "starlark" => "6 * 7"
         "ocaml" => "6 * 7;;"
         "sql" => return [Cell { action: .Inspect, code: "SELECT 42" }, Cell { action: .Eval, code: "SELECT 42 AS answer, NULL AS missing" },
@@ -65,6 +66,11 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
         } else if p.name == "blood" {
             if i == 1 { assert done.bindings.contains(["Values", "words", "std.Vec<str>"]) }
             if i == 2 { assert result.output.trim() == "blue" }
+            if i == 3 {
+                assert result.output.contains("marker")
+                assert done.launches.len() == 1
+                assert done.launches[0].command.contains("echo marker") && !done.launches[0].command.contains("rg()")
+            }
         } else if p.name == "sql" && i != 0 {
             let table = done.table ?? fail Usage {}
             let path = cache ?? fail Usage {}

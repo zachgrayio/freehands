@@ -46,6 +46,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "direct_session_child_preserves_bindings_and_managed_build",
         "detached_foreground_helper_preserves_bindings_and_managed_build",
         "starlark_drains_detached_helper_ignoring_term",
+        "blood_drains_detached_helper_ignoring_term",
         "leader_exit_stops_job_tree",
         "subreaper_collects_detached_descendant",
         "deadline_forces_stubborn_tree_to_stop",

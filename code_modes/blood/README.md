@@ -58,13 +58,13 @@ inspection is a scheduling convention, not a sandbox.
   The pattern must match exactly once, including overlaps.
 - `count_matches(text, pattern)` returns a `u64` count of non-overlapping literal
   matches. Both it and `replace_once` reject empty patterns. They run in
-  [native Blood](../../docs/native-blood.md), not through the Rust bridge.
+  [native Blood](../../docs/native-blood.md), as do the protocol and other helpers.
 - `run("git status --short")` returns stdout or fails on nonzero exit.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
   a JSON array, e.g. `run(r#"["git","diff","--","my file.txt"]"#)`.
 - An installed `rg` wins. If missing, Blood command helpers use bgrep built into
-  `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
+  `freehands_blood`. The shared `freehands rg` command uses the host’s engine (ripgrep in the Rust host, bgrep in Blood).
 - `shell(script)` passes a complete script to Bash on Unix or PowerShell on
   Windows without JSON encoding. Like `run`, it returns stdout or fails on a
   nonzero exit. Use it for shell syntax, not for untrusted arguments.
@@ -79,11 +79,11 @@ inspection is a scheduling convention, not a sandbox.
 ## Build and validation
 
 [MODULE.bazel](../../MODULE.bazel) pins the fork source and each stage-0 compiler
-by SHA-256. The bootstrap runs offline in disposable Bazel scratch space. Linux
-and macOS use Blood's native static-library output with Bazel's LLVM compiler.
-Blood uses LLVM's archiver on Linux and the Xcode toolchain's libtool on macOS.
-Windows uses a link driver to archive COFF objects with pinned LLVM-MinGW.
-Bazel links the archive and Rust protocol bridge into one worker.
+by SHA-256. The [native build driver](../../blood/driver/worker.blood) stages the same
+compiler as the Blood host in a disposable offline workspace. It embeds the
+ordinary std sources (not tests or the checkout) as a compressed constant.
+The first import inflates them on the in-memory disk. The worker implements
+the v1 wire format in Blood and runs the REPL and bgrep in one executable.
 Only the worker, manifest and notices ship; the standard library is embedded.
 No Blood install, compiler CLI, project store or SDK is required at runtime.
 Other platforms and cross builds omit the provider.

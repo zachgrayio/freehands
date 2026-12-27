@@ -1,0 +1,121 @@
+/// Code mode v1. The main thread owns both protocol pipes, even during a
+/// synchronous guest job request. An EOF inside a frame is never a shutdown.
+namespace blood.repl
+
+priv fn gap(text: str) -> blood.eval.Gap { blood.eval.Gap { what: text.clone() } }
+
+priv fn send_frame(text: str) needs { std.sys.Stdio } fails { blood.eval.Gap } {
+    if text.len > 2_000_000 { fail gap("Code mode frame exceeds 2000000 bytes") }
+    let data = std.bytes.Bytes.new()
+    data.push_u32_be(text.len.to_u32())
+    data.push_str(text)
+    std.sys.Stdio.write_out(data.view_of()) ?? fail gap("Cannot write worker frame")
+}
+
+priv fn receive_frame() -> Option<std.json.Value> needs { std.sys.Stdio } fails { blood.eval.Gap } {
+    let data = std.bytes.Bytes.new()
+    let end = 4u64
+    loop {
+        while data.len() < end {
+            let n = std.sys.Stdio.read_in_max(mut data, end - data.len()) ?? fail gap("Cannot read host frame")
+            if n == 0 {
+                if data.len() == 0 { return .None }
+                fail gap("Truncated host frame")
+            }
+        }
+        if end > 4 { break }
+        let size = std.bytes.load_u32_be(data.view_of(), 0).to_u64()
+        if size == 0 || size > 16 << 20 { fail gap("Invalid host frame length") }
+        end += size
+    }
+    .Some(std.json.decode_bytes<std.json.Value>(data.view_of()[4..end]) ?? fail gap("Invalid host frame"))
+}
+
+priv fn required(frame: std.json.Value, key: str) -> str fails { blood.eval.Gap } {
+    let item = frame.get_view(key) ?? fail gap("Missing $key")
+    item.as_str() ?? fail gap("Expected text in $key")
+}
+
+priv fn request_job(op: str, input: str) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { blood.eval.Gap } {
+    let spawn = op == "spawn" || op == "fh_spawn_for"
+    let request = if spawn {
+        let seconds = 120u64
+        let text = if op == "spawn" { input.clone() } else {
+            let i = input.find("\x00") ?? fail gap("Missing job timeout")
+            seconds = std.num.parse_u64(input[0..i]) ?? fail gap("Invalid job timeout")
+            input[i+1..input.len].clone()
+        }
+        let cmd = resolve_argv(command_args(text)?)?
+        "{\"op\":\"spawn\",\"program\":${std.json.encode(cmd.program)},\"args\":${std.json.encode(cmd.args)},\"timeout_s\":$seconds}"
+    } else {
+        let id = std.num.parse_u64(input) ?? fail gap("Invalid job ID")
+        let action = if op == "wait" { "await" } else { op.clone() }
+        "{\"op\":\"$action\",\"id\":$id}"
+    }
+    send_frame("{\"type\":\"job\",\"request\":$request}")?
+    let reply = receive_frame()? ?? fail gap("Host closed")
+    if required(reply, "type")? != "job_result" { fail gap("Expected job result") }
+    let result = reply.get_view("result") ?? fail gap("Missing job result")
+    if result.get_view("error") is .Some(err) { fail gap(err.as_str() ?? "Invalid job error") }
+    if spawn {
+        let id = std.json.decode<u64>(std.json.encode(result)) ?? fail gap("Expected job ID")
+        return "$id"
+    }
+    if op == "cancel" {
+        if !result.is_null() { fail gap("Expected cancellation") }
+        return ""
+    }
+    if op == "poll" {
+        let done = result.as_bool() ?? fail gap("Expected job status")
+        return "$done"
+    }
+    let code = (result.get_view("code") ?? fail gap("Expected job output")).as_i64() ?? fail gap("Invalid job status")
+    "[$code,${std.json.encode(required(result, "output")?)}]"
+}
+
+priv struct CellRequest {
+    priv code: str
+    priv output: str
+    priv env: Vec<(str, str)>
+}
+
+priv fn handshake() -> Option<bool> needs { std.sys.Stdio } fails { blood.eval.Gap } {
+    let frame = receive_frame()? ?? return .None
+    let kind = required(frame, "type")?
+    let protocol = frame.get_view("protocol") ?? fail gap("Missing protocol")
+    if protocol.as_i64() != .Some(1) { fail gap("Unsupported protocol") }
+    if kind == "prompt" {
+        send_frame("{\"type\":\"prompt\",\"protocol\":1,\"name\":\"blood\",\"instructions\":${std.json.encode(prompt_asset)},\"jobs\":${std.json.encode(jobs_asset)}}")?
+        return .None
+    }
+    if kind != "initialize" { fail gap("Expected initialization") }
+    let check_only = if frame.get_view("check_only") is .Some(v) { v.as_bool() ?? fail gap("Invalid check_only flag") } else { false }
+    send_frame(r#"{"type":"ready","protocol":1,"name":"blood","capabilities":{"persistent":true,"inspect":true,"bindings":true,"managed_jobs":true,"stack":false,"pop":false,"diagnostics":true}}"#)?
+    .Some(check_only)
+}
+
+priv fn next_cell(check_only: bool) -> Option<CellRequest> needs { DrainSys, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { blood.eval.Gap } {
+    loop {
+        let frame = receive_frame()? ?? return .None
+        let kind = required(frame, "type")?
+        if kind == "drain" && !check_only && !(std.os.target() is .Windows) {
+            drain_helpers()?
+            send_frame(r#"{"type":"drained"}"#)?
+            continue
+        }
+        let code = required(frame, "code")?
+        if check_only && kind == "check" { return .Some(CellRequest { code, output: "", env: [] }) }
+        if check_only || kind != "execute" { fail gap("Unexpected Blood worker request") }
+        let action = required(frame, "action")?
+        if action != "eval" && action != "inspect" { fail gap("Unsupported action") }
+        let _ = required(frame, "description")?
+        let env = frame.get_view("env") ?? fail gap("Missing environment")
+        let pairs = std.json.decode<Vec<Vec<str>>>(std.json.encode(env)) ?? fail gap("Invalid environment")
+        let changes: Vec<(str, str)> = []
+        for pair in pairs {
+            if pair.len() != 2 { fail gap("Expected environment pair") }
+            changes.push((pair[0].clone(), pair[1].clone()))
+        }
+        return .Some(CellRequest { code, output: required(frame, "output")?, env: changes })
+    }
+}
