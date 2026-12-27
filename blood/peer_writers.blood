@@ -46,6 +46,7 @@ priv fn retire_mapping(path: str) needs { WriterSys } {
 priv fn retire_owner(id: std.Uuid) needs { WriterSys } { retire_mapping(owner_name(id)) }
 
 priv fn mapping_fd(path: str, create: bool) -> std.os.Fd needs { WriterSys, std.os.Libc } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { fail std.sys.io(.Invalid, path) }
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) ?? fail std.sys.io(.Invalid, path)
         let flags = if create { std.os.O_CREAT | std.os.O_EXCL | std.os.O_RDWR } else { std.os.O_RDONLY }
@@ -119,6 +120,17 @@ priv struct Accounting {
     priv terminated: u32 = 0
 }
 
+priv fn session_job(id: std.Uuid) -> str { "Global\\Freehand-writers-${id.text()}" }
+priv fn command_job(id: u64) -> str { "Local\\Freehand-command-${serial(id)}" }
+
+/// A persistent notebook can start on a read, so even an unreserved cell
+/// joins the session umbrella. The command job belongs to its first grant.
+pub fn writer_jobs(id: std.Uuid, command: u64) -> Vec<std.sys.WindowsJob> {
+    let jobs: Vec<std.sys.WindowsJob> = [std.sys.WindowsJob { name: session_job(id) }]
+    if command != 0 { jobs.push(std.sys.WindowsJob { name: command_job(command), exclusive: true }) }
+    jobs
+}
+
 priv fn empty_job(name: str) -> bool needs { WriterSys } fails { std.sys.IoError } {
     let wide = WideName {}
     if name.len() >= 80 { fail std.sys.io(.Invalid, name) }
@@ -137,7 +149,7 @@ priv fn empty_job(name: str) -> bool needs { WriterSys } fails { std.sys.IoError
 priv fn quiet(command: u64, session: std.Uuid) -> bool needs { WriterSys, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     if command >> 56 != TRACKED >> 56 { return false }
     if std.os.target() is .Windows {
-        return empty_job("Local\\Freehand-command-${serial(command)}")? && empty_job("Global\\Freehand-writers-${session.text()}")?
+        return empty_job(command_job(command))? && empty_job(session_job(session))?
     }
     let path = "/fh-w-${serial(command)}"
     let slot = evidence(path)?

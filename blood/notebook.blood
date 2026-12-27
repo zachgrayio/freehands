@@ -137,6 +137,7 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
 }
 
 priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+    if worker.writers != windows_writers(jobs.peering) { fail WireError.Invalid }
     if jobs.peering.command != 0 {
         if jobs.peering.client is .Some(c) { freehands.peer.attach(c, jobs.peering.command, worker.leader) ?? fail WireError.Invalid }
         else { fail WireError.Invalid }
@@ -171,9 +172,20 @@ priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str
     CellResult { completed: done, output: bytes.into_str_lossy() }
 }
 
+priv fn windows_writers(p: Peering) -> Option<std.Uuid> {
+    if std.os.target() is .Windows && p.client is .Some(c) { return .Some(freehands.peer.writer_session(c)) }
+    .None
+}
+
+priv fn cell_interpreter(jobs: Jobs, p: Plugin, cwd: str, session: str) -> Interpreter needs {
+    std.sys.Process, std.os.Libc,
+} fails { WireError } {
+    open_interpreter(p, cwd, session, jobs.env, "", windows_writers(jobs.peering), jobs.peering.command)?
+}
+
 priv fn isolated(mut jobs: Jobs, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc } fails { WireError } {
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
-    let child = open_interpreter(p, cwd, session, jobs.env)?
+    let child = cell_interpreter(jobs, p, cwd, session)?
     defer stop_interpreter(move child)
     start_interpreter(p, mut child, end, { => stopping(jobs) })?
     submit(mut jobs, mut child, p, cwd, session, cell, output, end)?
@@ -201,7 +213,7 @@ priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, c
     }
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }
     let ready = live is .Some(_)
-    let child = live.take() ?? open_interpreter(p, cwd, session, jobs.env)?
+    let child = live.take() ?? cell_interpreter(jobs, p, cwd, session)?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
     if !ready { start_interpreter(p, mut child, end, { => stopping(jobs) })? }
     submit(mut jobs, mut child, p, cwd, session, cell, path, end, !ready)?

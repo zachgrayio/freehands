@@ -5,6 +5,7 @@ namespace freehands
 priv linear struct Interpreter {
     priv child: std.sys.IoChild
     priv leader: u32
+    priv writers: Option<std.Uuid> = .None
     priv pinned: Option<std.sys.JobMember>
 }
 
@@ -89,13 +90,14 @@ priv fn stop_interpreter(move interpreter: Interpreter) needs { std.sys.Process 
     }
 }
 
-priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>, supervisor: str = "") -> Interpreter needs {
+priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>, supervisor: str = "", writers: Option<std.Uuid> = .None, command: u64 = 0) -> Interpreter needs {
     std.sys.Process, std.os.Libc,
 } fails { WireError } {
     if std.os.target() is .Windows {
-        let child = launch_worker(p, cwd, session, env, 0, false, false)?
+        let guards = if writers is .Some(id) { freehands.peer.writer_jobs(id, command) } else { [] }
+        let child = launch_worker(p, cwd, session, env, 0, false, false, guards)?
         let leader = child.pid()
-        return Interpreter { child: move child, leader, pinned: .None }
+        return Interpreter { child: move child, leader, writers, pinned: .None }
     }
     let wrapped = p.clone()
     wrapped.command = if supervisor.is_empty() { std.os.self_path() ?? fail WireError.Invalid } else { supervisor.clone() }

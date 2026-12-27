@@ -35,6 +35,7 @@ priv linear struct OwnerTask {
 /// The unique client is moved into the turn and back. The lane issues one
 /// synchronous request at a time. No other thread holds a sender.
 pub linear struct Client {
+    priv session: std.Uuid
     priv requests: std.sync.Sink<Request>
     priv replies: std.sync.Channel<Reply>
     priv owner: std.sys.Thread<()>
@@ -65,7 +66,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
         .Admit { seen, id, paths } => {
             if ep.peer.state.command != 0 { fail Invalid.Busy }
             let tracked = id >> 56 == TRACKED >> 56
-            if tracked {
+            if tracked && !(std.os.target() is .Windows) {
                 let map = new_mapping("/fh-w-${serial(id)}")?
                 release_writers(std.mem.replace(mut ep.writers, .Some(move map)), 0)
             }
@@ -177,7 +178,7 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
 }
 
 pub fn disconnect(move client: Client) {
-    let Client { requests, replies, owner } = move client
+    let Client { requests, replies, owner, .. } = move client
     requests.close()
     std.sync.Sink.release(move requests)
     std.sync.Channel.release(move replies)
@@ -201,7 +202,7 @@ pub fn connect(home: str, root: str, session: std.Uuid) -> Client needs {
             fail Failure.Disconnected
         }
     }
-    let client = Client { requests: move sink, replies: move replies, owner: move owner }
+    let client = Client { session, requests: move sink, replies: move replies, owner: move owner }
     errdefer disconnect(move client)
     match client.replies.recv() ?? fail Failure.Disconnected {
         .Done => move client
@@ -246,13 +247,11 @@ pub fn prepare(c: Client, fixed: bool = false) -> (Observation, PeerView) needs 
     }
 }
 
-/// Only tag a command as recoverable when we can prove writer quiescence.
-/// Until a Windows interpreter is in the session-named job, use an untagged
-/// grant: an interrupted write must block automatic recovery on that platform.
+/// A tagged command requires a Unix writer map or pre-resume Windows jobs.
 pub fn command_id() -> u64 needs { std.sys.Random } fails { Failure } {
     let id = std.Uuid.v4() ?? fail Failure.Invalid
     let bits = id.lo & 0x00ff_ffff_ffff_ffff
-    if std.os.target() is .Windows { 0x0100_0000_0000_0000 | bits } else { TRACKED | bits }
+    TRACKED | bits
 }
 
 priv fn release_writers(move map: Option<std.SharedReadWriteMap>, id: u64) needs { WriterSys } {
@@ -267,6 +266,8 @@ priv fn release_writers(move map: Option<std.SharedReadWriteMap>, id: u64) needs
 pub fn attach(c: Client, id: u64, leader: u32) fails { Failure } {
     let _ = exchange_request(c, .Attach { id, leader })?
 }
+
+pub fn writer_session(c: Client) -> std.Uuid { c.session }
 
 pub fn alone(seen: Observation) -> bool { seen.others.is_empty() }
 

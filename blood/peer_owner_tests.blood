@@ -40,3 +40,30 @@ test "owners answer concurrently, preserve observations through contention and r
         assert !alone(prepare(again)?.0)
     }
 }
+
+test "Windows recovery checks both the writer job and the persistent session umbrella" {
+    provide { WriterSys, std.os.Libc, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let sid = std.Uuid.v4()?
+        let id = command_id()?
+        let later = command_id()?
+        let jobs = writer_jobs(sid, id)
+        assert jobs.len() == 2 && !jobs[0].exclusive && jobs[1].exclusive
+        assert writer_jobs(sid, 0).len() == 1
+        if !(std.os.target() is .Windows) { return }
+        let cmd = std.sys.command(std.sys.Env.var_non_empty("COMSPEC") ?? "cmd.exe")
+        cmd.args = ["/d", "/c", "set /p held="]
+        {
+            let child = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), jobs)?
+            defer std.sys.IoChild.abort(move child)
+            assert !empty_job(command_job(id))? && empty_job(command_job(later))?
+            assert !quiet(id, sid)? && !quiet(later, sid)?
+        }
+        assert quiet(id, sid)? && quiet(later, sid)?
+        {
+            let child = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), writer_jobs(sid, 0))?
+            defer std.sys.IoChild.abort(move child)
+            assert !quiet(later, sid)?
+        }
+        assert quiet(later, sid)?
+    }
+}

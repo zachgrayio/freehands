@@ -53,7 +53,7 @@ priv fn inventory_visit(state: i32, id: std.Uuid, name: u64, mut scan: Scan) -> 
 
 priv fn previous_command(node: Node, scope: str, workspace: std.Uuid, m: Member) -> u64 needs { WriterSys, std.os.Libc, std.sys.Fs, Iox } fails { std.sys.IoError, IpcError, WireError } {
     if std.os.target() is .Windows {
-        if !empty_job("Global\\Freehand-writers-${m.session.text()}")? { fail IpcError.Interrupted }
+        if !empty_job(session_job(m.session))? { fail IpcError.Interrupted }
         return 0
     }
     if owner_command(m.instance)? is .Some(command) { return command }
