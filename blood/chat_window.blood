@@ -15,6 +15,7 @@ priv struct ChatWindow {
     priv width: f32 = WINDOW_WIDTH
     priv height: f32 = WINDOW_HEIGHT
     priv rail: u16 = 0
+    priv sidebar: SidebarRail = SidebarRail {}
     priv font: u8 = 15
     priv advance: f32 = 0.0
     priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
@@ -43,9 +44,35 @@ priv fn window_extent(points: f32, step: f32) -> u16 {
     if points <= step { 1u16 } else if points >= step * 1024.0 { 1024u16 } else { (points / step).to_u16() }
 }
 
-priv fn rail_width(cols: u16, chooser: bool) -> u16 {
+/// Width in logical points, independent of font zoom. A click toggles the
+/// rail; once the drag threshold is crossed the release cannot toggle it.
+priv struct SidebarRail {
+    priv width: f32 = 268.0
+    priv drag: Option<(f32, f32)> = .None
+    priv moved: bool = false
+    priv folded: bool = false
+}
+
+priv fn rail_width(cols: u16, chooser: bool, width: f32 = 268.0, step: f32 = 9.0) -> u16 {
     if cols < 79 { return if chooser { cols } else { 0u16 } }
-    std.num.min(36u16, cols / 4)
+    std.num.min(cols - 50u16, window_extent(width, step))
+}
+
+priv fn rail_drag(mut rail: SidebarRail, edge: f32, x: f32, kind: u8, button: u8) -> bool {
+    if kind == terminal.MOUSE_PRESS && button == 0 && edge > 0.0 && x >= edge - 4.0 && x < edge + 4.0 {
+        rail.drag = .Some((x, rail.width))
+        rail.moved = false
+        return true
+    }
+    let (start, width) = rail.drag ?? return false
+    if kind == terminal.MOUSE_DRAG {
+        let dx = x - start
+        if rail.moved || dx >= 2.0 || dx <= -2.0 { rail.moved = true; rail.width = (width + dx).clamp(160.0, 640.0) }
+    } else if kind == terminal.MOUSE_RELEASE {
+        if !rail.moved { rail.folded = true }
+        rail.drag = .None
+    }
+    true
 }
 
 priv fn desktop_runtime() -> tui.Runtime<TurnEvent> {
@@ -64,7 +91,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let metrics = w.metrics()
     let cols = window_extent(w.width, metrics.width)
     let rows = window_extent(w.height, metrics.height)
-    w.rail = rail_width(cols, desk.nav.browsing)
+    w.rail = if w.sidebar.folded && !desk.nav.browsing { 0u16 } else { rail_width(cols, desk.nav.browsing, w.sidebar.width, metrics.width) }
     let right = cols - w.rail
     if w.rail != 0 && (w.rail != rail.cols || rows != rail.rows) { rail.resize(w.rail, rows) }
     if right != 0 && (right != rt.cols || rows != rt.rows) { rt.resize(right, rows) }
@@ -108,6 +135,12 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
         match move action {
             .Close => return .Quit
             .Stay => ()
+            .Filter => {
+                desk_rebuild(mut d, false)
+                d.nav.cursor = 0
+                for i in 0..d.nav.rows.len() { if !d.nav.rows[i].folder { d.nav.cursor = i; break } }
+                nav_reveal(mut d.nav)
+            }
             .Refresh => { d.nav.error = ""; desk_rebuild(mut d, true) }
             .Focus { id } => desk_focus(mut d, id)
             .Stop { id } => desk_stop(mut d, id)
@@ -152,7 +185,7 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
         } else if kind == terminal.MOUSE_MOVE { return .None }
     }
     if nav {
-        let action = nav_choose(mut d.nav, event, d.launch, d.selected)
+        let action = nav_choose(mut d.nav, event, rx, d.selected)
         return desk_action(mut d, move action, wake, sh.waker())
     }
     let id = d.selected ?? return .None
@@ -176,6 +209,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
     if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
+    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
         cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
@@ -204,6 +238,12 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
         return window_dispatch(sh, wake, mut d, .Paste { span }, bytes.view_of(), w.rail)
     }
     let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
+    if event is .Key { code, .. } && code == terminal.KEY_F1 + 7 { w.sidebar.folded = false }
+    if event is .Mouse { kind, button, .. } && d.selected is .Some(_) &&
+        rail_drag(mut w.sidebar, w.rail.to_f32() * w.metrics().width, w.pointer.x, kind, button) {
+        if w.sidebar.folded { d.nav.browsing = false }
+        return .Redraw
+    }
     window_dispatch(sh, wake, mut d, move event, b"", w.rail)
 }
 

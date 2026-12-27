@@ -106,8 +106,10 @@ in `OPENAI_API_KEY` for this loopback example:
 With no subcommand, the preview opens terminal chat. Use `--gui` for the
 workspace chooser, or `--gui -c` to continue here. The chooser needs neither
 an API key nor an installed worker. Click a folder to start a session or a
-conversation to open it. F8 focuses the sidebar (↑/↓ and Enter); F9 refreshes
-the list. Ctrl+N creates a session in the active folder. Ctrl+W or `/quit`
+conversation to open it. F8 focuses the sidebar (type to filter by folder or
+title, ↑/↓ and Enter to select); F9 refreshes the list. Drag the divider to
+resize the sidebar or click it to fold; F8 reopens it. ◆ marks a working
+session, ● an idle local one and Elsewhere an external lock. Ctrl+N creates a session in the active folder. Ctrl+W or `/quit`
 closes just the current session. Ctrl+Q or closing the window stops all
 sessions, including turns running in the background.
 

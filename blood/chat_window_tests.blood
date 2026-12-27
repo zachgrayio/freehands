@@ -92,9 +92,61 @@ test "desktop groups by folder, uses live paths and titles, and never executes r
     assert nav.rows.len() == 4 && nav.rows[0].folder && nav.rows[0].label == "a" && nav.rows[3].label == "z"
     assert nav.rows[2].label.contains("First") && nav.rows[2].working
     let click = terminal.Event.Mouse { row: 3, col: 1, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 }
-    assert nav_choose(mut nav, click, "/z", .None) is .Resume { sid } && sid == "other"
+    assert nav_choose(mut nav, click, b"", .None) is .Resume { sid } && sid == "other"
     nav.cursor = 2
     nav_reveal(mut nav)
-    assert nav.top == 1 && nav_choose(mut nav, click, "/z", .None) is .Focus { id: 5 }
+    assert nav.top == 1 && nav_choose(mut nav, click, b"", .None) is .Focus { id: 5 }
     assert rail_width(50, true) == 50 && rail_width(50, false) == 0
+}
+
+test "desktop filter matches paths or titles, retaining a running tab by id across a resort" {
+    let c = WindowCatalog { roots: ["/workspace"], saved: [
+        WindowEntry { sid: "a", cwd: "/design", title: "Read fonts" },
+        WindowEntry { sid: "b", cwd: "/design", title: "Read colors" },
+        WindowEntry { sid: "c", cwd: "/test", title: "Development" },
+    ] }
+    let live: Vec<WindowEntry> = [WindowEntry { sid: "a", cwd: "/design", title: "", live: .Some(12), busy: true }]
+    let group = catalog_rows(c, live, " DESIGN ")
+    assert group.len() == 3 && group[2].working
+    let single_match = catalog_rows(c, live, "COLors")
+    assert single_match.len() == 2 && single_match[1].action is .Resume { sid } && sid == "b"
+    assert catalog_rows(c, live, "does not exist").is_empty()
+    live[0].title = "A different title"
+    live[0].busy = false
+    let sorted = catalog_rows(c, live, "design")
+    assert same_destination(group[2].action, sorted[1].action) && !same_destination(group[2].action, sorted[2].action)
+    let nav = WindowNav { catalog: c, rows: sorted }
+    let paste = terminal.Event.Paste { span: std.bytes.Span { off: 1, len: 6 } }
+    assert nav_choose(mut nav, paste, b"/colors", .None) is .Filter && nav.filter.text() == "colors"
+    let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, key: terminal.KEY_ESCAPE, us_key: .None, mods: 0, kind: terminal.KEY_PRESS }
+    assert nav_choose(mut nav, esc, b"", .None) is .Filter && nav.filter.is_empty()
+    assert nav_choose(mut nav, esc, b"", .None) is .Close
+}
+
+test "desktop rail clamps both edges, distinguishes drag from click and leaves room for chat" {
+    let rail = SidebarRail {}
+    assert rail_drag(mut rail, 268.0, 267.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 268.0, 910.0, terminal.MOUSE_DRAG, 0) && rail.width == 640.0
+    assert rail_drag(mut rail, 640.0, 0.0, terminal.MOUSE_DRAG, 0) && rail.width == 160.0
+    assert rail_drag(mut rail, 160.0, 0.0, terminal.MOUSE_RELEASE, 0) && !rail.folded
+    assert !rail_drag(mut rail, 160.0, 40.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 160.0, 160.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 160.0, 161.0, terminal.MOUSE_RELEASE, 0) && rail.folded
+    assert rail_width(80, false, 640.0, 8.0) == 30
+}
+
+test "desktop ownership indication probes a real lock without creating one or changing its owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let base = std.os.temp_dir(std.sys.temp_dir(), "elsewhere")?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+        let path = child_path(base, "session.lock")
+        assert !in_other_window(path) && !std.sys.Fs.exists(path)?
+        {
+            let fd = acquire(path, .ExclusiveNonBlocking)?
+            defer release(move fd)
+            assert in_other_window(path)
+            assert in_other_window(path)
+        }
+        assert !in_other_window(path)
+    }
 }

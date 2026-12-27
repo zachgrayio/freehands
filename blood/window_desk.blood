@@ -30,7 +30,7 @@ priv fn window_entry(tab: WindowTab) -> WindowEntry {
     let s = tab.panel.app.chat
     let sid = if s.sid.is_empty() { s.resume.clone() ?? "" } else { s.sid.clone() }
     let title = ""
-    for lane in tab.panel.app.editor.ready.view_linear() { title = short_tab_title(lane.record.meta.title) }
+    for lane in tab.panel.app.editor.ready.view_linear() { title = single(lane.record.meta.title) }
     WindowEntry { sid, title, live: .Some(tab.id), cwd: s.cwd.clone(), busy: s.started is .Some(_) || s.preparing is .Some(_) }
 }
 
@@ -53,10 +53,12 @@ priv fn desk_rebuild(mut d: WindowDesk, scan: bool) needs { std.sys.Fs } {
     }
     let live: Vec<WindowEntry> = []
     for tab in d.tabs.view_linear() { live.push(window_entry(tab)) }
-    d.nav.rows = catalog_rows(d.nav.catalog, live)
-    d.nav.cursor = std.num.min(d.nav.cursor, d.nav.rows.len().saturating_sub(1))
+    let previous: Option<WindowAction> = if d.nav.browsing && d.nav.cursor < d.nav.rows.len() { .Some(d.nav.rows[d.nav.cursor].action.clone()) } else { .None }
+    d.nav.rows = catalog_rows(d.nav.catalog, live, d.nav.filter.text())
+    d.nav.cursor = 0
     for i in 0..d.nav.rows.len() {
         let action = d.nav.rows[i].action
+        if previous is .Some(key) && same_destination(key, action) { d.nav.cursor = i; break }
         if action is .Focus { id } && d.selected == .Some(id) { d.nav.cursor = i }
         if d.selected is .None && action is .New { cwd } && cwd == d.launch { d.nav.cursor = i }
     }
@@ -71,6 +73,7 @@ priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs } {
         d.tabs.push_linear(move tab)
     }
     d.selected = .Some(id)
+    d.nav.filter.clear()
     d.nav.browsing = false
     d.nav.error = ""
     desk_rebuild(mut d, false)
@@ -127,6 +130,7 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
     let dirty = false
     let more = false
     let refresh = false
+    let scan = false
     let stopped: Vec<u64> = []
     // Each tab gets the same bounded quota, including non-selected tabs.
     for i in 0..d.tabs.len_linear() {
@@ -143,10 +147,11 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
         }
         let after = window_entry(tab)
         if entry_changed(before, after) { refresh = true }
+        if before.sid != after.sid || before.cwd != after.cwd || before.busy && !after.busy { scan = true }
         d.tabs.push_linear(move tab)
         d.tabs.swap(i, d.tabs.len_linear() - 1)
     }
     for id in stopped { desk_stop(mut d, id) }
-    if refresh { desk_rebuild(mut d, true); dirty = true }
+    if refresh { desk_rebuild(mut d, scan); dirty = true }
     (dirty, more)
 }
