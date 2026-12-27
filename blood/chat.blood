@@ -592,5 +592,6 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         (result, panel.app.chat.sid.clone(), panel.app.chat.cwd.clone())
     }
     saved_hint(home, sid, here == final_cwd)
-    if status == 0 { 0 } else { 1 }
+    if status != 0 { fail provider_error("Terminal I/O failed (status $status)") }
+    0
 }

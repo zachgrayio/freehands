@@ -157,10 +157,18 @@ printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     term.type_keys("/quit\r");
     #[cfg(unix)]
     term.until("\x1b[?2004l").await;
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
-async fn wait_for_exit(term: &mut Terminal) -> anyhow::Result<()> {
+#[cfg(windows)]
+async fn wait_for_exit(term: Terminal) -> anyhow::Result<()> {
+    // ConPTY can deliver the terminal restore error after process exit.
+    // Drain it after closing the pseudoconsole, not just the visible screen.
+    term.exit_output().await.map(|_| ())
+}
+
+#[cfg(not(windows))]
+async fn wait_for_exit(mut term: Terminal) -> anyhow::Result<()> {
     let status = term.child.wait()?;
     anyhow::ensure!(status.success(), "{status:?}");
     Ok(())
@@ -213,7 +221,7 @@ async fn viewer_links_keep_chat_draft_and_follow_relative_documents() -> anyhow:
     term.type_keys("\x1b");
     term.until("unsent draft").await;
     term.type_keys("\x11");
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -500,7 +508,7 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     b.until("No live p").await;
     // The view can observe departure before the old IPC node disappears.
     // Don't ask that node for a snapshot while its endpoint is closing.
-    wait_for_exit(&mut a).await?;
+    wait_for_exit(a).await?;
     let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
     assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
     b.type_keys("/quit\r");
@@ -665,7 +673,7 @@ async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::
     term.until("File change undone").await;
     assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "middle\n");
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let rows = fs::read_to_string(dir.join("journal.jsonl"))?;
     let row: serde_json::Value = serde_json::from_str(rows.lines().last().expect("journal"))?;
     assert_eq!(row["role"], "revised_diff");
@@ -684,7 +692,7 @@ async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::
     term.until("File change undone").await;
     assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "first\n");
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -1032,8 +1040,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     let prefix = &row.id[..8];
     term.type_keys("/quit\r");
     term.until(&format!("freehands --resume {prefix}")).await;
-    wait_for_exit(&mut term).await?;
-    drop(term);
+    wait_for_exit(term).await?;
 
     let listed = std::process::Command::new(crate::host::executable())
         .current_dir(&main)
@@ -1261,7 +1268,7 @@ async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result
     term.type_keys("/rename Grandchild\r");
     term.until("Renamed:").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let rows = freehands::session::all(home)?;
     assert_eq!(rows.len(), 3);
     let grandchild = rows
@@ -1294,7 +1301,7 @@ async fn fork_picker_cancel_does_not_create_a_session() -> anyhow::Result<()> {
         super::pty::launch_terminal(dir.path(), home.path(), &["fork", "--tool", "bash"]).await?;
     term.until("Fork a session").await;
     term.type_keys("\x1b");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     assert_eq!(freehands::session::all(home.path())?.len(), 1);
     Ok(())
 }
@@ -1345,8 +1352,8 @@ async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Re
     parent.until("ParentOnlyAnswer").await;
     child.type_keys("/quit\r");
     parent.type_keys("/quit\r");
-    wait_for_exit(&mut child).await?;
-    wait_for_exit(&mut parent).await?;
+    wait_for_exit(child).await?;
+    wait_for_exit(parent).await?;
     let rows = freehands::session::all(home)?;
     assert_eq!(rows.len(), 2);
     let fork = rows
@@ -1379,7 +1386,7 @@ async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Re
     send(&mut ws, done("third", say("StillIndependent"))).await;
     resumed.until("StillIndependent").await;
     resumed.type_keys("/quit\r");
-    wait_for_exit(&mut resumed).await
+    wait_for_exit(resumed).await
 }
 
 #[tokio::test]
@@ -1688,7 +1695,7 @@ async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()>
     let prefix = &saved[0].id[..8];
     term.type_keys("/quit\r");
     term.until(&format!("freehands --resume {prefix}")).await;
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
 
     for args in [vec!["--resume", prefix], vec!["-c"]] {
         let (server, mut term) =
@@ -1709,7 +1716,7 @@ async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()>
         send(&mut ws, done("next", say("NextAnswer"))).await;
         term.until("Worked for").await;
         term.type_keys("/quit\r");
-        wait_for_exit(&mut term).await?;
+        wait_for_exit(term).await?;
     }
     let rows = freehands::session::browse(home.path(), None)?;
     assert_eq!(rows.len(), 1);
@@ -1925,7 +1932,7 @@ async fn context_delete_is_confirmed_paired_and_reversible() -> anyhow::Result<(
     term.type_keys("\x1b");
     term.until("Ask anything").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     assert!(open(Some(&id))?.rollback());
     Ok(())
 }
@@ -2010,7 +2017,7 @@ async fn worksheet_tabs_keep_drafts_and_resume_as_offline_previews() -> anyhow::
     send(&mut ws, done("end", say("Saved."))).await;
     term.until("Worked for").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let id = freehands::session::browse(home, None)?[0].id.clone();
     let journal = home.join("sessions").join(&id).join("journal.jsonl");
     let original = fs::read(&journal)?;
@@ -2142,7 +2149,7 @@ async fn worktree_move_transfers_binary_edits_and_rust_undo() -> anyhow::Result<
     term.type_keys("/worktree feat/transfer\r");
     term.until("Moved workspace").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let meta = session::resolve(home.path(), &original.id)?;
     let linked = &meta.cwd;
     assert_ne!(linked, main);
@@ -2256,7 +2263,7 @@ async fn diff_compares_current_files_to_last_or_first_turn_and_git_without_editi
     term.type_keys("/diff git\r");
     term.until_visible("committed-line").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     assert_eq!(fs::read(path)?, history);
     assert_eq!(fs::read_to_string(file)?, "working-copy\n");
     Ok(())
@@ -2299,7 +2306,7 @@ async fn incoming_git_patch_is_read_only_and_replays_without_the_branch() -> any
         "from-upstream"
     );
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let meta = session::browse(home.path(), None)?.remove(0);
     let dir = home.path().join("sessions").join(&meta.id);
     let journal = fs::read_to_string(dir.join("journal.jsonl"))?;
@@ -2328,7 +2335,7 @@ async fn incoming_git_patch_is_read_only_and_replays_without_the_branch() -> any
     term.until_visible("+from-upstream").await;
     assert!(!term.screen().contains("unrelated-new-save"));
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -2367,7 +2374,7 @@ async fn inline_cell_checks_before_running_and_preserves_the_question() -> anyho
     send(&mut ws, done("end", say("both cells ran"))).await;
     term.until("Worked for").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let meta = freehands::session::browse(home.path(), None)?.remove(0);
     let dir = home.path().join("sessions").join(meta.id);
     let rows = fs::read_to_string(dir.join("journal.jsonl"))?
@@ -2440,7 +2447,7 @@ async fn replay_joins_reversed_samples_by_output_file_without_process_arguments(
         assert!(!view.contains(private), "{view}");
     }
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -2476,5 +2483,5 @@ async fn live_cell_process_disclosure_keeps_the_same_pid_after_exit() -> anyhow:
     term.until_visible("· sampled").await;
     assert!(term.screen().contains(&pid), "{}", term.screen());
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
