@@ -11,13 +11,19 @@ priv fn private_ipv4(host: str) -> bool {
     ip.addr >> 24 == 10 || ip.addr >> 20 == 0xac1 || ip.addr >> 16 == 0xc0a8
 }
 
-priv fn configured_endpoint(home: str, mut o: ExecOptions) -> ApiEndpoint needs { std.sys.Env } fails { std.sys.IoError } {
+priv fn configured_endpoint(home: str, mut o: ExecOptions, file_key: str = "") -> ApiEndpoint needs { std.sys.Env } fails { std.sys.IoError } {
+    if o.memory.is_empty() { o.memory = std.sys.Env.var_non_empty("FREEHANDS_MEMORY") ?? "self" }
+    if !o.custom_continuation && o.continuation && std.sys.Env.var("FREEHANDS_SELF_CONTINUATION") is .Some(value) {
+        o.continuation = boolish(value) ?? fail provider_error("Invalid FREEHANDS_SELF_CONTINUATION")
+        o.custom_continuation = o.continuation
+    }
     if o.auth.is_empty() { o.auth = std.sys.Env.var_non_empty("OPENAI_AUTH_MODE") ?? "auto" }
     if o.auth != "api" && o.auth != "auto" && o.auth != "chatgpt" || o.memory != "self" && o.memory != "api" {
         fail provider_error("Invalid auth or memory mode")
     }
     if o.base_url.is_empty() { o.base_url = std.sys.Env.var_non_empty("OPENAI_BASE_URL") ?? API_BASE.clone() }
-    let e = api_endpoint(o.base_url, std.sys.Env.var("OPENAI_API_KEY") ?? "", o.allow_private_http && o.auth == "api")?
+    let key = std.sys.Env.var("OPENAI_API_KEY") ?? (if o.allow_private_http { "" } else { file_key.clone() })
+    let e = api_endpoint(o.base_url, key, o.allow_private_http && o.auth == "api")?
     e.home = home.clone()
     e.auth = o.auth.clone()
     if !e.local && e.base != API_BASE && !o.custom_continuation { o.continuation = false }

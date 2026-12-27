@@ -13,7 +13,7 @@ priv struct ExecOptions {
     priv notebook: Option<bool> = .None
     priv sync: bool = false
     priv threshold: Option<u64> = .None
-    priv memory: str = "self"
+    priv memory: str = ""
     priv tool: str = ""
     priv providers: Option<str> = .None
     priv continuation: bool = true

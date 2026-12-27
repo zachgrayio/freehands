@@ -26,8 +26,11 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 o.launch_tree = .Some(if named { i += 1; args[i-1].clone() } else { "" })
             }
             "--base" if i < args.len() && o.base is .None && !args[i].starts_with("-") => { o.base = .Some(args[i].clone()); i += 1 }
-            "--self-continuation" | "--self-continuation=true" => { e.continuation = true; e.custom_continuation = true }
-            "--self-continuation=false" => e.continuation = false
+            "--self-continuation" => { e.continuation = true; e.custom_continuation = true }
+            _ if flag.starts_with("--self-continuation=") => {
+                e.continuation = boolish(flag["--self-continuation=".len()..flag.len()]) ?? fail Usage {}
+                e.custom_continuation = e.continuation
+            }
             "--resume" if action != "fork" && !o.picker && o.prefix.is_empty() && !o.latest => {
                 if i == args.len() || args[i].starts_with("-") { o.picker = true }
                 else {
@@ -65,7 +68,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                     "--auth" => e.auth = value
                     "--memory" => e.memory = value
                     "--model" => e.model = value
-                    "--context-window" => { e.window = .Some(std.num.parse_u64(value) ?? fail Usage {}); if e.window == .Some(0) { fail Usage {} } }
+                    "--context-window" => { e.window = .Some(std.num.parse_u64(value) ?? fail Usage {}); if e.window == .Some(0) { e.window = .Some(1) } }
                     "--effort" => e.effort = value
                     "--tool" if e.tool.is_empty() => e.tool = value
                     "--auto-providers" if e.providers is .None => e.providers = .Some(value)
@@ -464,9 +467,11 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let o = options.exec.clone()
-    let endpoint = configured_endpoint(home, mut o)?
-    if options.command == .Doctor { return doctor(endpoint, o)? }
     let cfg = config(home)?
+    let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
+    let vars = assistant_settings(home, cwd, cfg)?
+    let endpoint = configured_endpoint(home, mut o, vars.get_cloned_str("OPENAI_API_KEY") ?? "")?
+    if options.command == .Doctor { return doctor(endpoint, o)? }
     if std.sys.Env.var("FREEHANDS_PEER_SHARE") == .Some("true") { o.peer_share = true }
     if o.advertise is .None {
         if std.sys.Env.var("FREEHANDS_ADVERTISE_EDITING") is .Some(s) {
@@ -504,10 +509,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
         }
         if o.parallel_reads is .Some(0) { fail provider_error("Invalid parallel reads") }
     }
-    if o.effort.is_empty() { o.effort = std.sys.Env.var_non_empty("OPENAI_REASONING_EFFORT") ?? field(cfg, "reasoning_effort") }
-    if o.effort.is_empty() { o.effort = "medium" }
-    if o.model.is_empty() { o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? field(cfg, "openai_model") }
-    if o.model.is_empty() { o.model = "gpt-6.3-astra" }
+    model_settings(mut o, vars, cfg)?
     if options.launch_tree is .Some(branch) {
         let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
         let name = if !branch.is_empty() { branch.clone() } else {

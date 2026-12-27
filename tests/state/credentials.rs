@@ -194,3 +194,68 @@ fn logout_cli_removes_broken_registration_without_forgetting_installation() -> a
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn doctor_cli_limits_dotenv_to_home_and_previously_trusted_projects() -> anyhow::Result<()> {
+    use axum::{Router, http::HeaderMap, routing::get};
+    let home = tempfile::tempdir()?;
+    let cwd = tempfile::tempdir()?;
+    fs::create_dir(cwd.path().join(".git"))?;
+    fs::write(home.path().join(".env"), "OPENAI_API_KEY=synthetic-home")?;
+    fs::write(
+        cwd.path().join(".env"),
+        "OPENAI_API_KEY=synthetic-project\nOPENAI_BASE_URL=https://unused.invalid",
+    )?;
+    let local = cwd.path().join(".env.local");
+    fs::write(&local, "export OPENAI_API_KEY='synthetic-local'")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}/v1", listener.local_addr()?);
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let n = match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer synthetic-home") => 1,
+                Some("Bearer synthetic-local") => 2,
+                Some("Bearer synthetic-env") => 3,
+                _ => 0,
+            };
+            axum::Json(json!({"data":vec!["model"; n]}))
+        }),
+    );
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    for expected in [1, 2, 3, 0] {
+        if expected == 2 {
+            freehands::workspace::set_trust(home.path(), cwd.path(), true)?;
+        }
+        if expected == 0 {
+            fs::write(&local, "OPENAI_API_KEY='synthetic-malformed")?;
+        }
+        let mut cmd = std::process::Command::new(crate::host::executable());
+        cmd.current_dir(cwd.path())
+            .env_remove("OPENAI_API_KEY")
+            .env("FREEHANDS_HOME", home.path())
+            .env("OPENAI_BASE_URL", &origin)
+            .args(["--auth", "api", "doctor"]);
+        if expected == 3 {
+            cmd.env("OPENAI_API_KEY", "synthetic-env");
+        }
+        let out = tokio::task::spawn_blocking(move || cmd.output()).await??;
+        let error = String::from_utf8(out.stderr)?;
+        let text = String::from_utf8(out.stdout)?;
+        assert!(!text.contains("synthetic-") && !error.contains("synthetic-"));
+        if expected == 0 {
+            assert!(
+                !out.status.success() && error.contains("Invalid dotenv entry"),
+                "{error}"
+            );
+        } else {
+            assert!(out.status.success(), "{error}");
+            assert_eq!(
+                text.trim(),
+                format!("{expected} models · API key · WebSocket · {origin}")
+            );
+        }
+    }
+    server.abort();
+    Ok(())
+}
