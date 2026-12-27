@@ -4,9 +4,11 @@ namespace freehands.peer
 
 priv const REQUEST: u64 = 2
 
-priv fn wake_root(hash: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn wake_root(hash: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) { return short_root()? }
-    let home = std.sys.Env.var_non_empty("USERPROFILE") ?? fail std.sys.io(.Invalid, "USERPROFILE")
+    let home = ""
+    for (key, value) in vars { if key.upper() == "USERPROFILE" { home = value.clone(); break } }
+    if home.is_empty() { fail std.sys.io(.Invalid, "USERPROFILE") }
     let path = std.path.join_in(.Windows, home, ".fh-wake")
     let scoped = std.path.join_in(.Windows, path, hash[0..12].clone())
     let target = if scoped.len() <= 46 { scoped } else { path.clone() }
@@ -17,11 +19,11 @@ priv fn wake_root(hash: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc
     target
 }
 
-priv fn wake_node(home: str, name: str) -> Node needs { Iox, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError, IpcError } {
+priv fn wake_node(home: str, name: str, vars: Vec<(str, str)>) -> Node needs { Iox, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, IpcError } {
     let root = ipc_root(home)
     let hash = std.enc.hex_32(std.crypto.sha256(root))
     if root.len() <= 46 { return open_node(root, "fh${hash[0..12]}_", name)? }
-    let path = wake_root(hash)?
+    let path = wake_root(hash, vars)?
     if path.len() > 46 { fail IpcError.Config }
     open_node(path, "fw${hash[0..12]}_", name, true)?
 }
@@ -66,7 +68,7 @@ priv fn wake_request(home: str, scope: str, target: std.Uuid) needs { Iox, std.s
         send_darwin(sender, short_root()?, target, REQUEST)?
         return
     }
-    let node = wake_node(home, "fh-wake-cli")?
+    let node = wake_node(home, "fh-wake-cli", std.sys.Env.vars())?
     defer close_node(move node)
     let factory = Handle {}
     let rc = Iox.open_event(Iox.event(service(node, "$scope/wake")?), 0, mut factory)
@@ -106,7 +108,7 @@ priv linear enum Wake {
     Darwin { sender: std.os.Fd, socket: std.os.Fd, path: str, root: str }
 }
 
-priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Env, std.sys.Fs, std.os.Libc } fails { IpcError, std.sys.IoError } {
+priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Fs, std.os.Libc } fails { IpcError, std.sys.IoError } {
     if std.os.target() is .MacOs {
         let root = short_root()?
         let path = "$root/wake-${p.state.instance.text().replace("-", "")}"
@@ -118,7 +120,7 @@ priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Env, std.sys.Fs, 
         if Iox.bind(socket.borrow().raw_fd(), addr, 106) != 0 { fail IpcError.Config }
         return .Darwin { sender: move sender, socket: move socket, path, root }
     }
-    let node = wake_node(p.home, "fh-wake/${p.state.session.text()}")?
+    let node = wake_node(p.home, "fh-wake/${p.state.session.text()}", p.vars)?
     defer close_node(move node)
     let b = Handle { raw: Iox.event(service(node, "${p.scope}/wake")?) }
     Iox.event_nodes(b, 24)

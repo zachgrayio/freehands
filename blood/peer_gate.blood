@@ -6,6 +6,7 @@ priv linear struct Remote { priv instance: std.Uuid, priv view: View }
 priv linear struct Participant {
     priv ports_lock: std.os.Fd
     priv roster_lock: std.os.Fd
+    priv vars: Vec<(str, str)> = []
     priv home: str
     priv root: str
     priv owner: std.SharedReadWriteMap

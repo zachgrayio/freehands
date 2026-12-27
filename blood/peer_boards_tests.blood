@@ -118,7 +118,7 @@ test "Rust and Blood reject overlapping stale writes across a real join, ack and
         std.sys.Fs.make_dir_all(root)?
         let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
         defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
-        let p = open_ports(home, home, repeated(2))?
+        let p = open_ports(home, home, repeated(2), std.sys.Env.vars())?
         defer drop_ports(move p)
         assert join(mut p)?
         let shared = paths(home, .Sensitive, ["shared/file"], .Declaration)?
@@ -205,12 +205,12 @@ test "joining and leaving an idle peer revalidates tools but never a fixed works
         std.sys.Fs.make_dir_all(root)?
         let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
         defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
-        let a = open_ports(home, home, repeated(1))?
+        let a = open_ports(home, home, repeated(1), std.sys.Env.vars())?
         defer drop_ports(move a)
         assert join(mut a)?
         let solo = watermark(a, .Tool)?
         let fixed = watermark(a, .Fixed)?
-        let b = open_ports(home, home, repeated(2))?
+        let b = open_ports(home, home, repeated(2), std.sys.Env.vars())?
         defer drop_ports(move b)
         assert join(mut b)?
         assert !reconcile(mut b)?
@@ -240,7 +240,7 @@ test "death of idle peer invalidates observations; legacy writer remains fenced"
             std.sys.Fs.make_dir_all(root)?
             let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
             defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
-            let p = open_ports(home, home, repeated(2))?
+            let p = open_ports(home, home, repeated(2), std.sys.Env.vars())?
             defer drop_ports(move p)
             assert join(mut p)?
             let cmd = std.sys.command(exe)
@@ -262,7 +262,7 @@ test "death of idle peer invalidates observations; legacy writer remains fenced"
                 child.write_all(b"next\n")?
                 wait_stage(mut child, "ready", "GATE")?
                 if mode == "epoch" {
-                    let third = open_ports(home, home, repeated(3))?
+                    let third = open_ports(home, home, repeated(3), std.sys.Env.vars())?
                     defer drop_ports(move third)
                     assert join(mut third)?
                     depart(third)?
@@ -308,7 +308,7 @@ test "death of idle peer invalidates observations; legacy writer remains fenced"
                 assert reconcile(mut p)?
                 assert sweep(mut p)? == .Healthy
                 assert try_claim(mut p, old, 1, workspace())? == .Recovery
-                let replacement = open_ports(home, home, removed.session)?
+                let replacement = open_ports(home, home, removed.session, std.sys.Env.vars())?
                 defer drop_ports(move replacement)
                 assert replacement.state.instance != removed.instance
                 assert join(mut replacement)? && reconcile(mut p)? && reconcile(mut replacement)?
@@ -431,7 +431,7 @@ test "orphaned roster preserves possible survivor then recovers once without acc
                 let before = std.sys.Fs.read_text(saved)?
                 assert backing(owner, name)? == .StaticOnly
                 let blocked = try {
-                    let p = open_ports(home, home, repeated(2))?
+                    let p = open_ports(home, home, repeated(2), std.sys.Env.vars())?
                     drop_ports(move p)
                     false
                 } catch { IpcError.Unavailable => true, _ => ? }
@@ -439,10 +439,10 @@ test "orphaned roster preserves possible survivor then recovers once without acc
                 saved
             }
             {
-                let a = open_ports(home, home, repeated(2))?
+                let a = open_ports(home, home, repeated(2), std.sys.Env.vars())?
                 defer drop_ports(move a)
                 assert join(mut a)?
-                let b = open_ports(home, home, repeated(3))?
+                let b = open_ports(home, home, repeated(3), std.sys.Env.vars())?
                 defer drop_ports(move b)
                 assert join(mut b)? && reconcile(mut a)? && reconcile(mut b)?
                 assert directory(a)?.members.len() == 2 && directory(a)? == directory(b)?
@@ -541,7 +541,7 @@ test "same-session restart waits for Rust orphan even without roster and state m
                     }
                     std.sys.Fs.rename(std.path.join(home, "saved-roster"), saved)?
                     let blocked = try {
-                        let p = open_ports(home, work, sid)?
+                        let p = open_ports(home, work, sid, std.sys.Env.vars())?
                         drop_ports(move p)
                         false
                     } catch { IpcError.Interrupted => true, _ => ? }
@@ -555,7 +555,7 @@ test "same-session restart waits for Rust orphan even without roster and state m
             }
             let _ = std.sys.IoChild.close_exit(move finished)?
             while !quiet(token, sid)? { continue }
-            let p = open_ports(home, work, sid)?
+            let p = open_ports(home, work, sid, std.sys.Env.vars())?
             defer drop_ports(move p)
             assert join(mut p)? && directory(p)?.members.len() == 1
             assert std.sys.Fs.exists(std.path.join(home, "snapshots"))?

@@ -3,6 +3,7 @@
 namespace freehands.peer
 
 priv linear struct Endpoint {
+    priv writers: Option<std.SharedReadWriteMap> = .None
     priv peer: Participant
     priv wake: Wake
     priv box: Mailbox
@@ -18,11 +19,11 @@ priv linear struct Endpoint {
     priv pending: Vec<Refresh> = []
 }
 
-priv fn endpoint(home: str, root: str, sid: std.Uuid) -> Endpoint needs {
-    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Env, std.sys.Threads,
+priv fn endpoint(home: str, root: str, sid: std.Uuid, vars: Vec<(str, str)>) -> Endpoint needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads,
 } fails { Invalid, std.sys.IoError, IpcError, WireError } {
     let join_id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "join UUID")
-    let peer = open_ports(home, root, sid, true)?
+    let peer = open_ports(home, root, sid, vars, true)?
     errdefer drop_ports(move peer, true)
     let wake = open_wake(peer)?
     errdefer drop_wake(move wake)
@@ -33,7 +34,8 @@ priv fn endpoint(home: str, root: str, sid: std.Uuid) -> Endpoint needs {
 }
 
 priv fn drop_endpoint(move ep: Endpoint) needs { Iox, WriterSys, std.sys.Fs, std.sys.Clock } {
-    let Endpoint { peer, wake, box, pending, .. } = move ep
+    let Endpoint { peer, wake, box, pending, writers, .. } = move ep
+    release_writers(move writers, 0)
     closing(peer.ports_lock)
     for item in move pending { drop_refresh(move item) }
     drop_mailbox(move box)

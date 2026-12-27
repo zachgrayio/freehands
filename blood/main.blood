@@ -77,7 +77,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     while first + 1 < args.len() && args[first] == "--home" { first += 2 }
     if first < args.len() {
         match args[first] {
-            "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
+            "--peer-share" | "--advertise-editing" | "login" | "doctor" | "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
             "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()
@@ -210,7 +210,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
     out
 }
 
-priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, rustls.Native, std.sys.Dns, CensusSys,
+priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost,
 } fails { std.sys.IoError } {
@@ -281,7 +281,7 @@ priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, rustls.Nati
 
 pub fn main() -> u8 {
     provide {
-        freehands.peer.Iox, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
         terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, CensusSys,
     } {
         // Like the Rust multicall entry, pass byte arguments through before

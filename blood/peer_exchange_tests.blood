@@ -52,10 +52,10 @@ test "native broadcast joins, directed messages, lossy overflow repair and retir
         assert std.mem.size_of<BusInfo>() == 896
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
-        let a = endpoint(home, home, repeated(1))?
+        let a = endpoint(home, home, repeated(1), std.sys.Env.vars())?
         defer drop_endpoint(move a)
         register_endpoint(mut a)?
-        let b = endpoint(home, home, repeated(2))?
+        let b = endpoint(home, home, repeated(2), std.sys.Env.vars())?
         defer drop_endpoint(move b)
         register_endpoint(mut b)?
         let hints = poll_hints(a.wake)?
@@ -118,7 +118,7 @@ test "Rust CLI queries a live Blood server without exposing private context by d
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live, WriterSys, Iox } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
-        let a = endpoint(home, home, repeated(1))?
+        let a = endpoint(home, home, repeated(1), std.sys.Env.vars())?
         defer drop_endpoint(move a)
         register_endpoint(mut a)?
         update(mut a, .Status { info: Snapshot { title: "owner", outbox_md: .Some("hand-off") }, excerpts: ["secret"] })?
@@ -135,5 +135,48 @@ test "Rust CLI queries a live Blood server without exposing private context by d
         let seq = a.seq
         assert reference_query(mut a, ["say", "from rust"])?.contains("unconfirmed") && a.seq == seq + 1
         leave_endpoint(mut a)?
+    }
+}
+
+test "plan churn keeps connected and quiet sources and does not serialize local history" {
+    provide { std.sys.Clock.Live } {
+        let v = PeerView { local: Peer { id: "me", instance: "1" }, peers: [Peer { id: "quiet", instance: "2" }] }
+        let h = ArchiveView {}
+        publish_plan(mut h, v, "me", "prior plan")
+        publish_plan(mut h, v, "quiet", "prior plan")
+        for i in 0..64 { publish_plan(mut h, v, "$i", "prior plan") }
+        assert h.plans.len() == 32 && h.plans[0].id == "me" && h.plans[1].id == "quiet"
+        assert !std.json.encode(v.peers).contains("prior plan")
+    }
+}
+
+test "only plans consume message numbers and lock deltas release before acquisition" {
+    provide { std.sys.Clock.Live } {
+        let h = ArchiveView {}
+        let v = PeerView {}
+        publish_plan(mut h, v, "a", "hello")
+        change(mut h, "a", .Edited, ["file"])
+        publish_plan(mut h, v, "b", "world")
+        assert h.plans[1].items[0].message_index == .Some(2) && h.changes[0].message_index is .None
+        locks(mut h, "b", ["same", "old"], ["same", "new"])
+        assert h.changes[1].kind == .Released && h.changes[1].text == "old"
+        assert h.changes[2].kind == .Locked && h.changes[2].text == "new"
+    }
+}
+
+test "independent plan windows deduplicate updates and retain explicit clears" {
+    provide { std.sys.Clock.Live } {
+        let h = ArchiveView {}
+        let v = PeerView {}
+        publish_plan(mut h, v, "b", "keep")
+        let snapshot = h.clone()
+        for i in 0..1001 {
+            publish_plan(mut h, v, "a", "$i")
+            publish_plan(mut h, v, "a", "$i")
+        }
+        publish_plan(mut h, v, "a", "")
+        assert h.plans[1].items.len() == 1000 && h.seq == 1003 && snapshot.plans.len() == 1
+        assert h.plans[1].items[0].text == "2" && h.plans[1].items[999].text.is_empty()
+        assert h.plans[0].items[0].text == "keep"
     }
 }

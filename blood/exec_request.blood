@@ -3,6 +3,10 @@
 namespace freehands
 
 priv struct ExecOptions {
+    priv peer: bool = false
+    priv peer_share: bool = false
+    priv advertise: Option<bool> = .None
+    priv peer_wait_ms: u64 = 5000
     priv auth: str = ""
     priv base_url: str = ""
     priv notebook: Option<bool> = .None
@@ -26,6 +30,7 @@ priv struct ExecOptions {
 priv struct Route {
     priv modes: Vec<Plugin> = []
     priv interactive: bool = false
+    priv peered: bool = false
     priv chat_prompt: Option<str> = .None
     priv auto: bool
 }
@@ -33,7 +38,7 @@ priv struct Route {
 priv fn route_name(r: Route) -> str { if r.auto { "auto" } else { r.modes[0].name.clone() } }
 
 priv fn command_only(r: Route) -> bool {
-    !r.interactive && !r.auto && r.modes[0].command_description is .Some(_)
+    !r.interactive && !r.peered && !r.auto && r.modes[0].command_description is .Some(_)
 }
 
 priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>) -> Route needs { std.sys.Env } fails { std.sys.IoError } {
@@ -90,9 +95,9 @@ priv fn tool_description(p: Plugin, auto: bool) -> str {
     text
 }
 
-priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: bool = true) -> std.json.Value fails { ModelError } {
+priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: bool = true, peered: bool = false) -> std.json.Value fails { ModelError } {
     let desc = tool_description(p, auto)
-    let params = if !interactive && !auto && p.command_description is .Some(text) {
+    let params = if !interactive && !peered && !auto && p.command_description is .Some(text) {
         desc = text.clone()
         r#"{"type":"object","properties":{"command":{"type":"string"},"timeout_s":{"type":"integer","description":"seconds before the command is killed"}},"required":["command"],"additionalProperties":false}"#
     } else {
@@ -107,7 +112,7 @@ priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: b
         if !p.terminator.is_empty() { code.push(" End with ${p.terminator}.") }
         if auto || caps.stack || caps.pop { code.push(" Use an empty string for other actions.") }
         let edit = if editing { r#""editing":{"type":"array","items":{"type":"string"},"description":"Relative workspace paths deliberately edited by this cell. Omit for reads."},"# } else { "" }
-        let hints = if !interactive { "" } else {
+        let hints = if !interactive { if peered { edit.clone() } else { "" } } else {
             let text = r#""description":{"type":"string","description":"Briefly describe the purpose of this cell in the user's language."},"#
             text.push(edit)
             text
@@ -132,33 +137,33 @@ priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: b
     tool.finish()
 }
 
-priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>, allow_jobs: bool = true) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
     let child = launch_worker(p, dir, dir, env, 10, false, false)?
     defer std.sys.IoChild.abort(move child)
     let end = std.sys.Clock.now().saturating_add(10_000_000_000)
     let reply = prompt_response(p, exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", end, { => false })?)?
-    if !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
+    if allow_jobs && !reply.jobs.is_empty() { reply.instructions.push("\n${reply.jobs}") }
     reply.instructions
 }
 
-priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode, allow_jobs: bool = true) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
     let tool = if r.auto {
         let text = auto_template.trim_end()
         let jobs: Vec<str> = []
         for p in r.modes { if p.capabilities.managed_jobs { jobs.push(p.name.clone()) } }
-        if !jobs.is_empty() {
+        if allow_jobs && !jobs.is_empty() {
             text.push("\nOverlap slow builds or tests with independent work using managed jobs in ${std.text.join(jobs, ", ")}. Use spawn in an eval without edits; collect or cancel in the same notebook and turn. See help for syntax.")
         }
         text
     } else if command_only(r) { "Tool: ${r.modes[0].name}." }
-    else { provider_instructions(r.modes[0], dir, env)? }
+    else { provider_instructions(r.modes[0], dir, env, allow_jobs)? }
     if mode == .Api { return "You are a coding assistant. When done, answer without a tool call.\n\n$tool" }
     // Expand only template slots, never braces in a path or provider text.
     let parts = prompt_template.split("{tool}")
-    let edit = if r.interactive { " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning." } else { "" }
-    let image = if r.interactive { "append a new user-role message containing an input_image part and an image label (not instructions)" } else { "add it as an input_image part" }
+    let edit = if r.interactive || r.peered { " Prefer appending to rewriting earlier items when possible: changing an earlier item can invalidate later reasoning." } else { "" }
+    let image = if r.interactive || r.peered { "append a new user-role message containing an input_image part and an image label (not instructions)" } else { "add it as an input_image part" }
     let tail = parts[1].replace("{edit_hint}", edit).replace("{image_instruction}", image)
-    let start = parts[0].replace("{guidance}", if r.interactive { guidance_template } else { "" })
+    let start = parts[0].replace("{guidance}", if r.interactive || r.peered { guidance_template } else { "" })
     start.push(tool)
     start.push(tail.replace("{transcript_path}", std.path.join(dir, "transcript.json")))
     start

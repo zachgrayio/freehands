@@ -70,8 +70,8 @@ priv fn previous_command(node: Node, scope: str, workspace: std.Uuid, m: Member)
     read_state(data.view_of(), r, m)?.command
 }
 
-priv fn recover_last_owner(node: Node, scope: str, workspace: std.Uuid, home: str, root: str, session: std.Uuid) -> bool needs {
-    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock,
+priv fn recover_last_owner(node: Node, scope: str, workspace: std.Uuid, home: str, root: str, session: std.Uuid, vars: Vec<(str, str)>) -> bool needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock,
 } fails { Invalid, IpcError, WireError, std.sys.IoError } {
     let scan = Scan { inventory: true }
     expect_owner(mut scan, scope, session, node.id)?
@@ -91,7 +91,7 @@ priv fn recover_last_owner(node: Node, scope: str, workspace: std.Uuid, home: st
         dead.push((m, command))
     }
     // Verify the whole set before deleting even one service tag.
-    for (m, _) in dead { freehands.reverify(home, root, m.session, std.sys.Env.vars())? }
+    for (m, _) in dead { freehands.reverify(home, root, m.session, vars)? }
     let start = std.sys.Clock.now()
     for (m, command) in dead {
         while !confirmed_dead(node, scope, m, true)? {

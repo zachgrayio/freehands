@@ -1,0 +1,42 @@
+namespace freehands.peer
+
+test "owners answer concurrently, preserve observations through contention and release pinned readers" {
+    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let a = connect(home, home, repeated(1))?
+        defer disconnect(move a)
+        let (solo, _) = prepare(a)?
+        assert alone(solo)
+        status(a, "A", "idle", "", "plan", false, ["private"])?
+        {
+            let b = connect(home, home, repeated(2))?
+            defer disconnect(move b)
+            let (other, peers) = prepare(b)?
+            assert !alone(other) && peers.peers.len() == 1
+            while view(b)?.peers[0].markdown != "plan" { continue }
+            let command = command_id()?
+            assert claim(a, solo, command, workspace())? == .Revalidated
+            assert claim(b, other, 42, workspace())? == .Wait
+            assert view(b)?.peers[0].paths == ["."]
+            let pid = std.os.current_pid()
+            attach(a, command, pid)?
+            if !(std.os.target() is .Windows) {
+                let map = evidence("/fh-w-${serial(command)}")?
+                defer { let _ = try std.SharedReadMap.close(move map) }
+                assert map.load_u32_le(0) == pid
+            }
+            settle_claim(a, command, .Some(workspace()))?
+            edited(a, ["a.rs"], "before", "after", "edit")?
+            assert claim(b, other, 42, workspace())? == .OverlappingChange
+            let (next, _) = prepare(b)?
+            assert claim(b, next, 43, workspace())? == .Clear
+            settle_claim(b, 43, .None)?
+        }
+        let (back, _) = prepare(a)?
+        assert alone(back)
+        let again = connect(home, home, repeated(2))?
+        defer disconnect(move again)
+        assert !alone(prepare(again)?.0)
+    }
+}

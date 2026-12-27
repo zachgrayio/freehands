@@ -10,7 +10,7 @@ priv const BYTES: u64 = 4096
 priv enum Invalid { Command, Empty, Overflow, Membership, Pending, Busy }
 
 @derive(Eq, Show, Copy)
-priv enum Decision { Clear, Revalidated, Wait, MembershipChanged, OwnerChanged, DepartedWriter, Recovery, HistoryExpired, OverlappingChange }
+pub enum Decision { Clear, Revalidated, Wait, MembershipChanged, OwnerChanged, DepartedWriter, Recovery, HistoryExpired, OverlappingChange }
 
 @derive(Eq, Copy)
 priv enum Policy { Fixed, Tool }
@@ -126,7 +126,7 @@ priv fn leave(mut r: Roster, instance: std.Uuid) fails { Invalid } {
 }
 
 /// A request owns its initial observation until completion, including on wake.
-priv struct Observation {
+pub struct Observation {
     priv owner: std.Uuid
     priv epoch: u64
     priv retired: u64

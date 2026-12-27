@@ -92,6 +92,11 @@ priv fn render_command(mut diff: InlineDiff, mut edits: CommandEdits, parts: Vec
     }
 }
 priv struct CommandDiff {
+    priv verified: bool = false
+    priv observed: Vec<str> = []
+    priv declared: Vec<str> = []
+    priv before: str = ""
+    priv after: str = ""
     priv edits: Option<CommandEdits> = .None
     priv patch: InlineDiff = InlineDiff {}
 }
@@ -154,6 +159,12 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
         let owned = claims is .Some(c) && observed is .Some(p) && freehands.peer.overlaps(c, p)
         interval.paths.put(path.clone(), owned)
     }
+    let observed: Vec<str> = []
+    let claimed: Vec<str> = []
+    for part in parts {
+        observed.push(part.path.clone())
+        if interval.paths.get_cloned_str(part.path) == .Some(true) { claimed.push(part.path.clone()) }
+    }
     let recorded = !interval.paths.is_empty()
     if recorded {
         turn.row.evidence.intervals.push(interval.clone())
@@ -166,6 +177,7 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
         if interval.paths.contains_str(name) { continue }
         let new = stamp(s.root, name) ?? continue
         if old == new { continue }
+        claimed.push(name.clone())
         add_edit(mut edits, name, .Some(new is .Missing))
         if !turn.row.ignored.contains(name) { turn.row.ignored.push(name.clone()) }
         patch.text.push("Ignored: $name\n")
@@ -174,8 +186,9 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
         turn.row.ignored.sort_by(|a, b| a.cmp(b))
         save_checkpoint(mut turn)?
     }
-    if edits.paths.is_empty() && edits.ignored.is_empty() && edits.omitted == 0 { return CommandDiff { patch } }
-    CommandDiff { edits: .Some(edits), patch }
+    let result = CommandDiff { verified: true, observed, declared: claimed, before: interval.before, after: interval.after, patch }
+    if !edits.paths.is_empty() || !edits.ignored.is_empty() || edits.omitted != 0 { result.edits = .Some(edits) }
+    result
 }
 
 priv fn save_inline(r: Recording, patch: InlineDiff) needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

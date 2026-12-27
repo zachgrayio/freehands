@@ -3,6 +3,7 @@
 namespace freehands
 
 priv linear struct Lane {
+    priv peering: Peering = Peering {}
     priv record: Recording
     priv books: Notebooks
     priv prefix: SavedPrefix
@@ -16,10 +17,11 @@ priv linear struct Lane {
 }
 
 priv fn release_lane(move lane: Lane) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Lane { record, socket, pool, books, .. } = move lane
+    let Lane { record, socket, pool, books, peering, .. } = move lane
     close_books(move books)
     if move pool is .Some(p) { release_pool(move p) }
     if move socket is .Some(conn) { abort_socket(move conn) }
+    close_peer(move peering)
     close_recording(move record)
 }
 

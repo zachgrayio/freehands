@@ -69,18 +69,26 @@ priv fn stop_reason(reason: str) -> Result<str, RpcError> {
     .Ok("{\"stopReason\":\"$reason\"}")
 }
 
+priv fn return_peer(mut lane: Lane, mut jobs: Jobs) needs { std.sys.Clock, std.sys.Fs } {
+    if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, true) }
+    let _ = try publish_session(mut jobs.peering, lane.record.meta, lane.prefix, "idle")
+    close_peer(std.mem.replace(mut lane.peering, std.mem.replace(mut jobs.peering, Peering {})))
+}
+
 priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
     let TurnTask { lane, jobs, id, output, console, done, defaults, prompt } = move task
     defer std.sync.Sink.release(move done)
     defer std.sync.Sink.release(move output)
+    close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
     if prompt.direct is .Some(request) {
         jobs.next = lane.books.next_job
         let result: Option<i32> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
         lane.books.next_job = jobs.next
         finish_notebooks(mut lane.books, defaults.modes)
         let stopped = stopping(jobs)
+        return_peer(mut lane, mut jobs)
         close_jobs(move jobs)
         let error = if stopped || result == .Some(0) { "" }
             else if result is .None { "Cell failed. Check the worker and session logs." }
@@ -111,6 +119,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     finish_notebooks(mut lane.books, defaults.modes)
     let stopped = stopping(jobs)
     let checkpoint = jobs.checkpoint.take()
+    return_peer(mut lane, mut jobs)
     close_jobs(move jobs)
     if checkpoint is .Some(turn) { let _ = (try finish_checkpoint(move turn)).ok() }
     if lane.socket is .None { lane.socket_state = SocketState {} }

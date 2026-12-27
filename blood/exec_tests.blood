@@ -5,7 +5,12 @@ test "exec selects the headless route without interpreting other subcommand argu
     assert o.command == .Exec && o.exec.prompt == "task" && o.exec.tool == "sql" && o.exec.continuation
     assert parse(["exec", "--auth", "api", "--json", "--max-turns", "4"])?.exec.max_turns == 4
     assert parse(["sessions", "rename", "123", "exec"])?.label == "exec"
-    assert (try parse(["exec", "--peer", "task"])) is .Err
+    assert !o.exec.peer && !o.exec.peer_share
+    assert parse(["exec", "--peer", "task"])?.exec.peer
+    assert (try parse(["acp", "--peer"])) is .Err
+    assert (try parse(["tui", "--peer"])) is .Err
+    let editor = parse(["--peer-share", "--advertise-editing", "false", "acp"])?
+    assert editor.exec.peer_share && editor.exec.advertise == .Some(false)
     assert (try parse(["exec", "--max-turns", "0"])) is .Err
     assert parse(["exec", "--sync", "--json"])?.exec.sync
     assert (try parse(["exec", "--sync"])) is .Err
@@ -29,6 +34,10 @@ test "headless tools omit editing and description, validate calls independently 
     let props = params.get_view("properties") ?? fail Usage {}
     assert props.get_view("description") is .None && props.get_view("editing") is .None && tool.get_view("strict") is .None
     assert std.json.encode(params).contains(r#""required":["action"]"#)
+    let peered = tool_schema(p, true, false, true, true)?
+    let group = peered.get_view("parameters") ?? fail Usage {}
+    let fields = group.get_view("properties") ?? fail Usage {}
+    assert fields.get_view("description") is .None && fields.get_view("editing") is .Some(_)
     let call = Invocation { id: "x", name: "demo", arguments: r#"{"action":"help"}"# }
     assert arguments(modes, call) is .Help { index: 0 }
     call.arguments = r#"{"action":"stack"}"#

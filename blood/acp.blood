@@ -36,8 +36,8 @@ priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Proce
     std.sync.Sink.release(move output)
 }
 
-priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs { rustls.Native, std.sys.Dns,
-    CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } fails { RpcError } {
     if method == "initialize" {
         let version = count(args, "protocolVersion") ?? fail bad_params()
@@ -103,6 +103,7 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             if open {
                 let lane = e.ready.swap_remove(index) ?? fail RpcError {}
                 lane.record.meta.title = title.clone()
+                let _ = try publish_session(mut lane.peering, lane.record.meta, lane.prefix, "idle")
                 e.ready.push_linear(move lane)
             }
             .Some("{\"title\":${std.json.encode(title)}}")
@@ -144,6 +145,8 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
             }
             lane.servers = servers
             if method == "session/load" { replay_editor(lane.record, e.output)? }
+            let warning = join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options) ?? fail RpcError { code: -32603, reason: "Cannot join workspace" }
+            if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
             let config = acp_config(lane.record.meta, d.cfg, fresh)
             e.ready.push_linear(move lane)
             .Some(config)
@@ -158,8 +161,8 @@ priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.V
     }
 }
 
-priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs { rustls.Native, std.sys.Dns,
-    CensusSys, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
 } {
     let msg = match move frame {
         .Ok(value) => value
@@ -183,7 +186,7 @@ priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, Rpc
     }
 }
 
-priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { rustls.Native, std.sys.Dns,
+priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
 } fails { std.sys.IoError } {
     let lines = std.sync.Channel.new<TurnEvent>(4)

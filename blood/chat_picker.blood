@@ -152,7 +152,7 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
     .Stay
 }
 
-priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { rustls.Native, std.sys.Dns,
+priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     let picker = s.picker.take() ?? return .None

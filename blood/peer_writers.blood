@@ -5,7 +5,7 @@ namespace freehands.peer
 priv const WRITER_BYTES: u64 = 4096
 priv const TRACKED: u64 = 0xf100_0000_0000_0000
 
-priv shareable extern service WriterSys {
+pub shareable extern service WriterSys {
     @target(os: "linux", os: "macos")
     priv fn open(name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "shm_open"
     @target(os: "linux", os: "macos")

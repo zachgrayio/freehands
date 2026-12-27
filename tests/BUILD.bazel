@@ -9,6 +9,7 @@ _BLOOD = "//src/bin:blood_test_host"
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
     ("acp", _BLOOD, ["--exact"] + ["sessions::" + case for case in [
         "blood_peer_cli_with_reference_editor",
+        "peered_acp_sessions_and_cli",
         "invalid_frames_sessions_and_content_do_not_poison_stdio",
         "session_picker_paginates_equal_timestamps_and_filters_before_paging",
         "usage_reports_latest_context_and_cumulative_cost_when_known",
@@ -107,6 +108,8 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::notebook_dock_filters_live_bindings_and_jumps_to_source",
         "terminal::worksheet_retry_and_pop_keep_the_correct_draft",
         "terminal::worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call",
+        "terminal::resumed_peer_shutdown_does_not_chmod_wake_sockets",
+        "terminal::starlark_inspector_sees_model_bindings_and_unlocks",
         "terminal::switch_session_code_mode",
         "terminal::triple_ctrl_c_prints_resume_command_for_interrupted_session",
         "terminal::resume_hint_reopens_history_and_saved_code_mode",
@@ -118,6 +121,9 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",
         "notebook::javascript_checkpoints_restore_bindings_without_replaying_effects",
         "notebook::starlark_checkpoints_inspect_and_managed_jobs",
+        "notebook::peered_exec_invalidates_only_observed_paths",
+        "notebook::sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof",
+        "notebook::jobs::peered_bash_drains_detached_writers_before_returning",
         "notebook::solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure",
         "notebook::exec_inspections_overlap_without_resetting_the_live_notebook",
         "notebook::exec_jobs_span_cells_and_keep_output_separate",

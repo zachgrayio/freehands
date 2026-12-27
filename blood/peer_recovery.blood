@@ -27,10 +27,10 @@ priv fn proven(p: Participant, m: Member, command: u64) -> bool {
 }
 
 // At most one Git operation is pending. It owns no roster or board handles.
-priv fn safe_to_clean(mut p: Participant, m: Member, command: u64) -> bool needs { WriterSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
+priv fn safe_to_clean(mut p: Participant, m: Member, command: u64) -> bool needs { WriterSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
     if proven(p, m, command) { return true }
     if p.checking.len_linear() != 0 || !quiet(command, m.session)? { return false }
-    let task = Check { home: p.home.clone(), root: p.root.clone(), session: m.session, vars: std.sys.Env.vars() }
+    let task = Check { home: p.home.clone(), root: p.root.clone(), session: m.session, vars: p.vars.clone() }
     let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, verify_workspace) {
         .Ok(t) => t
         .Err(_) => fail std.sys.io(.Invalid, "workspace verification thread")
@@ -107,7 +107,7 @@ priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { W
     .Retired
 }
 
-priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, IpcError, Invalid, WireError } {
+priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, IpcError, Invalid, WireError } {
     p.uncertain = true
     let r = directory(p)?
     collect_checks(mut p, r)?
@@ -152,7 +152,7 @@ priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, s
 /// Before creating our session's state board, pin the last owner's reader
 /// until cleanup completes. If there are survivors, let their existing
 /// readers handle the sweep rather than competing for reader capacity.
-priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads } fails { Invalid, IpcError, WireError, std.sys.IoError } {
+priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads } fails { Invalid, IpcError, WireError, std.sys.IoError } {
     let start = std.sys.Clock.now()
     loop {
         let r = directory(p)?
