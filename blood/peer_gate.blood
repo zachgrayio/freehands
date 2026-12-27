@@ -200,3 +200,23 @@ priv fn depart(p: Participant) needs { Iox } fails { IpcError, WireError, Invali
     advance_directory(mut r)?
     publish_directory(gate, mut r)?
 }
+
+/// src/peer/roster/gate.rs::fence. The short-lived lifecycle participant
+/// owns the fence until it departs, including after the last editor leaves.
+/// A pending join has a node before it has a roster entry: check both. A
+/// join racing the scan must take this same writer and recheck the revision.
+priv fn fence(p: Participant, own: Option<std.Uuid>) needs { Iox } fails { Invalid, IpcError, WireError } {
+    if p.state.command == 0 || p.state.active != workspace() || p.uncertain { fail Invalid.Command }
+    for m in discover(p.node, p.scope, true)? {
+        if m.session != p.state.session && own != .Some(m.session) { fail Invalid.Busy }
+    }
+    let gate = board_writer(p.board)?
+    defer close_writer(move gate)
+    let r = directory(p)?
+    for m in r.members {
+        if m.instance != p.state.instance && own != .Some(m.session) { fail Invalid.Busy }
+    }
+    let i = position(r, p.state.instance)?
+    r.members[i].membership = .Fenced
+    publish_directory(gate, mut r)?
+}

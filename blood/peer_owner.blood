@@ -4,6 +4,7 @@ namespace freehands.peer
 
 priv enum Request {
     View
+    Fence(Option<std.Uuid>)
     Writers(u64)
     Publish(Update)
     Observe(Policy)
@@ -50,6 +51,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             drain(mut ep)?
             .View(ep.view.clone())
         }
+        .Fence(own) => { fence(ep.peer, own)?; .Done }
         .Writers(id) => {
             if id == 0 || ep.peer.state.command != id { fail Invalid.Command }
             match ep.writers {
@@ -239,6 +241,10 @@ priv fn exchange_request(c: Client, move request: Request) -> Reply fails { Fail
     let reply = c.replies.recv() ?? fail Failure.Disconnected
     if reply is .Failed(e) { fail e }
     reply
+}
+
+pub fn exclusive(c: Client, own: Option<std.Uuid> = .None) fails { Failure } {
+    let _ = exchange_request(c, .Fence(own))?
 }
 
 pub fn view(c: Client) -> PeerView fails { Failure } {

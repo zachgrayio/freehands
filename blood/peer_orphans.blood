@@ -45,7 +45,7 @@ priv fn inventory_visit(state: i32, id: std.Uuid, name: u64, mut scan: Scan) -> 
     let text = [0u8; 56]
     let _ = Iox.copy(mut text, ptr, std.num.min(len, 56))
     for i in 0..20 { if text[i] != scan.probes[0].name[i] { return 1 } }
-    if scan.discover && len != 56 { return 1 }
+    if scan.discover && !scan.strict && len != 56 { return 1 }
     if !scan.discover && state != 1 || len != 56 || scan.count == 17 { scan.uncertain = true; return 0 }
     scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, dead: state == 1, found: state == 0 }
     scan.count += 1

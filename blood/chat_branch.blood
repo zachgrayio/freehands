@@ -1,0 +1,100 @@
+/// src/bin/freehands/ui/chat/branch.rs. Git replaces HEAD by rename, so
+/// subscribe to its directory, not to the inode or the shared object tree.
+namespace freehands
+
+priv linear struct BranchWatch {
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+
+priv linear struct BranchTask {
+    priv repo: git.Repo
+    priv cwd: str
+    priv stop: std.sync.Channel<()>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn stop_branch(move w: BranchWatch) {
+    let BranchWatch { stop, thread } = move w
+    stop.close()
+    std.sync.Sink.release(move stop)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn discard_branch(move t: BranchTask) {
+    let BranchTask { stop, output, .. } = move t
+    std.sync.Channel.release(move stop)
+    std.sync.Sink.release(move output)
+}
+
+priv fn branch_label(repo: git.Repo) -> str needs { std.sys.Fs } {
+    let name = (git.refs.head_branch(repo) ?? .None) ?? "detached"
+    if repo.git_dir == repo.common_dir { name } else { "wt: $name" }
+}
+
+priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    defer discard_branch(move t)
+    let w = watch.Watch.open(watch.Config { ignore: ["*/"], gitignore: false, coalesce_ms: 0 }) ?? return
+    defer watch.Watch.close(move w)
+    let _ = w.attach(t.repo.git_dir) ?? return
+    // Re-read after subscribing to cover a rename during startup. A full
+    // inbox must never strand the owner on session switch or shutdown.
+    let events: Vec<watch.Event> = []
+    let overflow: Vec<watch.Overflow> = []
+    let dirty = true
+    while !t.stop.is_closed() {
+        if dirty {
+            match t.output.try_send(.Branch { cwd: t.cwd.clone(), label: branch_label(t.repo) }) {
+                .Ok => dirty = false
+                .Err(.Closed { .. }) => return
+                .Err(.Full { .. }) => ()
+            }
+        }
+        events.clear()
+        overflow.clear()
+        let _ = w.next_batch(mut events, 50) ?? return
+        if w.take_overflow(mut overflow) != 0 { dirty = true }
+        for ev in events {
+            if ev.path == "HEAD" || ev.path.ends_with("/HEAD") || ev.path.ends_with("\\HEAD") { dirty = true; break }
+        }
+    }
+}
+
+priv fn follow_branch(mut e: Dispatcher, mut s: Chat) needs { std.os.Libc, std.sys.Threads, std.sys.Fs, std.sys.Clock } {
+    if move e.branch.take() is .Some(old) { stop_branch(move old) }
+    s.branch = ""
+    let repo = git.discover(s.cwd) ?? return
+    if repo.bare { return }
+    s.branch = branch_label(repo)
+    let signal = std.sync.Channel.new<()>(1)
+    let stop = signal.sink()
+    let task = BranchTask { repo, cwd: s.cwd.clone(), stop: move signal, output: e.output.share() }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, listen_branch) {
+        .Ok(thread) => {
+            let w = BranchWatch { stop: move stop, thread: move thread }
+            if move std.mem.replace(mut e.branch, .Some(move w)) is .Some(old) { stop_branch(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            discard_branch(move arg)
+            std.sync.Sink.release(move stop)
+        }
+    }
+}
+
+priv fn chat_footer(s: Chat, width: u64) -> str {
+    let suffix = if s.branch.is_empty() { "" } else { " · ${s.branch}" }
+    let project = "${s.cwd}$suffix"
+    let label = if project.char_count() <= 100 { project } else {
+        let skip = project.char_count() - 99
+        let i = 0u64
+        for (offset, _) in project.char_indices() {
+            if skip == 0 { i = offset; break }
+            skip -= 1
+        }
+        "…${project[i..project.len()]}"
+    }
+    if s.context.is_empty() { return label }
+    if std.text.str_width(s.context) + std.text.str_width(label) + 3 > width { return "${s.context}$suffix" }
+    "${s.context}   $label"
+}

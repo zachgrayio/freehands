@@ -21,16 +21,19 @@ pub fn parse_command(words: Vec<str>) -> Option<Command> {
     .None
 }
 
-priv fn discover(node: Node, scope: str) -> Vec<Member> needs { Iox } fails { Invalid, IpcError } {
-    let scan = Scan { inventory: true, discover: true }
+priv fn discover(node: Node, scope: str, strict: bool = false) -> Vec<Member> needs { Iox } fails { Invalid, IpcError } {
+    let scan = Scan { inventory: true, discover: true, strict }
     expect_owner(mut scan, scope, std.Uuid.nil(), node.id)?
     let rc = Iox.list(IPC, Iox.node_config(node.handle), Iox.visitor(), mut scan)
     if rc != 0 || scan.uncertain { fail IpcError.Scan(rc) }
     let members: Vec<Member> = []
     for i in 1..scan.count {
         let probe = scan.probes[i]
-        let text = std.text.from_utf8_slice(probe.name[20..56]) ?? continue
-        let session = std.Uuid.parse(text) ?? continue
+        let text = std.text.from_utf8_slice(probe.name[20..56]) ?? ""
+        let session = std.Uuid.parse(text) ?? {
+            if strict { fail Invalid.Membership }
+            continue
+        }
         let instance = std.Uuid { hi: probe.high, lo: probe.low }
         members.push(Member { session, instance, membership: .Active })
     }

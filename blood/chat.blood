@@ -5,6 +5,7 @@ namespace freehands
 priv struct Chat {
     priv theme: str = DEFAULT_THEME
     priv width: u64 = 80
+    priv branch: str = ""
     priv cwd: str
     priv folder: Project
     priv resume: Option<str> = .None
@@ -142,6 +143,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
     s.sid = lane.record.meta.id.clone()
+    follow_branch(mut e, mut s)
     // Only retire the old session after the new one is ready.
     if move (try e.ready.swap_remove(0)) is .Ok(previous) { release_lane(move previous) }
     e.ready.push_linear(move lane)

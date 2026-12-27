@@ -6,6 +6,10 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     match move msg {
         .Frame { .. } => return .None
         .Inline { title, text } => feed_diff(mut s.feed, title, text, false, true)
+        .Branch { cwd, label } => {
+            if cwd != s.cwd || s.branch == label { return .None }
+            s.branch = label
+        }
         .Peers { sid, view, patches } => {
             if sid != s.sid { return .None }
             drawer_update(mut s.drawer, move view)
@@ -181,6 +185,6 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs 
             if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
         }
         tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
-        v.text_untrusted(s.context, foreground: t.quiet.foreground)
+        v.text_untrusted(chat_footer(s, s.width), foreground: t.quiet.foreground)
     }
 }

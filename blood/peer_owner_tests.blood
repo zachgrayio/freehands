@@ -76,3 +76,43 @@ test "Windows recovery checks both the writer job and the persistent session umb
         assert quiet(later, sid)?
     }
 }
+
+priv fn refused_join(mut pending: Participant) -> bool needs { Iox } fails { IpcError, Invalid, WireError } {
+    try { let _ = join(mut pending)?; false } catch { Invalid.Membership => true, _ => ? }
+}
+
+test "worktree fence sees unregistered nodes and survives the returning editor leaving" {
+    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let returning = repeated(2)
+        let newcomer = repeated(3)
+        {
+            let owner = connect(home, home, repeated(1))?
+            defer disconnect(move owner)
+            assert (try exclusive(owner)) is .Err(.Invalid)
+            let id = command_id()?
+            {
+                let editor = connect(home, home, returning)?
+                defer disconnect(move editor)
+                let (seen, _) = prepare(owner)?
+                assert claim(owner, seen, id, workspace())? == .Clear
+                assert (try exclusive(owner)) is .Err(.Invalid)
+                {
+                    let pending = open_ports(home, home, newcomer, std.sys.Env.vars())?
+                    defer drop_ports(move pending)
+                    assert (try exclusive(owner, .Some(returning))) is .Err(.Invalid)
+                }
+                exclusive(owner, .Some(returning))?
+            }
+            let pending = open_ports(home, home, newcomer, std.sys.Env.vars())?
+            defer drop_ports(move pending)
+            assert refused_join(mut pending)?
+            settle_claim(owner, id, .None)?
+            assert refused_join(mut pending)?
+        }
+        let joined = connect(home, home, newcomer)?
+        defer disconnect(move joined)
+        assert alone(prepare(joined)?.0)
+    }
+}
