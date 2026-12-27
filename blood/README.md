@@ -184,30 +184,29 @@ next `/undo` can put those overwritten files back while this workspace stays
 open. The host rechecks versions and peer evidence on confirmation. Never
 rely on undo for ignored files, unverified edits or unsaved editor buffers.
 
-## Migration gates
+## Compatibility checks
 
-The Rust suites remain enabled. The starting tree at `ed6413c` contains 771
-Rust `#[test]` / `#[tokio::test]` declarations (not a coverage percentage).
-Keep the reference tests enabled throughout migration. Check behavioral compatibility in particular:
+Run `bazel test //... --nocache_test_results --flaky_test_attempts=1`. The
+Rust suites run in full. [tests/BUILD.bazel](../tests/BUILD.bazel) shows which
+cases also exercise Blood directly. An original test constructing a Rust
+`Agent` would still be testing Rust if we only changed the CLI executable.
 
-* Session locks, staged live/last-good documents and pending suffixes, SELF edit
-  rollback, clean API boundaries, compaction, usage and pricing.
-* Model streams, prompt assembly, cancellation, ACP and code-mode v1 workers;
-  provider selection, explicit mise installation and supervised jobs.
-* Protocol 2 live roster, IPC, reader and writer reservations, dead-owner
-  recovery, surviving processes, capacity stress and mixed-host operation.
-* Per-worktree Git object stores, ignore semantics, peer evidence, guarded
-  restore, finish/merge, and recovery. Display patches are **not** undo data.
-* Interactive editing, streaming timeline, rendering and OS integrations on
-  Linux, macOS and Windows; actual packages, install and provider checks.
+| Contract | What runs against Blood |
+|---|---|
+| ACP and MCP | All cases in both suites. Includes real stdio, HTTP streams, callback isolation, model requests, cancellation and reconnect. |
+| Peer stress | [Same controller, barriers and assertions](../tests/peer_stress/README.md); a separate Blood test entry point owns each participant. CI also runs the ignored capacity rollover on Linux and macOS. |
+| State | The CLI cases run on both hosts. The remaining application cases are ported to [state](state_tests.blood), [workspace](workspace_tests.blood), [guidance](guidance_tests.blood) and [auth](auth_tests.blood). Runfiles escaping tests the harness, not the app. |
+| Protocol: terminal and workers | All terminal cases plus the CLI, interpreter and lifecycle cases listed in the BUILD file. [Archive tests](archive_tests.blood) exercise the shipped workers. [Monitor tests](monitor_tests.blood) drive the original job fixtures. |
+| Protocol: Rust `Agent` internals | [Shared ACP fixtures](../tests/acp) drive compaction, stored memory, Responses, notebook lifecycle and transcript edits. The shared terminal tests and [native steering tests](steering_tests.blood) cover live steering and successor validation. |
 
-### Compatibility tests and registry commands
+The translated tests are not a one-to-one assertion or code coverage count.
+Some original cases exercise only the Rust worker SDK, launcher or PTY harness.
+CI checks the desktop link and grid, not physical GPU performance. Model and
+login tests use local fixtures, not live accounts. Use isolated workspaces for
+manual checks, particularly undo and peering. The [paired benchmark](../evals/host-benchmarks.md)
+uses the reference and Blood binaries with identical worker files.
 
-`//tests:blood_acp`, `//tests:blood_state`, `//tests:blood_mcp` and `//tests:blood_protocol` compile the
-**original Rust tests** with the Blood executable as the host. Their case lists
-in `tests/BUILD.bazel` describe exactly which CLI contracts are covered; the
-original reference suites still run in full. [Peer stress](../tests/peer_stress/README.md) also runs against a test-only entry point over the same native lane, watch and reservation calls. Windows uses the same `_windows`
-wrappers as the reference tests. Prefer these tests over new preview formats.
+### Registry commands
 
 `code_mode add [NAME] DIRECTORY`, `code_mode install NAME`, and `code_mode remove
 NAME` use the same `code_modes/NAME.toml` registrations as the reference CLI.
@@ -439,6 +438,12 @@ available for server rejection rollback. During turns and in API memory the
 inspector is read-only. `/processes` and `/subprocesses` show sampled
 foreground commands from this console session; `a` filters to active work.
 These reports are display data, never handles for stopping a process.
+
+F5 opens a snapshot of the last 32 KiB written via the interactive host’s
+Blood stdio layer plus skipped Auto providers. Use Page Up/Down to review,
+Ctrl+C to copy, and Esc or F5 to close. **Submit Issue** opens a blank GitHub
+form; review captured text for private data before sharing it. Native libraries
+writing directly to OS descriptors bypass this layer.
 
 ### Package and install
 

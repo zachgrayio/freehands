@@ -18,7 +18,7 @@ priv fn window_row(grid: terminal.Grid, row: u64) -> str {
 test "desktop renders trust, edits the chat draft, resizes and opens a worksheet without a display" {
     provide {
         terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
-        std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio,
+        std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, UiOutput,
         std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
     } {
         let sh = ui.Window.headless(.Dark)
@@ -55,6 +55,13 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         d.tabs.push_linear(move tab)
         let x = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }
         assert window_input(sh, wake.waker(), mut w, mut scene, mut d, x) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        std.sys.Stdio.eprintln("editor warning")
+        let f5 = terminal.Event.Key { kind: terminal.KEY_PRESS, code: terminal.KEY_F1 + 4, mods: 0 }
+        assert window_dispatch(sh, wake.waker(), mut d, f5, b"", w.rail) is .Redraw
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        assert window_row(rt.grid, 1).contains("editor warning")
+        assert window_dispatch(sh, wake.waker(), mut d, f5, b"", w.rail) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         // Check every label, then switch pages at their painted locations. This test
         // has no model endpoint and must never consume the chat draft.
