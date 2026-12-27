@@ -564,6 +564,81 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     Ok(())
 }
 
+// ui/chat/view/tests/resume.rs, through the actual terminal and patch files.
+// Seed the session with Rust and use its reader to verify the revised handle.
+#[tokio::test]
+async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::Result<()> {
+    use freehands::session::{Mode, Session, journal, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let file = root.path().join("a file.txt");
+    let mut s = Session::open(
+        home.path(),
+        root.path(),
+        Mode::Local,
+        "gpt-5.4".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "edit this file").await?;
+    s.save().await?;
+    let dir = s.dir.clone();
+    let id = s.meta.id.clone();
+    fs::write(&file, "first\n")?;
+    let turn = Snapshots::new(&s)?.checkpoint("change").await?;
+    fs::write(&file, "middle\n")?;
+    let middle = turn.boundary().await?;
+    fs::write(&file, "last\nextra\n")?;
+    for (role, diff) in [
+        ("inline_diff", turn.command(&middle, false).await?),
+        ("diff", turn.finish().await?),
+    ] {
+        journal::record_diff(role, &s, "Changes".into(), diff.text, diff.actions).await?;
+    }
+    drop(turn);
+    drop(s);
+    let args = ["--resume", &id];
+    let (_server, mut term) = super::pty::launch_terminal(root.path(), home.path(), &args).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Resumed").await;
+    term.click_label("Undo");
+    term.until("Undo command change?").await;
+    term.type_keys("\r");
+    term.until_gone("Undo command change?").await;
+    assert_eq!(
+        fs::read_to_string(&file)?.replace('\r', ""),
+        "last\nextra\n"
+    );
+    term.click_label("Undo");
+    term.until("Undo command change?").await;
+    term.type_keys("\x1b[C\r");
+    term.until("File change undone").await;
+    assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "middle\n");
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let rows = fs::read_to_string(dir.join("journal.jsonl"))?;
+    let row: serde_json::Value = serde_json::from_str(rows.lines().last().expect("journal"))?;
+    assert_eq!(row["role"], "revised_diff");
+    let (event, patch, actions) = journal::read_diff(&dir, row["text"].as_str().expect("patch"))?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&event)?["command"],
+        middle
+    );
+    assert!(patch.contains("+middle") && !patch.contains("+extra"));
+    assert_eq!(actions["M a file.txt"].path, "a file.txt");
+    let (_server, mut term) = super::pty::launch_terminal(root.path(), home.path(), &args).await?;
+    term.until("Resumed").await;
+    term.click_label("Undo");
+    term.until("Undo turn change?").await;
+    term.type_keys("\x1b[C\r");
+    term.until("File change undone").await;
+    assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "first\n");
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await
+}
+
 #[tokio::test]
 async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyhow::Result<()> {
     // Use single words: Ratatui can emit cursor moves instead of spaces on a partial redraw.

@@ -18,6 +18,8 @@ priv struct Evidence {
     priv display_only: Vec<str> = []
     @std.Json(omit_empty: true)
     priv git_base: Option<str> = .None
+    @std.Json(omit_empty: true)
+    priv partial: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -83,7 +85,9 @@ priv fn begin_snapshot(move repo: Snapshots, dir: str, id: str, prompt: str) -> 
     turn
 }
 
-priv fn finish_checkpoint(move turn: SnapshotTurn) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+priv struct FinishedCheckpoint { priv external: Vec<str>, priv patch: InlineDiff }
+
+priv fn finish_checkpoint(move turn: SnapshotTurn) -> FinishedCheckpoint needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let lock = snapshot_lock(turn.repo)?
     defer release(move lock)
     let end = snapshot_commit(turn.repo, "now")?
@@ -91,8 +95,9 @@ priv fn finish_checkpoint(move turn: SnapshotTurn) -> Vec<str> needs { std.sys.F
     turn.row.end_time = .Some(std.sys.Clock.wall().ns.to_f64() / 1e9)
     let peers = scan_peers(turn.repo, turn.row.owner, .Some(turn.row.time))?
     let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
+    let patch = turn_diff(mut turn.row, turn.repo, end, peers)
     save_checkpoint(mut turn)?
-    external
+    FinishedCheckpoint { external, patch }
 }
 
 /// ui/chat/turn.rs starts the snapshot alongside inference, not before it.

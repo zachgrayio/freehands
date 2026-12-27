@@ -4,6 +4,10 @@ namespace freehands
 
 priv struct FileFold {
     priv heading: str
+    priv path: str = ""
+    priv notice: str = ""
+    priv action: Option<Restore> = .None
+    priv rejected: bool = false
     priv body: str = ""
     priv expanded: bool = false
 }
@@ -12,6 +16,7 @@ priv struct FeedDiff {
     priv title: str
     priv peer: bool
     priv inline: bool
+    priv turn: str = ""
     priv files: Vec<FileFold> = []
     priv expanded: bool = false
     priv plus: u64 = 0
@@ -29,27 +34,93 @@ priv fn diff_stats(line: str) -> Option<(u64, u64)> {
     .Some((plus, minus))
 }
 
-priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool) {
+priv fn parse_diff(title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore>) -> FeedDiff {
     let diff = FeedDiff { title: single(title), peer, inline }
+    let seen = std.Set.new<str>()
     for line in terminal.sanitize(text).split("\n") {
         if line.is_empty() { continue }
         if diff_stats(line) is .Some((plus, minus)) {
             diff.plus = diff.plus.saturating_add(plus)
             diff.minus = diff.minus.saturating_add(minus)
+            let key = line[0..(line.rfind(" +") ?? continue)]
+            let path = key[2..key.len()]
+            let file = FileFold { heading: line.clone(), path: path.clone() }
+            if !diff.files.is_empty() {
+                let previous = diff.files[diff.files.len()-1].heading
+                if previous == "Shared: $path" || previous == "External: $path" || previous == "Unknown: $path" {
+                    file.notice = previous[0..(previous.find(":") ?? 0)].clone()
+                    diff.files.truncate(diff.files.len()-1)
+                }
+            }
+            if !peer && valid_edit_path(path) && seen.insert(key.clone()) && actions.get_cloned_str(key) is .Some(a) &&
+                a.path == path && a.status == key[0..1] && a.local_only == !file.notice.is_empty() &&
+                (diff.turn.is_empty() || diff.turn == a.turn) {
+                diff.turn = a.turn.clone()
+                file.action = .Some(a)
+            }
+            diff.files.push(move file)
         } else if !diff.files.is_empty() && !line.starts_with("Peer ") && !line.starts_with("Ignored: ") &&
             !line.starts_with("Shared: ") && !line.starts_with("External: ") && !line.starts_with("Unknown: ") {
             let i = diff.files.len() - 1
             if !diff.files[i].body.is_empty() { diff.files[i].body.push("\n") }
             diff.files[i].body.push(line)
-            continue
-        }
-        diff.files.push(FileFold { heading: line.clone() })
+        } else { diff.files.push(FileFold { heading: line.clone() }) }
     }
-    if diff.files.is_empty() { return }
     diff.expanded = inline || diff.files.len() <= 3
+    diff
+}
+
+priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore> = Map.new()) {
+    let diff = parse_diff(title, text, peer, inline, actions)
+    if diff.files.is_empty() { return }
     let index = feed.diffs.len()
     feed.lines.push(.Patch { index })
     feed.diffs.push(move diff)
+}
+
+priv fn reject_files(mut diff: FeedDiff, event: Rejection, mut next: Option<FileFold>) {
+    if diff.peer || diff.turn != event.turn { return }
+    if !diff.inline && next.take() is .Some(revision) {
+        let found = false
+        for i in 0..diff.files.len() {
+            if diff.files[i].path != revision.path { continue }
+            revision.expanded = diff.files[i].expanded
+            diff.files[i] = revision.clone()
+            found = true
+            break
+        }
+        if !found { diff.files.push(revision) }
+    } else {
+        for i in 0..diff.files.len() {
+            let a = diff.files[i].action ?? continue
+            if event.path is .Some(path) && path != a.path { continue }
+            if event.command is .Some(before) && before != a.before { continue }
+            diff.files[i].action = .None
+            diff.files[i].rejected = true
+        }
+    }
+    diff.plus = 0
+    diff.minus = 0
+    for file in diff.files {
+        if file.rejected { continue }
+        if diff_stats(file.heading) is .Some((plus, minus)) {
+            diff.plus = diff.plus.saturating_add(plus)
+            diff.minus = diff.minus.saturating_add(minus)
+        }
+    }
+}
+
+/// ui/chat/feed/fold/updates.rs::reject. A command may have originally
+/// cancelled out an earlier edit, leaving no net diff to update in place.
+priv fn feed_rejection(mut feed: ChatFeed, event: Rejection, patch: InlineDiff) {
+    let next: Option<FileFold> = .None
+    if !patch.text.is_empty() {
+        let revised = parse_diff("Turn edits", patch.text, false, false, patch.actions)
+        if revised.files.len() != 1 || event.path != .Some(revised.files[0].path.clone()) { return }
+        next = (try revised.files.pop()).ok()
+    }
+    for i in 0..feed.diffs.len() { reject_files(mut feed.diffs[i], event, mut next) }
+    if next is .Some(_) { feed_diff(mut feed, "Turn edits", patch.text, false, false, patch.actions) }
 }
 
 priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>) {
@@ -72,7 +143,16 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
             let file = diff.files[i]
             let arrow = if file.body.is_empty() { " " } else if file.expanded { "▾" } else { "▸" }
             if !file.body.is_empty() { hits.push(FeedHit { row: rows.len(), index, action: .File { file: i } }) }
-            rows.push(" $edge $arrow ${file.heading}")
+            let prefix = if file.notice.is_empty() { "" } else { "${file.notice}: " }
+            let line = " $edge $arrow $prefix${file.heading}"
+            let label = if file.rejected { "Rejected" } else if file.action is .Some(a) {
+                if a.local_only && width > 26 { "Undo ours" } else { "Undo" }
+            } else { "" }
+            if !label.is_empty() && width >= label.len() + 12 {
+                let col = width - label.len() - 2
+                hits.push(FeedHit { row: rows.len(), index, action: .Restore { file: i, col, length: label.len() } })
+                rows.push("${grid_fit(line, col - 1, false)} $label")
+            } else { rows.push(line) }
             if file.expanded {
                 let start = rows.len()
                 chat_tail(file.body, std.num.max(1u64, width.saturating_sub(5)), mut rows)

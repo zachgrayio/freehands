@@ -98,9 +98,18 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
                 "user" => feed_prompt(mut feed, entry.text)
                 "assistant" => feed_push(mut feed, entry.text.clone())
                 "peer_diff" | "inline_diff" | "diff" => {
-                    if patch(saved.record.dir, entry.text) is .Some((summary, text)) {
-                        feed_diff(mut feed, summary, text, entry.role == "peer_diff", entry.role == "inline_diff")
+                    let peer = entry.role == "peer_diff"
+                    if saved_patch(saved.record.dir, entry.text, !peer) is .Some((summary, diff)) {
+                        feed_diff(mut feed, summary, diff.text, peer, entry.role == "inline_diff", diff.actions)
                     } else { feed_push(mut feed, "Saved diff unavailable") }
+                }
+                "rejected" => {
+                    if (try std.json.decode<Rejection>(entry.text)).ok() is .Some(event) { feed_rejection(mut feed, event, InlineDiff {}) }
+                }
+                "revised_diff" => {
+                    if saved_patch(saved.record.dir, entry.text, true) is .Some((json, diff)) && (try std.json.decode<Rejection>(json)).ok() is .Some(event) {
+                        feed_rejection(mut feed, event, diff)
+                    } else { feed_push(mut feed, "Saved diff revision unavailable") }
                 }
                 "tool" => {
                     let tool = historical_tool(entry)
@@ -290,7 +299,8 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if s.undo.take() is .Some(dialog) {
         let page = dialog
         if undo_input(mut page, ev) is .Some(yes) {
-            undo_choice(mut e, mut s, move page, yes) catch { std.sys.IoError { path, .. } => { s.notice = path } }
+            let file = page.request is .File { .. }
+            undo_choice(mut e, mut s, move page, yes) catch { std.sys.IoError { path, .. } => { s.notice = if file { "Undo refused: $path" } else { path } } }
         } else { s.undo = .Some(move page) }
         return .Redraw
     }
@@ -310,6 +320,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if drawer_input(mut s.drawer, ev) { return .Redraw }
         let local = below_drawer(s.drawer, ev)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
+        if select_undo(mut s, local) { return .Redraw }
         if feed_input(mut s.feed, local) { return .Redraw }
     }
     if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {

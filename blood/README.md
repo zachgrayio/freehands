@@ -393,8 +393,11 @@ A missing boundary or open peer cannot grant exclusive restore rights.
 `session/load` reads original blobs, never the current file. Explicit ignored
 writes are metadata only. The shared ACP tests include applying a saved
 command action with the Rust restore engine. The console supports guarded
-whole-turn undo. Selective restore and mixed project Git transitions still
-need parity testing.
+whole-turn undo and put-back. Click **Undo** on a command or turn file to
+reverse that edit only. **Undo ours** is available for mixed text when the
+verified intervals can be separated. Neither action can force an overwrite.
+Revised patches are replayed from the journal after restart. Mixed project
+Git transitions still need parity testing.
 Use a separate profile and workspace, not concurrent agents on a real project.
 
 ## Interactive worksheets

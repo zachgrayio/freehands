@@ -20,7 +20,7 @@ priv struct FeedCell {
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Patch, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
@@ -32,6 +32,7 @@ priv struct ChatFeed {
     priv active: Option<u64> = .None
     priv hits: Vec<FeedHit> = []
     priv scroll: u64 = 0
+    priv visible: u64 = 0
     priv first: u64 = 0
     priv reveal: Option<u64> = .None
     priv jump: Option<u64> = .None
@@ -217,6 +218,7 @@ priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
         }
     }
     f.scroll = std.num.min(tail, f.scroll)
+    f.visible = std.num.min(total, page)
     f.first = tail - f.scroll
     (f.first, total - f.scroll)
 }
@@ -230,6 +232,7 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
             if hit.row != f.first + row.to_u64() { continue }
             let i = hit.index
             match hit.action {
+                .Restore { .. } => continue
                 .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
                 .File { file } => f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
                 .Tasks => f.groups[i].open = !f.groups[i].open

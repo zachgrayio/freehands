@@ -15,7 +15,7 @@ priv fn checkpoint_index(history: Vec<PeerCheckpoint>, start: Option<str>) -> u6
 }
 
 priv fn preview_undo(repo: Snapshots, dir: str, owner: str, start: Option<str> = .None) -> UndoPlan needs {
-    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.os.Libc,
 } fails { std.sys.IoError } {
     let lock = snapshot_lock(repo)?
     defer release(move lock)

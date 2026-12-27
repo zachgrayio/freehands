@@ -8,7 +8,7 @@ priv enum TurnEvent {
     Frame { line: str },
     Branch { cwd: str, label: str },
     Peers { sid: str, cwd: str, view: freehands.peer.PeerView, patches: Vec<PeerPatch> },
-    Inline { title: str, text: str },
+    Inline { title: str, patch: InlineDiff },
     Line { text: str },
     Steering { live: bool, notice: str },
     Steered { text: str },
@@ -20,7 +20,7 @@ priv enum TurnEvent {
     Page { id: u64, page: ContextView },
     Checked { id: u64, status: str },
     Usage { used: u64, size: u64 },
-    Finished { error: str, stopped: bool, final_text: str },
+    Finished { error: str, stopped: bool, final_text: str, patch: InlineDiff },
 }
 
 priv fn emit_live(u: Updates, move event: TurnEvent) fails { ModelError } {

@@ -5,7 +5,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
 } {
     match move msg {
         .Frame { .. } => return .None
-        .Inline { title, text } => feed_diff(mut s.feed, title, text, false, true)
+        .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
         .Branch { cwd, label } => {
             if cwd != s.cwd || s.branch == label { return .None }
             s.branch = label
@@ -46,9 +46,10 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             record_sheet(mut s.sheets[i], move cell, output)
         }
         .Usage { used, size } => s.context = "$used / $size context"
-        .Finished { error, stopped, final_text } => {
+        .Finished { error, stopped, final_text, patch } => {
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_push(mut s.feed, final_text) }
+            if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
             if s.direct.take() is .Some(request) {

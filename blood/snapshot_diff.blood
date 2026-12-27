@@ -1,0 +1,59 @@
+/// src/session/undo/evidence.rs::finish. A turn's net diff is distinct from
+/// the incremental command patches. Unresolved competition suppresses rights,
+/// and suppresses unrelated content even when the path itself is visible.
+namespace freehands
+
+priv fn competitor_claim(peers: Competition, path: str) -> bool {
+    for row in peers.peers { if row.evidence is .Some(e) && claimed_path(e, path) { return true } }
+    false
+}
+
+priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let start = row.evidence.git_base ?? row.commit
+    let parts = snapshot_parts(repo, start, end) ?? return InlineDiff {}
+    let db = transfer_db(repo, start) ?? return InlineDiff {}
+    let diff = InlineDiff {}
+    let patches = Map.new<str, str>()
+    for i in row.evidence.intervals {
+        let wanted = std.Set.new<str>()
+        for (name, owned) in i.paths.entries() {
+            if owned && !eligible(row.evidence, name) && (peers.uncertain || competitor_claim(peers, name)) {
+                let _ = wanted.insert(name.clone())
+            }
+        }
+        if wanted.is_empty() { continue }
+        for part in snapshot_parts(repo, i.before, i.after) ?? continue {
+            if !wanted.contains(part.path) { continue }
+            let text = patches.get_cloned_str(part.path) ?? ""
+            text.push(part.text)
+            patches.put(part.path.clone(), text)
+        }
+    }
+    for part in parts {
+        let path = part.path
+        let ev = row.evidence
+        let owner = ev.ownership.get_cloned_str(path) ?? .Null
+        let local = eligible(ev, path)
+        let peer = field(owner, "Peer")
+        if !peer.is_empty() { diff.text.push("Peer $peer edited $path\n"); continue }
+        let review = !peers.uncertain && ev.version == 1 && ev.git_base is .None && !competitor_claim(peers, path) &&
+            (owner.as_str() == .Some("External") || claimed_path(ev, path))
+        if !local && !ev.display_only.contains(path) {
+            let label = owner.as_str() ?? "Unknown"
+            diff.text.push("$label: $path\n")
+            if !review { diff.text.push(patches.get_cloned_str(path) ?? ""); continue }
+        }
+        diff.text.push(part.text)
+        if !valid_edit_path(path) { continue }
+        let partial = !local && review && part.status == "M" && (try inverse_edits(repo.dir, mut db, ev, end, path)).ok() is .Some(_)
+        if partial { row.evidence.partial.push(path.clone()) }
+        if local || partial {
+            diff.actions.put("${part.status} $path", Restore { local_only: partial, turn: row.commit.clone(), before: start.clone(),
+                after: end.clone(), status: part.status.clone(), path: path.clone() })
+        }
+    }
+    for name in row.ignored { if !row.evidence.ownership.contains_str(name) { diff.text.push("Ignored: $name\n") } }
+    diff
+}

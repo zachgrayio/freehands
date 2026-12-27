@@ -61,12 +61,14 @@ priv fn reverse_paths(mut db: git.object.Store, range: [PeerCheckpoint], only: V
 
 /// Use the same isolated git merge-file as the reference host. A conflict,
 /// binary blob, or type change never permits an automatic overwrite.
-priv fn reverse_merge(mut db: git.object.Store, ours: Option<(git.Oid, u32)>, base: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
-    std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc,
+priv fn reverse_merge(parent: str, mut db: git.object.Store, ours: Option<(git.Oid, u32)>, base: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError, git.Error } {
     let (_, mode) = ours ?? return .None
     if base is .None || theirs is .None { return .None }
-    let dir = std.os.temp_dir(std.sys.temp_dir(), "undo") ?? fail provider_error("Cannot stage merge")
+    let id = std.Uuid.v4() ?? fail provider_error("Cannot stage merge")
+    let dir = child_path(parent, "merge-$id")
+    std.sys.Fs.create_dir(dir)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
     for (name, version) in [("current", ours), ("turn-end", base), ("turn-start", theirs)] {
         let (id, kind) = version ?? return .None
@@ -84,8 +86,8 @@ priv fn reverse_merge(mut db: git.object.Store, ours: Option<(git.Oid, u32)>, ba
     .Some((db.write_blob(out.stdout.view_of())?, mode))
 }
 
-priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerCheckpoint], root: str, name: str) needs {
-    std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc,
+priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerCheckpoint], repo: Snapshots, name: str) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.os.Libc,
 } fails { git.Error, std.sys.IoError } {
     let current = version_at(mut db, plan.now, name)?
     let result = current
@@ -98,7 +100,7 @@ priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerC
         if before == after { continue }
         if row.evidence is .Some(e) && !eligible(e, name) { fail provider_error("Cannot undo across a peer or unverified change to $name") }
         if result == after { result = before; continue }
-        if reverse_merge(mut db, result, after, before)? is .Some(merged) {
+        if reverse_merge(repo.dir, mut db, result, after, before)? is .Some(merged) {
             result = .Some(merged)
             kept = true
             continue
@@ -108,7 +110,7 @@ priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerC
         break
     }
     if current == result { return }
-    let _ = restore_path(root, name, false)?
+    let _ = restore_path(repo.root, name, false)?
     for v in [current, result] {
         if v is .Some((_, mode)) && mode == 0xE000 { fail provider_error("Cannot restore nested Git repository at $name") }
     }
@@ -119,7 +121,7 @@ priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerC
 /// Caller holds the snapshot lock. Read peer history again on confirmation;
 /// it may have changed even if all the workspace bytes still match.
 priv fn undo_plan(repo: Snapshots, owner: str, range: [PeerCheckpoint], only: Vec<str> = []) -> UndoPlan needs {
-    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.os.Libc,
 } fails { std.sys.IoError } {
     if range.is_empty() { fail provider_error("Nothing to undo in this session") }
     let db = transfer_db(repo, range[0].commit)?
@@ -132,7 +134,7 @@ priv fn undo_plan(repo: Snapshots, owner: str, range: [PeerCheckpoint], only: Ve
     let now = snapshot_commit(repo, "before safe restore")?
     let plan = UndoPlan { now, start: range[0].commit.clone(), label: range[0].label.clone() }
     for path in paths {
-        try { reverse_file(mut plan, mut db, range, repo.root, path)? } catch {
+        try { reverse_file(mut plan, mut db, range, repo, path)? } catch {
             std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
             _ => fail provider_error("Invalid snapshot at $path")
         }

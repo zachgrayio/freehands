@@ -2,7 +2,7 @@
 /// second confirmation for overlaps. Never accept a hidden confirmation.
 namespace freehands
 
-priv enum UndoRequest { Turn { plan: UndoPlan, force: bool }, PutBack }
+priv enum UndoRequest { File { action: Restore }, Turn { plan: UndoPlan, force: bool }, PutBack }
 priv struct UndoDialog {
     priv request: UndoRequest
     priv title: str
@@ -29,9 +29,48 @@ priv fn listed_files(paths: Vec<str>) -> str {
 
 priv fn file_count(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
 
-priv fn reject_turn(r: Recording, mut s: Chat, start: str) needs { std.sys.Clock, std.sys.Fs } {
-    let text = "{\"turn\":${std.json.encode(start)},\"path\":null,\"command\":null}"
-    append_row(r, DisplayRow { ts: now_ms() / 1000, role: "rejected", text }) ?? { s.notice = "Undone, but could not save status" }
+priv fn save_rejection(r: Recording, mut s: Chat, revision: UndoRevision) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let text = std.json.encode(revision.event)
+    if revision.remaining.text.is_empty() {
+        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "rejected", text }) ?? { s.notice = "Undone, but could not save status" }
+    } else {
+        save_diff(r, revision.remaining, text, false, "revised_diff") ?? { s.notice = "Undone, but could not save status" }
+    }
+    feed_rejection(mut s.feed, revision.event, revision.remaining)
+}
+
+priv fn reject_turn(r: Recording, mut s: Chat, start: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    save_rejection(r, mut s, UndoRevision { event: Rejection { turn: start.clone() } })
+}
+
+priv fn file_dialog(action: Restore, inline: bool) -> UndoDialog {
+    let title = if inline { "Undo command change?" } else { "Undo turn change?" }
+    let detail = if action.local_only { "Undo only verified edits from this turn; keep other changes" } else {
+        match action.status {
+            "A" => "Remove added file (keep recovery copy)"
+            "D" => "Restore deleted file"
+            _ => "Restore previous contents"
+        }
+    }
+    UndoDialog { request: .File { action: action.clone() }, title, detail, files: action.path.clone() }
+}
+
+/// Only offer the modal for a visible button on an idle, intact lane. The
+/// initial mouse release cannot confirm the newly opened dialog.
+priv fn select_undo(mut s: Chat, ev: terminal.Event) -> bool {
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col: x, .. } {
+        if row.to_u64() >= s.feed.visible { return false }
+        for hit in s.feed.hits {
+            if hit.row != s.feed.first + row.to_u64() { continue }
+            if hit.action is .Restore { file, col, length } && x.to_u64() >= col && x.to_u64() < col + length {
+                let diff = s.feed.diffs[hit.index]
+                let action = diff.files[file].action ?? return true
+                if !s.relocate_failed && s.started is .None { s.undo = .Some(file_dialog(action, diff.inline)) }
+                return true
+            }
+        }
+    }
+    false
 }
 
 priv fn begin_undo(mut e: Dispatcher, mut s: Chat, offer: bool = true) needs {
@@ -66,7 +105,8 @@ priv fn confirmed_restore(mut lane: Lane, mut s: Chat, req: UndoRequest) needs {
     std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
     let repo = snapshots(lane.record, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
-    let paths = match req {
+    let paths: Vec<str> = match req {
+        .File { action } => [action.path.clone()]
         .Turn { plan, .. } => undo_files(plan)
         .PutBack => (s.recovery ?? fail provider_error("Missing recovery snapshot")).paths.clone()
     }
@@ -77,6 +117,12 @@ priv fn confirmed_restore(mut lane: Lane, mut s: Chat, req: UndoRequest) needs {
     let files = listed_files(paths)
     let count = file_count(paths.len())
     match req {
+        .File { action } => {
+            let revision = restore_file(repo, lane.record.dir, lane.record.meta.id, action)?
+            lane.books.notes.push("[harness] the user undid the file changes to ${action.path}.")
+            s.notice = "File change undone"
+            save_rejection(lane.record, mut s, revision)
+        }
         .Turn { plan, force } => {
             s.recovery = undo_turn(repo, lane.record.dir, lane.record.meta.id, plan, force)?
             reject_turn(lane.record, mut s, plan.start)
@@ -104,7 +150,10 @@ priv fn undo_choice(mut e: Dispatcher, mut s: Chat, move dialog: UndoDialog, yes
             s.undo = .Some(UndoDialog { request: .Turn { plan: plan.clone(), force: true }, title: "Overwrite later edits?", detail, files: listed_files(plan.conflicts) })
             return
         }
-    } else if !yes { begin_undo(mut e, mut s, false)?; return }
+    } else if !yes {
+        if dialog.request is .PutBack { begin_undo(mut e, mut s, false)? }
+        return
+    }
     let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
     defer e.ready.push_linear(move lane)
     confirmed_restore(mut lane, mut s, dialog.request)?
@@ -115,7 +164,8 @@ priv fn draw_undo(mut d: UndoDialog, theme: str, mut v: tui.View<TurnEvent>) {
     let width = std.num.min(62u64, v.width().to_u64())
     let lines: Vec<str> = []
     let wrap = std.num.max(1u64, width.saturating_sub(4))
-    for text in [d.detail.clone(), d.files.clone(), "", "This may include external edits."] { chat_tail(single(text), wrap, mut lines) }
+    let note = if d.request is .File { action } && action.local_only { "If edits overlap, nothing will be restored." } else { "This may include external edits." }
+    for text in [d.detail.clone(), d.files.clone(), "", note] { chat_tail(single(text), wrap, mut lines) }
     let visible = width >= 26 && lines.len()+3 <= v.height().to_u64()
     let buttons: Option<u64> = if visible { .Some(lines.len()+2) } else { .None }
     if buttons != d.buttons { d.pressed = .None }

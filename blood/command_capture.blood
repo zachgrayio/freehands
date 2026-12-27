@@ -138,11 +138,12 @@ priv fn command_patch(raw: str) -> Vec<PatchPart> fails { std.sys.IoError } {
     parts
 }
 
-priv fn snapshot_parts(s: Snapshots, before: str, after: str) -> Vec<PatchPart> needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") -> Vec<PatchPart> needs { std.sys.Process } fails { std.sys.IoError } {
     for oid in [before.clone(), after.clone()] { let _ = git.Oid.parse(oid) ?? fail std.sys.io(.Invalid, "Invalid checkpoint") }
-    let raw = snapshot_git(s, ["--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
-        "--no-ext-diff", "--no-textconv", "--unified=3", before.clone(), after.clone(), "--"])?
-    command_patch(raw)?
+    let args: Vec<str> = ["--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--unified=3", before.clone(), after.clone(), "--"]
+    if !only.is_empty() { args.push(only.clone()) }
+    command_patch(snapshot_git(s, args)?)?
 }
 
 priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
@@ -207,14 +208,14 @@ priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<
     capture
 }
 
-priv fn save_diff(r: Recording, patch: InlineDiff, title: str, peer: bool) needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn save_diff(r: Recording, patch: InlineDiff, title: str, peer: bool, kind: str = "inline_diff") needs { std.sys.Random, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "diff id")
     let file = std.path.join(r.dir, "outputs/diff-$id.patch")
     let fd = std.sys.Fs.open(file, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, "[${std.json.encode(title)},${std.json.encode(patch.actions)}]\n")?
     std.sys.Fs.write_all(fd, patch.text)?
-    let role = if peer { "peer_diff" } else { "inline_diff" }
+    let role = if peer { "peer_diff" } else { kind.clone() }
     append_row(r, DisplayRow { role, text: id.text(), ts: now_ms() / 1000 })?
 }
 
@@ -222,5 +223,5 @@ priv fn save_inline(r: Recording, jobs: Jobs, patch: InlineDiff, title: str = "W
     std.sys.Random, std.sys.Fs, std.sys.Clock,
 } fails { std.sys.IoError, ModelError } {
     save_diff(r, patch, title, false)?
-    if jobs.editor is .Some(u) && u.console { emit_live(u, .Inline { title: title.clone(), text: patch.text.clone() })? }
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Inline { title: title.clone(), patch: patch.clone() })? }
 }

@@ -1,0 +1,160 @@
+/// src/session/undo/restore/selective.rs. The inverse is applied twice:
+/// to the workspace and separately to the recorded end of the turn. Only
+/// the latter is reachable via refs/freehand/undo, never later editor saves.
+namespace freehands
+
+@derive(std.Json)
+priv struct Rejection {
+    priv turn: str
+    priv path: Option<str> = .None
+    priv command: Option<str> = .None
+}
+
+priv struct UndoRevision {
+    priv event: Rejection
+    priv remaining: InlineDiff = InlineDiff {}
+}
+
+priv fn check_boundary(repo: Snapshots, row: PeerCheckpoint, action: Restore, end: str, mut db: git.object.Store) -> bool needs {
+    std.sys.Fs, std.sys.Process,
+} fails { std.sys.IoError } {
+    if !valid_edit_path(action.path) { fail provider_error("Invalid workspace path") }
+    for id in [row.commit.clone(), end.clone(), action.before.clone(), action.after.clone()] {
+        let _ = git.Oid.parse(id) ?? fail provider_error("Invalid checkpoint ID")
+    }
+    let summary = action.before == baseline(row)
+    if !summary {
+        for (a, b) in [(row.commit.clone(), action.before.clone()), (action.before.clone(), action.after.clone())] {
+            let _ = snapshot_git(repo, ["merge-base", "--is-ancestor", a.clone(), b.clone()]) ?? fail provider_error("Command is outside its turn")
+        }
+    }
+    if !summary || action.after != end {
+        let _ = snapshot_git(repo, ["merge-base", "--is-ancestor", action.after.clone(), end.clone()]) ?? fail provider_error("Command is outside its turn")
+        if summary {
+            let a = version_at(mut db, action.after, action.path) ?? fail provider_error("Missing file version")
+            let b = version_at(mut db, end, action.path) ?? fail provider_error("Missing file version")
+            if a != b { fail provider_error("Turn changes have been revised") }
+        }
+    }
+    summary
+}
+
+priv fn revised_file(repo: Snapshots, mut db: git.object.Store, a: Restore, end: str) -> Option<(git.Oid, u32)> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    let before = version_at(mut db, a.before, a.path)?
+    if a.before == a.turn { return before }
+    let recorded = version_at(mut db, end, a.path)?
+    let after = version_at(mut db, a.after, a.path)?
+    if recorded == after { return before }
+    let merged = reverse_merge(repo.dir, mut db, recorded, after, before)? ?? fail provider_error("Cannot separate this edit from later changes in the turn")
+    .Some(merged)
+}
+
+/// Use a private, disposable index even though we hold the snapshot lock.
+/// The main index must continue to describe the preflight snapshot.
+priv fn revise(repo: Snapshots, turn: str, end: str, path: str, file: Option<(git.Oid, u32)>) -> str needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let stage = std.os.temp_dir(std.sys.temp_dir(), "revise") ?? fail provider_error("Cannot stage revision")
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let indexed = repo.clone()
+    let index = child_path(stage, "index")
+    indexed.env.push("GIT_INDEX_FILE=$index")
+    let _ = snapshot_git(indexed, ["read-tree", end.clone()])?
+    if file is .Some((id, mode)) {
+        let bits = match mode { 0x81A4 => "100644", 0x81ED => "100755", 0xA000 => "120000", _ => fail provider_error("Invalid file mode") }
+        let _ = snapshot_git(indexed, ["update-index", "--add", "--cacheinfo", bits, id.to_hex(), path.clone()])?
+    } else { let _ = snapshot_git(indexed, ["update-index", "--force-remove", "--", path.clone()])? }
+    let tree = snapshot_git(indexed, ["write-tree"])?.trim()
+    let result = snapshot_git(repo, ["commit-tree", tree, "-p", end.clone(), "-m", "after file undo"])?.trim()
+    let _ = snapshot_git(repo, ["update-ref", "refs/freehand/undo/$turn", result.clone()])?
+    result
+}
+
+priv fn revised_diff(repo: Snapshots, a: Restore, row: PeerCheckpoint, revised: str, summary: bool) -> UndoRevision needs { std.sys.Process } fails { std.sys.IoError } {
+    let update = UndoRevision { event: Rejection { turn: a.turn.clone(), path: .Some(a.path.clone()) } }
+    if summary && !a.local_only { return update }
+    let start = baseline(row)
+    for part in snapshot_parts(repo, start, revised, a.path)? {
+        if part.path != a.path { fail provider_error("Unexpected path in revised diff") }
+        if a.local_only { update.remaining.text.push("External: ${a.path}\n") }
+        else {
+            update.event.command = .Some(a.before.clone())
+            let next = Restore { turn: a.turn.clone(), before: start.clone(), after: revised.clone(), status: part.status.clone(), path: a.path.clone() }
+            update.remaining.actions.put("${part.status} ${a.path}", next)
+        }
+        update.remaining.text.push(part.text)
+    }
+    update
+}
+
+priv fn revision_index(bytes: [u8], at: u64, a: Restore, revised: str) -> str fails { std.sys.IoError } {
+    let rows = std.json.decode_bytes<Vec<std.json.Value>>(bytes) ?? fail provider_error("Invalid snapshot index")
+    let row = replace_key(rows[at], "end", .Some(.Str { value: revised.clone() }))
+    if a.local_only {
+        let evidence = row.get("evidence") ?? fail provider_error("Missing evidence")
+        let saved = evidence.get("partial") ?? fail provider_error("Missing partial paths")
+        let paths = std.json.decode<Vec<str>>(std.json.encode(saved)) ?? fail provider_error("Invalid partial paths")
+        let kept: Vec<str> = []
+        for name in paths { if name != a.path { kept.push(name.clone()) } }
+        let entries: Option<std.json.Value> = if kept.is_empty() { .None } else { .Some(std.json.Value.parse(std.json.encode(kept)) ?? fail provider_error("Invalid partial paths")) }
+        row = replace_key(row, "evidence", .Some(replace_key(evidence, "partial", entries)))
+    }
+    rows[at] = move row
+    let text = std.json.format_pretty(std.json.encode(rows)) ?? fail provider_error("Cannot encode snapshot index")
+    if text.len() > 64 << 20 { fail provider_error("Snapshot index too large") }
+    text
+}
+
+priv fn selective_plan(repo: Snapshots, owner: str, row: PeerCheckpoint, action: Restore, end: str, summary: bool, mut db: git.object.Store) -> (UndoPlan, Option<(git.Oid, u32)>) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    if action.local_only {
+        if !summary || action.status != "M" { fail provider_error("Invalid partial undo checkpoint") }
+        let (plan, file) = partial_plan(repo, owner, row, action.path, mut db)?
+        return (plan, .Some(file))
+    }
+    let range = row.clone()
+    range.commit = action.before.clone()
+    range.end = .Some(action.after.clone())
+    if range.evidence.take() is .Some(ev) { ev.git_base = .None; range.evidence = .Some(ev) }
+    let plan = undo_plan(repo, owner, [range], [action.path.clone()])?
+    if plan.steps.is_empty() { fail provider_error("File already restored") }
+    if !plan.conflicts.is_empty() { fail provider_error("${action.path} changed in the same places. Nothing was restored.") }
+    (plan, revised_file(repo, mut db, action, end)?)
+}
+
+priv fn restore_file(repo: Snapshots, dir: str, owner: str, action: Restore) -> UndoRevision needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let path = child_path(dir, "snapshots.json")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+    let history = std.json.decode_bytes<Vec<PeerCheckpoint>>(bytes.view_of()) ?? fail provider_error("Invalid snapshot index")
+    let at = checkpoint_index(history, .Some(action.turn.clone()))?
+    let row = history[at]
+    let end = row.end ?? fail provider_error("No recorded turn end")
+    let db = transfer_db(repo, row.commit)?
+    let summary = check_boundary(repo, row, action, end, mut db)?
+    let (plan, file) = try { selective_plan(repo, owner, row, action, end, summary, mut db)? } catch {
+        std.sys.IoError { kind, path: reason } => fail std.sys.io(kind, reason)
+        _ => fail provider_error("Invalid snapshot tree")
+    }
+    let revised = revise(repo, row.commit, end, action.path, file)?
+    let report = revised_diff(repo, action, row, revised, summary)?
+    let text = revision_index(bytes.view_of(), at, action, revised)?
+    apply_inverse(repo, plan, false, mut db)?
+    try {
+        let current = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+        if std.crypto.sha256(current.view_of()) != std.crypto.sha256(bytes.view_of()) { fail provider_error("Snapshot history changed") }
+        std.sys.Fs.write_atomic(path, text)?
+    } catch {
+        std.sys.IoError { kind, path: reason } => {
+            if compensate(repo.root, plan.steps, plan.steps.len(), mut db).is_empty() { fail std.sys.io(kind, reason) }
+            fail std.sys.io(kind, "$reason; incomplete rollback; recovery snapshot ${plan.now}")
+        }
+    }
+    report
+}
