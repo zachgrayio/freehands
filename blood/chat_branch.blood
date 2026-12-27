@@ -20,11 +20,29 @@ priv fn branch_label(repo: git.Repo) -> str needs { std.sys.Fs } {
     if repo.git_dir == repo.common_dir { name } else { "wt: $name" }
 }
 
+/// A failed subscription must not leave a stale branch label indefinitely.
+/// Read only this checkout's HEAD, and only wake the UI on changes. Use
+/// the same cancellation channel as the event-driven path, not a timer task.
+priv fn poll_branch(t: BranchTask) needs { std.sys.Fs, std.sys.Clock } {
+    let sent: Option<str> = .None
+    while !t.stop.is_closed() {
+        let label = branch_label(t.repo)
+        if sent != .Some(label.clone()) {
+            match t.output.try_send(.Branch { cwd: t.cwd.clone(), label: label.clone() }) {
+                .Ok => sent = .Some(label)
+                .Err(.Closed { .. }) => return
+                .Err(.Full { .. }) => ()
+            }
+        }
+        if !(t.stop.recv_timeout(1_000_000_000) is .Err(.Timeout)) { return }
+    }
+}
+
 priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
     defer discard_branch(move t)
-    let w = watch.Watch.open(watch.Config { ignore: ["*/"], gitignore: false, coalesce_ms: 0 }) ?? return
+    let w = watch.Watch.open(watch.Config { ignore: ["*/"], gitignore: false, coalesce_ms: 0 }) ?? { poll_branch(t); return }
     defer watch.Watch.close(move w)
-    let _ = w.attach(t.repo.git_dir) ?? return
+    let _ = w.attach(t.repo.git_dir) ?? { poll_branch(t); return }
     // Re-read after subscribing to cover a rename during startup. A full
     // inbox must never strand the owner on session switch or shutdown.
     let events: Vec<watch.Event> = []
@@ -44,7 +62,7 @@ priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.s
         if !(t.stop.recv_timeout(50_000_000) is .Err(.Timeout)) { return }
         events.clear()
         overflow.clear()
-        let _ = w.next_batch(mut events, 0) ?? return
+        let _ = w.next_batch(mut events, 0) ?? { poll_branch(t); return }
         if w.take_overflow(mut overflow) != 0 { dirty = true }
         for ev in events {
             if ev.path == "HEAD" || ev.path.ends_with("/HEAD") || ev.path.ends_with("\\HEAD") { dirty = true; break }
