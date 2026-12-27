@@ -86,7 +86,7 @@ priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<b
         let choice = if trusted { "trusted" } else { "untrusted" }
         cfg = replace_key(cfg, "projects", .Some(replace_key(projects, folder.root, .Some(.Str { value: choice }))))
     }
-    let next = Chat { cwd: dir.clone(), folder, notebook: s.notebook, theme: configured_theme(cfg) }
+    folder.trusted = .Some(trusted)
     let opts = e.defaults.options.clone()
     let m = e.ready.view_linear()[0].record.meta.clone()
     opts.model = m.model.clone()
@@ -95,13 +95,7 @@ priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<b
     if mode != m.mode && !plan(e.defaults.home, e.defaults.endpoint, opts.auth, mode)? { let _ = api_key(e.defaults.endpoint)? }
     opts.memory = if mode == .Api { "api" } else { "self" }
     let modes = route(opts, cfg, registry(e.defaults.home)?)?
-    modes.interactive = true
-    let previous = std.mem.replace(mut e.defaults.modes, modes)
-    let original = std.mem.replace(mut e.defaults.options, opts)
-    let old_cfg = std.mem.replace(mut e.defaults.cfg, cfg)
-    errdefer { e.defaults.modes = previous; e.defaults.options = original; e.defaults.cfg = old_cfg }
-    open_chat(mut e, mut next, trusted)?
-    s = next
+    prepare_chat(mut e, mut s, move modes, .Session { cwd: dir.clone(), folder, trusted, resume: .None, options: opts, cfg })?
 }
 
 priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) needs {

@@ -163,7 +163,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
         .Invalid { text } => return (text.clone(), -1)
         .Help { index } => {
             let p = modes.modes[index]
-            let instructions = provider_instructions(p, r.dir, jobs.env, jobs.peering.client is .None) ?? fail ModelError.Worker
+            let instructions = provider_instructions(modes, p, r.dir, jobs.env, jobs.peering.client is .None) ?? fail ModelError.Worker
             row.output = instructions.replace("Your only tool is", "This provider is")
             row.text = "${provider_label(p)} provider help"
             row.command = "help ${p.name}"
@@ -487,6 +487,15 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { freehands.peer.Iox, 
         o.tool = row.code_mode.clone() ?? ""
     }
     let modes = route(o, cfg, registry(home)?)?
+    if options.command != .Tui && modes.auto {
+        let stop = std.sync.Channel.new<()>(1)
+        defer std.sync.Channel.release(move stop)
+        let receiver = stop.with_receiver(|r| r.share())
+        defer std.sync.Receiver.release(move receiver)
+        let scratch = std.os.temp_dir(std.sys.temp_dir(), "check") ?? fail provider_error("Temporary probe directory unavailable")
+        defer { let _ = (try std.sys.Fs.remove_tree(scratch)).ok() }
+        modes = prepare_route(move modes, scratch, std.sys.Env.vars(), false, receiver)?
+    }
     modes.peered = o.peer
     if o.parallel_reads is .None {
         if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {

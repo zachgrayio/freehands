@@ -29,6 +29,9 @@ priv struct ExecOptions {
 }
 
 priv struct Route {
+    priv bundled_cpp: bool = false
+    priv strict: bool = false
+    priv prompts: Map<str, Prompt> = Map.new()
     priv modes: Vec<Plugin> = []
     priv warnings: Vec<str> = []
     priv interactive: bool = false
@@ -73,6 +76,7 @@ priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>
     }
     let r = Route { auto: tool == "auto" }
     let required = strict || list is .Some(_) || !r.auto
+    r.strict = required
     let seen: Vec<str> = []
     for name in names {
         if name == "auto" || seen.contains(name) {
@@ -82,7 +86,11 @@ priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>
         seen.push(name.clone())
         let before = r.modes.len()
         for e in entries {
-            if e.mode.name == name && !e.pending { r.modes.push(e.mode.clone()); break }
+            if e.mode.name == name && !e.pending {
+                if name == "cpp" { r.bundled_cpp = e.bundled }
+                r.modes.push(e.mode.clone())
+                break
+            }
         }
         if r.modes.len() == before {
             if required { fail provider_error("Code mode not installed: $name") }
@@ -149,7 +157,11 @@ priv fn tool_schema(p: Plugin, auto: bool, interactive: bool = false, editing: b
     tool.finish()
 }
 
-priv fn provider_instructions(p: Plugin, dir: str, env: Vec<(str, str)>, allow_jobs: bool = true) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+priv fn provider_instructions(r: Route, p: Plugin, dir: str, env: Vec<(str, str)>, allow_jobs: bool = true) -> str needs { std.sys.Clock, std.sys.Process, std.os.Libc } fails { WireError } {
+    if r.prompts.get_cloned_str(p.name) is .Some(saved) {
+        if allow_jobs && !saved.jobs.is_empty() { return "${saved.instructions}\n${saved.jobs}" }
+        return saved.instructions
+    }
     let child = launch_worker(p, dir, dir, env, 10, false, false)?
     defer std.sys.IoChild.abort(move child)
     let end = std.sys.Clock.now().saturating_add(10_000_000_000)
@@ -168,7 +180,7 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode, allow_
         }
         text
     } else if command_only(r) { "Tool: ${r.modes[0].name}." }
-    else { provider_instructions(r.modes[0], dir, env, allow_jobs)? }
+    else { provider_instructions(r, r.modes[0], dir, env, allow_jobs)? }
     if mode == .Api { return "You are a coding assistant. When done, answer without a tool call.\n\n$tool" }
     // Expand only template slots, never braces in a path or provider text.
     let parts = prompt_template.split("{tool}")

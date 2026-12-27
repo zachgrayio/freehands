@@ -83,7 +83,7 @@ priv fn save_preferences(home: str, original: std.json.Value, cfg: std.json.Valu
 }
 
 priv fn apply_preferences(mut e: Dispatcher, mut s: Chat, page: Preferences) needs {
-    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
+    std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
 } fails { std.sys.IoError } {
     let cfg = std.json.Value.parse(page.json.text()) ?? fail provider_error("Invalid JSON")
     let entries = registry(e.defaults.home)?
@@ -97,22 +97,20 @@ priv fn apply_preferences(mut e: Dispatcher, mut s: Chat, page: Preferences) nee
         }
     }
     validate_preferences(cfg, entries)?
-    let next: Option<Route> = .None
     if e.defaults.modes.auto && !pinned_auto(e.defaults.options) && std.json.encode(page.original.get("auto_providers") ?? .Null) != std.json.encode(cfg.get("auto_providers") ?? .Null) {
-        next = .Some(route(ExecOptions { tool: "auto" }, cfg, entries, true)?)
+        let modes = route(ExecOptions { tool: "auto" }, cfg, entries, true)?
+        prepare_chat(mut e, mut s, move modes, .Settings { cfg })?
+        s.preferences = .Some(page.clone())
+        return
     }
     save_preferences(e.defaults.home, page.original, cfg)?
     s.theme = configured_theme(cfg)
     s.notice = "Settings applied"
-    if next is .Some(_) {
-        s.pending_auto = next
-        if s.started is .Some(_) { s.notice = "Auto providers will update after this turn" }
-        else { commit_auto(mut e, mut s) }
-    }
+
 }
 
 priv fn preferences_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
-    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
+    std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
 } {
     let p = s.preferences.take() ?? return .None
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {

@@ -1,0 +1,110 @@
+/// src/shell/plugin.rs::auto_providers. Validate prompt descriptors before
+/// advertising tools. Only the bundled C++ worker needs a full SDK probe
+/// during Auto startup. A deliberate single-mode switch always checks it.
+namespace freehands
+
+priv linear struct ProviderProbe {
+    priv mode: Plugin
+    priv root: str
+    priv env: Vec<(str, str)>
+    priv handshake: bool
+    priv cancel: std.sync.Receiver<()>
+}
+
+priv fn probe_frame(t: ProviderProbe, mut child: std.sys.IoChild, body: str, deadline: u64) -> std.json.Value needs { std.sys.Clock } fails { std.sys.IoError } {
+    let response = exchange(mut child, body, deadline, { => t.cancel.is_closed() }) catch {
+        reason => fail provider_error("Code mode startup: $reason")
+    }
+    if field(response, "type") == "error" { fail provider_error(single(clipped(field(response, "message"), 8192))) }
+    response
+}
+
+priv fn provider_probe(t: ProviderProbe) -> Prompt needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let p = t.mode
+    let dir = child_path(t.root, p.name)
+    std.sys.Fs.create_dir(dir)?
+    defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    let prompt = {
+        let child = launch_worker(p, dir, dir, t.env, 10, false, false) ?? fail provider_error("Cannot start worker")
+        defer std.sys.IoChild.abort(move child)
+        let reply = probe_frame(t, mut child, r#"{"type":"prompt","protocol":1}"#, std.sys.Clock.now().saturating_add(10_000_000_000))?
+        prompt_response(p, reply) ?? fail provider_error("Invalid code mode prompt")
+    }
+    if t.handshake {
+        for draft in [false, true] {
+            if t.cancel.is_closed() { fail provider_error("Interrupted") }
+            if draft && !p.capabilities.diagnostics { break }
+            let seconds = if draft { 10u64 } else { std.num.clamp(p.startup_timeout_s, 1, 60) }
+            let end = std.sys.Clock.now().saturating_add(seconds * 1_000_000_000)
+            let child = launch_worker(p, dir, dir, t.env, seconds, false, false) ?? fail provider_error("Cannot start worker")
+            defer std.sys.IoChild.abort(move child)
+            let body = if draft { r#"{"type":"initialize","protocol":1,"check_only":true}"# } else { r#"{"type":"initialize","protocol":1}"# }
+            let reply = probe_frame(t, mut child, body, end)?
+            let _ = ready_response(p, reply) ?? fail provider_error("Code mode registration mismatch")
+            if draft {
+                let report = probe_frame(t, mut child, r#"{"type":"check","code":""}"#, end)?
+                let _ = diagnostics("", report) ?? fail provider_error("Invalid draft diagnostics")
+            }
+        }
+    }
+    prompt
+}
+
+priv fn run_probe(move t: ProviderProbe) -> Result<Prompt, std.sys.IoError> needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process } {
+    defer { let ProviderProbe { cancel, .. } = move t; std.sync.Receiver.release(move cancel) }
+    try provider_probe(t)
+}
+
+/// Buffer at most four workers. Consume results in request order even when
+/// different interpreters finish first. Never orphan a thread on failure.
+priv fn prepare_route(move r: Route, root: str, env: Vec<(str,str)>, changing: bool, stop: std.sync.Receiver<()>) -> Route needs {
+    std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads,
+} fails { std.sys.IoError } {
+    let errors: Vec<str> = []
+    let modes: Vec<Plugin> = []
+    let i = 0u64
+    while i < r.modes.len() {
+        if stop.is_closed() { fail provider_error("Interrupted") }
+        let pending = Vec.new_linear<std.sys.Thread<Result<Prompt, std.sys.IoError>>>()
+        let end = std.num.min(i + 4, r.modes.len())
+        let failure = false
+        for j in i..end {
+            let p = r.modes[j]
+            let check = if r.auto { p.name == "cpp" && r.bundled_cpp } else { changing }
+            let cancel = stop.share()
+            let task = ProviderProbe { mode: p.clone(), root: root.clone(), env: env.clone(), handshake: check, cancel: move cancel }
+            match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_probe) {
+                .Ok(worker) => pending.push_linear(move worker)
+                .Err(error) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move error
+                    let ProviderProbe { cancel: unused, .. } = move arg
+                    std.sync.Receiver.release(move unused)
+                    failure = true
+                    break
+                }
+            }
+        }
+        for worker in move pending {
+            let p = r.modes[i]
+            match std.sys.Thread.join(move worker) {
+                .Ok(prompt) => { r.prompts.put(p.name.clone(), prompt); modes.push(p.clone()) }
+                .Err(err) => {
+                    let message = "${p.name}: ${err.path}"
+                    if r.auto && r.bundled_cpp && p.name == "cpp" { r.warnings.push(message) }
+                    else { errors.push(message) }
+                }
+            }
+            i += 1
+        }
+        if failure { fail provider_error("Cannot start provider check") }
+    }
+    if modes.is_empty() {
+        for warning in r.warnings { errors.push(warning.clone()) }
+        let reason = if r.auto { "No usable auto providers. Check auto_providers and installed workers." } else { "Code mode unavailable." }
+        fail provider_error("$reason ${std.text.join(errors, "; ")}")
+    }
+    if r.strict && !errors.is_empty() { fail provider_error("Cannot enable auto providers: ${std.text.join(errors, "; ")}") }
+    for message in move errors { r.warnings.push(move message) }
+    r.modes = modes
+    r
+}

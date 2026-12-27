@@ -1,0 +1,99 @@
+/// src/bin/freehands/ui/chat/{startup,commands/session}.rs. Keep the old
+/// lane, its lock, and its interpreter until preparation succeeds. No trust
+/// decision is inferred from the result of a worker probe.
+namespace freehands
+
+priv enum Activation {
+    Startup,
+    Change,
+    Session { cwd: str, folder: Project, trusted: bool, resume: Option<str>, options: ExecOptions, cfg: std.json.Value },
+    Settings { cfg: std.json.Value },
+}
+
+priv fn prepare_chat(mut e: Dispatcher, mut s: Chat, move r: Route, move action: Activation) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let changing = action is .Change
+    let step = Verification.Prepare { modes: r, env: std.sys.Env.vars(), changing }
+    start_check(mut e, move step)?
+    s.preparing = .Some(action)
+    s.notice = ""
+}
+
+priv fn preparation_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { std.sys.Fs } {
+    if ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 113 { return .Quit }
+        if code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 67 || code == 3) {
+            if move e.checking.take() is .Some(job) { stop_check(move job) }
+            let action = s.preparing.take() ?? return .None
+            if action is .Startup || s.sid.is_empty() { return .Quit }
+            preparation_error(mut s, "Interrupted")
+            return .Redraw
+        }
+    }
+    .None
+}
+
+priv fn preparation_error(mut s: Chat, message: str) {
+    if s.preferences.take() is .Some(page) {
+        let p = page
+        p.message = message.clone()
+        s.preferences = .Some(p)
+    } else { s.notice = message.clone() }
+}
+
+priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move modes: Route) needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock,
+    std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    modes.interactive = true
+    match move action {
+        .Startup => {
+            e.defaults.modes = modes
+            if s.folder.trusted is .Some(trusted) { open_chat(mut e, mut s, trusted)? }
+        }
+        .Change => {
+            let notice = commit_mode(mut e, mut s, move modes)?
+            s.notice = notice
+        }
+        .Session { cwd, folder, trusted, resume, options, cfg } => {
+            let next = Chat { notebook: s.notebook, theme: configured_theme(cfg), cwd, folder, resume }
+            let previous = std.mem.replace(mut e.defaults.modes, modes)
+            let original = std.mem.replace(mut e.defaults.options, options)
+            let old_cfg = std.mem.replace(mut e.defaults.cfg, cfg)
+            errdefer { e.defaults.modes = previous; e.defaults.options = original; e.defaults.cfg = old_cfg }
+            open_chat(mut e, mut next, trusted)?
+            s = next
+        }
+        .Settings { cfg } => {
+            if s.preferences is .Some(page) { save_preferences(e.defaults.home, page.original, cfg)? }
+            else { fail provider_error("Settings closed before apply") }
+            s.preferences = .None
+            s.theme = configured_theme(cfg)
+            s.pending_auto = .Some(modes)
+            if s.started is .Some(_) { s.notice = "Auto providers will update after this turn" }
+            else { commit_auto(mut e, mut s) }
+        }
+    }
+}
+
+priv fn finish_check(mut e: Dispatcher, mut s: Chat, stage: str, error: str, move result: Option<Route>) -> tui.Action needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock,
+    std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if !(e.checking is .Some(job) && job.stage == stage) { return .None }
+    let job = e.checking.take() ?? return .None
+    defer stop_check(move job)
+    if s.preparing.take() is .Some(action) {
+        let first = s.sid.is_empty()
+        let problem = if result is .Some(r) {
+            try { activate(mut e, mut s, move action, move r)?; "" } catch { std.sys.IoError { path, .. } => path }
+        } else { error.clone() }
+        if !problem.is_empty() {
+            if first { s.startup_error = problem; return .Quit }
+            preparation_error(mut s, problem)
+        }
+    } else { finish_install(mut e, mut s, stage, error) }
+    .Redraw
+}

@@ -13,18 +13,13 @@ priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer
         current.notice = ""
         return
     }
-    let next = Chat { notebook: current.notebook, theme: configured_theme(settings), cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
     let options = e.defaults.options.clone()
     if options.tool.is_empty() && options.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
         options.tool = selected.code_mode.clone() ?? ""
     }
     let modes = route(options, settings, registry(e.defaults.home)?)?
-    modes.interactive = true
-    let prior = std.mem.replace(mut e.defaults.modes, modes)
-    let old_cfg = std.mem.replace(mut e.defaults.cfg, settings)
-    errdefer { e.defaults.modes = prior; e.defaults.cfg = old_cfg }
-    open_chat(mut e, mut next, trusted)?
-    current = next
+    let defaults = e.defaults.options.clone()
+    prepare_chat(mut e, mut current, move modes, .Session { cwd: selected.cwd.clone(), folder, trusted, resume: .Some(selected.id.clone()), options: defaults, cfg: settings })?
 }
 
 priv fn chat_usage(m: Meta, window: u64) -> str {

@@ -216,7 +216,7 @@ priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]
             }
             .Close => {
                 if picker.fork { return .Quit }
-                if s.sid.is_empty() && s.folder.trusted is .Some(trusted) { open_chat(mut e, mut s, trusted)? }
+                if s.sid.is_empty() { prepare_chat(mut e, mut s, e.defaults.modes.clone(), .Startup)? }
                 return .Redraw
             }
             .Stay => ()
