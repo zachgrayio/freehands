@@ -2,6 +2,18 @@
 /// dispatcher. Rendering and output delivery never borrow a busy lane.
 namespace freehands
 
+priv linear struct ChatTask {
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+
+priv fn stop_task(move w: ChatTask) {
+    let ChatTask { stop, thread } = move w
+    stop.close()
+    std.sync.Sink.release(move stop)
+    std.sys.Thread.join(move thread)
+}
+
 priv struct Chat {
     priv images: bool = true
     priv theme: str = DEFAULT_THEME
@@ -28,6 +40,7 @@ priv struct Chat {
     priv recovery: Option<UndoRecovery> = .None
     priv sid: str = ""
     priv model: str = ""
+    priv models: Vec<str> = []
     priv sheets: Vec<Sheet> = []
     priv transcript: Option<ContextView> = .None
     priv processes: ProcessPage = ProcessPage {}
@@ -178,6 +191,8 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     s.commands = ctx.commands
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    cancel_discovery(mut e)
+    s.models.clear()
     s.sid = lane.record.meta.id.clone()
     follow_branch(mut e, mut s)
     index_checkout(mut e, mut s)
@@ -281,12 +296,20 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     if s.started is .None && text.starts_with("/") && !e.ready.is_empty_linear() {
         let end = text.find(" ") ?? text.len()
         let name = text[1..end]
-        if builtin(name) {
+        if text == "/model" && s.models.is_empty() {
+            discover_for_chat(mut e, mut s)
+        } else if builtin(name) {
             let args = text[end..text.len].trim()
             let row = "{\"name\":${std.json.encode(name)},\"args\":${std.json.encode(args)}}"
             event_row(e.ready.view_linear()[0].record.dir, "slash_command", row) catch {
                 std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
             }
+        }
+        if text == "/model" || text == "/effort" || text == "/mode" {
+            s.draft.set_text("$text ")
+            suggest_prompt(e, mut s)
+            if s.menu.choices.is_empty() { feed_push(mut s.feed, "No choices available") }
+            return .Redraw
         }
     }
     if page_for_command(text) is .Some(page) {
@@ -437,6 +460,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             if kind != terminal.KEY_PRESS { return .Redraw }
             let now = std.sys.Clock.now()
             close_menu(e, mut s)
+            if s.started is .None { cancel_discovery(mut e) }
             if now < s.armed { return .Quit }
             if s.started is .Some(_) && !s.stopping {
                 for task in e.busy.view_linear() { task.cancel.close() }
@@ -480,6 +504,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 for task in e.busy.view_linear() { task.cancel.close() }
                 s.stopping = true
             }
+            .Cancel => cancel_discovery(mut e)
             _ => suggest_prompt(e, mut s)
         }
         return .Redraw

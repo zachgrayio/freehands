@@ -312,6 +312,69 @@ async fn ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups() 
     Ok(())
 }
 
+async fn model_request(server: &TcpListener) -> anyhow::Result<TcpStream> {
+    use tokio::io::AsyncBufReadExt;
+    let (mut socket, _) = server.accept().await?;
+    let mut head = tokio::io::BufReader::new(&mut socket).lines();
+    assert_eq!(
+        head.next_line().await?.as_deref(),
+        Some("GET /v1/models HTTP/1.1")
+    );
+    let mut authenticated = false;
+    loop {
+        let line = head.next_line().await?.expect("complete discovery headers");
+        if line.is_empty() {
+            break;
+        }
+        authenticated |= line.eq_ignore_ascii_case("authorization: Bearer test-key");
+    }
+    assert!(authenticated);
+    Ok(socket)
+}
+
+#[tokio::test]
+async fn model_picker_filters_in_flight_and_reuses_results() -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/model\r");
+    let mut socket = model_request(&server).await?;
+    term.type_keys("fixture-");
+    term.until_visible("/model fixture-").await;
+    let body = r#"{"models":[{"id":"fixture-hidden","visibility":"hide"},{"slug":"fixture-listed","visibility":"list"},"other-model"]}"#;
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
+    drop(socket);
+    term.until_visible("fixture-listed").await;
+    assert!(!term.screen().contains("fixture-hidden"));
+    assert!(!term.screen().contains("other-model"));
+    term.type_keys("\r");
+    term.until_visible("Set model to fixture-listed").await;
+    term.type_keys("/model\r");
+    term.until_visible("other-model").await;
+    term.type_keys("other\r");
+    term.until_visible("Set model to other-model").await;
+    term.type_keys("check selection\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(recv(&mut ws).await["model"], "other-model");
+    send(&mut ws, done("r1", say("correct model"))).await;
+    term.until_visible("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn model_picker_can_quit_while_discovery_is_pending() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/model\r");
+    let _socket = model_request(&server).await?;
+    term.until_visible("Current model").await;
+    term.type_keys("\x11"); // Ctrl+Q
+    wait_for_exit(term).await
+}
+
 #[tokio::test]
 async fn switch_session_code_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

@@ -2,23 +2,11 @@
 /// subscribe to its directory, not to the inode or the shared object tree.
 namespace freehands
 
-priv linear struct BranchWatch {
-    priv stop: std.sync.Sink<()>
-    priv thread: std.sys.Thread<()>
-}
-
 priv linear struct BranchTask {
     priv repo: git.Repo
     priv cwd: str
     priv stop: std.sync.Channel<()>
     priv output: std.sync.Sink<TurnEvent>
-}
-
-priv fn stop_branch(move w: BranchWatch) {
-    let BranchWatch { stop, thread } = move w
-    stop.close()
-    std.sync.Sink.release(move stop)
-    std.sys.Thread.join(move thread)
 }
 
 priv fn discard_branch(move t: BranchTask) {
@@ -65,7 +53,7 @@ priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.s
 }
 
 priv fn follow_branch(mut e: Dispatcher, mut s: Chat) needs { std.os.Libc, std.sys.Threads, std.sys.Fs, std.sys.Clock } {
-    if move e.branch.take() is .Some(old) { stop_branch(move old) }
+    if move e.branch.take() is .Some(old) { stop_task(move old) }
     s.branch = ""
     let repo = git.discover(s.cwd) ?? return
     if repo.bare { return }
@@ -75,8 +63,8 @@ priv fn follow_branch(mut e: Dispatcher, mut s: Chat) needs { std.os.Libc, std.s
     let task = BranchTask { repo, cwd: s.cwd.clone(), stop: move signal, output: e.output.share() }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, listen_branch) {
         .Ok(thread) => {
-            let w = BranchWatch { stop: move stop, thread: move thread }
-            if move std.mem.replace(mut e.branch, .Some(move w)) is .Some(old) { stop_branch(move old) }
+            let w = ChatTask { stop: move stop, thread: move thread }
+            if move std.mem.replace(mut e.branch, .Some(move w)) is .Some(old) { stop_task(move old) }
         }
         .Err(error) => {
             let std.sys.Thread.SpawnError { arg, .. } = move error

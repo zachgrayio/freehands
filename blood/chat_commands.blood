@@ -123,10 +123,6 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             if arg != "on" && arg != "off" { fail provider_error("Use /trust on|off") }
             fresh_checkout(mut e, mut s, m.cwd, .Some(arg == "on"))?
         }
-        "mode" if arg.is_empty() => {
-            let values: Vec<str> = if m.mode == .Api { ["api", "self"] } else { ["self", "api"] }
-            s.choices = .Some(SettingPicker { name: "mode", values })
-        }
         "mode" => {
             let mode: Mode = match arg { "self" => .Local, "api" => .Api, _ => fail provider_error("Use /mode self|api") }
             if mode == m.mode { fail provider_error("Already in that mode") }
@@ -163,13 +159,6 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             switch_chat(mut e, mut s, rows[i])?
         }
         "usage" => feed_push(mut s.feed, chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
-        "model" | "effort" if arg.is_empty() => {
-            let current = if name == "model" { m.model.clone() } else { m.effort.clone() }
-            let values: Vec<str> = [current.clone()]
-            let options = if name == "model" { model_choices(e.defaults.cfg) } else { efforts() }
-            for value in options { if value != current { values.push(value.clone()) } }
-            s.choices = .Some(SettingPicker { name: name.clone(), values })
-        }
         "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
         "export" => {
             let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }

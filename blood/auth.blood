@@ -112,7 +112,7 @@ priv fn encode_form(pairs: Vec<(str, str)>) -> str {
 
 /// Only fixed issuer URLs and the validated /models route reach this client.
 /// No automatic redirects or retries, even on a truncated refresh response.
-priv fn auth_http(target: str, headers: str, form: str, limit: u64, end: u64) -> (u16, str) needs {
+priv fn auth_http(target: str, headers: str, form: str, limit: u64, end: u64, stop: || -> bool) -> (u16, str) needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { std.sys.IoError } {
     let err = provider_error("Authentication request failed")
@@ -120,21 +120,22 @@ priv fn auth_http(target: str, headers: str, form: str, limit: u64, end: u64) ->
     let method: http.Method = if form.is_empty() { .Get } else { .Post }
     let request = http.format_request_head(method, url, "application/json", headers, form.len(), false) ?? fail err
     request.push(form)
+    if stop() { fail err }
     let wire = connect_transport(url, end, .None) ?? fail err
     defer abort_transport(move wire)
     write_transport(mut wire, request, end) ?? fail err
-    let reply = read_head(mut wire, end, || false) ?? fail err
+    let reply = read_head(mut wire, end, stop) ?? fail err
     let status = reply.headers.status
     let cap = if status >= 200 && status < 300 { limit } else { 64u64 << 10 }
     let bytes = std.bytes.Bytes.new()
-    while read_reply_body(mut reply, mut wire, mut bytes, cap, end, || false) ?? fail err {}
+    while read_reply_body(mut reply, mut wire, mut bytes, cap, end, stop) ?? fail err {}
     (status, bytes.into_str() ?? fail err)
 }
 
 priv fn oauth_exchange(form: str) -> Token needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { std.sys.IoError } {
-    let (status, body) = auth_http("$ISSUER/api/accounts/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, http.read_deadline(std.sys.Clock.now(), 30_000))?
+    let (status, body) = auth_http("$ISSUER/api/accounts/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, http.read_deadline(std.sys.Clock.now(), 30_000), || false)?
     if status < 200 || status >= 300 { fail provider_error("Token exchange failed: HTTP $status") }
     token_response(body)?
 }
@@ -211,13 +212,14 @@ priv fn visible_models(body: str) -> Vec<str> fails { std.sys.IoError } {
     models
 }
 
-priv fn discover_models(endpoint: ApiEndpoint, mode: Mode) -> (Vec<str>, bool) needs {
+priv fn discover_models(endpoint: ApiEndpoint, mode: Mode, stop: || -> bool) -> (Vec<str>, bool) needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc,
 } fails { std.sys.IoError } {
     let rejected: Option<[u8; 32]> = .None
     loop {
+        if stop() { fail provider_error("Model discovery canceled") }
         let bearer = credentials(endpoint, mode, rejected)?
-        let (status, body) = auth_http("${endpoint.base}/models", "Authorization: Bearer ${bearer.token}\r\n", "", 4 << 20, http.read_deadline(std.sys.Clock.now(), 30_000))?
+        let (status, body) = auth_http("${endpoint.base}/models", "Authorization: Bearer ${bearer.token}\r\n", "", 4 << 20, http.read_deadline(std.sys.Clock.now(), 30_000), stop)?
         if status >= 200 && status < 300 { return (visible_models(body)?, bearer.plan) }
         if !bearer.plan || rejected is .Some(_) || !refresh_reason(status, body) { fail provider_error("Model discovery failed: HTTP $status") }
         rejected = bearer_id(bearer)
@@ -228,7 +230,7 @@ priv fn doctor(endpoint: ApiEndpoint, o: ExecOptions) -> u8 needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Stdio,
 } fails { std.sys.IoError } {
     let mode: Mode = if o.memory == "api" { .Api } else { .Local }
-    let (models, use_plan) = discover_models(endpoint, mode)?
+    let (models, use_plan) = discover_models(endpoint, mode, || false)?
     let route = if use_plan { "ChatGPT" } else { "API key" }
     std.sys.Stdio.write_out("${models.len()} models · $route · WebSocket · ${endpoint.base}\n")?
     0

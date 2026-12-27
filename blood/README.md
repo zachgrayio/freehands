@@ -71,8 +71,10 @@ installed or executed by discovery.
 
 ### Test the native bundle
 
-`//blood:freehands` alone has no bundled workers. To try the same payload used
-by `//blood:test` on a Unix host:
+`//blood:freehands` and the reference host use the same Bazel development
+payload: seven workers, manifests, optional mise definitions and Clang SDK.
+`//blood:host` is the standalone compiler output. To check the actual
+`rules_pkg` archive used by `//blood:test` on a Unix host:
 
 ```sh
 bazel build //tools/distribution:blood_archive

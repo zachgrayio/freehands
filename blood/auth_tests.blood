@@ -199,3 +199,16 @@ test "loopback registration ignores wrong state; logout removes local login befo
         assert installation_id(home)? == id
     }
 }
+
+test "auto_uses_api_key_without_login_and_anonymous_calls_explain_login" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.os.Libc, rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let e = api_endpoint(API_BASE, "test")?
+        e.auth = "auto"
+        e.home = "/home"
+        std.sys.Fs.create_dir(e.home)?
+        assert credentials(e, .Local)?.token == "test"
+        e.token = ""
+        let .Err(err) = try credentials(e, .Local) else { fail Usage {} }
+        assert err.path.contains("freehands login")
+    }
+}

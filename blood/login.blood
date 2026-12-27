@@ -152,11 +152,11 @@ priv fn revocation_url(body: str) -> str fails { std.sys.IoError } {
 
 priv fn revoke_login(login: Login) -> bool needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let end = http.read_deadline(std.sys.Clock.now(), 15000)
-    let (status, body) = auth_http("$ISSUER/.well-known/openid-configuration", "", "", 1 << 20, end) ?? return false
+    let (status, body) = auth_http("$ISSUER/.well-known/openid-configuration", "", "", 1 << 20, end, || false) ?? return false
     if status < 200 || status >= 300 { return false }
     let url = revocation_url(body) ?? return false
     let form = encode_form([("token", login.refresh_token.clone()), ("client_id", login.client_id.clone()), ("token_type_hint", "refresh_token")])
-    let (result, _) = auth_http(url, "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, end) ?? return false
+    let (result, _) = auth_http(url, "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, end, || false) ?? return false
     result >= 200 && result < 300
 }
 

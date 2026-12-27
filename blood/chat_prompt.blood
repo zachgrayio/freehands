@@ -95,7 +95,7 @@ priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Li
             s.menu.models = true
             let model = s.model[0..(s.model.rfind(" ") ?? s.model.len())]
             if !model.is_empty() { suggest_item(mut s.menu, typed, "/model $model", "Current model") }
-            model_choices(e.defaults.cfg)
+            s.models.clone()
         }
         _ => return
     }

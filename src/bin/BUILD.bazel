@@ -1,5 +1,6 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("//bazel:host_test.bzl", "host_test")
@@ -25,12 +26,22 @@ copy_file(
     visibility = ["//tests:__pkg__"],
 )
 
+# Both development hosts discover the same sibling files as in the archive.
+# A symlink to //blood:host alone resolves outside this directory on Unix.
+_HOST_DATA = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"]
+
 copy_file(
-    name = "blood_test_host",
+    name = "blood_executable",
     src = "//blood:host",
     out = "freehands-blood.exe",
     is_executable = True,
-    visibility = ["//tests:__pkg__"],
+)
+
+native_binary(
+    name = "blood",
+    src = ":blood_executable",
+    data = _HOST_DATA,
+    visibility = ["//blood:__pkg__", "//tests:__pkg__"],
 )
 
 copy_to_directory(
@@ -143,7 +154,7 @@ rust_binary(
     compile_data = _INCLUDES,
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
-    data = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"],
+    data = _HOST_DATA,
     deps = ["//src:core"] + all_crate_deps(normal = True) + select({
         "@platforms//os:windows": ["//icons:windows_icon"],
         "//conditions:default": [],

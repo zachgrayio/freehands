@@ -1,4 +1,4 @@
-load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
@@ -100,6 +100,7 @@ blood_build(
 )
 
 SOURCES = glob(["*.blood"])
+HOST_SOURCES = [src for src in SOURCES if not src.endswith("_tests.blood")]
 
 [alias(
     name = "rustls_" + item,
@@ -177,7 +178,7 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     native_libs = NATIVE,
-    srcs = SOURCES + ["//src:request_templates", "//src:session/models.json"],
+    srcs = HOST_SOURCES + ["//src:request_templates", "//src:session/models.json"],
     visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
 )
 
@@ -192,14 +193,13 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     native_libs = NATIVE,
-    srcs = glob(["*.blood"], exclude = ["entry.blood"]) + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json"],
+    srcs = [src for src in HOST_SOURCES if src != "entry.blood"] + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json"],
     visibility = ["//src/bin:__pkg__"],
 )
 
-native_binary(
+alias(
     name = "freehands",
-    out = "freehands.exe",
-    src = ":host",
+    actual = "//src/bin:blood",
 )
 
 # Upstream deliberately compiles a no-window stub when headers are missing.

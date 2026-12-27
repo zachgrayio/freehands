@@ -69,7 +69,10 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
             if i == 3 {
                 assert result.output.contains("marker")
                 assert done.launches.len() == 1
-                assert done.launches[0].command.contains("echo marker") && !done.launches[0].command.contains("rg()")
+                let expected = if std.os.target() is .Windows {
+                    r#"powershell.exe -NoProfile -NonInteractive -Command "echo marker""#
+                } else { r#"bash -c "echo marker""# }
+                assert done.launches[0].command == expected
             }
         } else if p.name == "sql" && i != 0 {
             let table = done.table ?? fail Usage {}

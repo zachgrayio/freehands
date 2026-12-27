@@ -14,6 +14,17 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if s.menu.at is .None { return .Redraw }
             refresh_mentions(mut s)
         }
+        .Models { id, sid, result } => {
+            if sid != s.sid || id != e.discovery_id { return .None }
+            cancel_discovery(mut e)
+            match move result {
+                .Ok((models, _)) => {
+                    s.models = models
+                    if s.menu.models { suggest_prompt(e, mut s) }
+                }
+                .Err(err) => feed_push(mut s.feed, "Cannot load models: ${single(err.path)}")
+            }
+        }
         .Branch { cwd, label } => {
             if cwd != s.cwd || s.branch == label { return .None }
             s.branch = label

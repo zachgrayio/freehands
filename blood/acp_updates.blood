@@ -9,6 +9,7 @@ priv enum TurnEvent {
     Verified { stage: str, error: str, result: Option<Route> },
     Files { cwd: str, files: Vec<Candidate> },
     Branch { cwd: str, label: str },
+    Models { id: u64, sid: str, result: Result<(Vec<str>, bool), std.sys.IoError> },
     Peers { sid: str, cwd: str, view: freehands.peer.PeerView, patches: Vec<PeerPatch> },
     Inline { title: str, patch: InlineDiff },
     Line { text: str },

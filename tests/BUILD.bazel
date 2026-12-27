@@ -4,7 +4,7 @@ load("//bazel:host_test.bzl", "host_test")
 # Reuse the actual black-box tests and their Rust fixtures. Only the host
 # changes. Keep the complete reference suites enabled throughout the port.
 _RUST = "//src/bin:freehands"
-_BLOOD = "//src/bin:blood_test_host"
+_BLOOD = "//src/bin:blood"
 _STRESS = "//src/bin:blood_stress_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
@@ -107,7 +107,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "//code_modes:optional/nbb/mise.toml",
         "//code_modes:optional/nbb/plugin.toml",
     ] if suite == "protocol" else [],
-    data = (["//src/bin:providers"] if host == _STRESS else []) + ([_RUST] if host == _BLOOD and suite == "acp" else []) + (["//src/bin:optional_code_modes", "//src/bin:providers"] if host == _BLOOD and suite in ["acp", "protocol"] else []) + ([
+    data = (["//src/bin:providers"] if host == _STRESS else []) + ([_RUST] if host == _BLOOD and suite == "acp" else []) + ([
         "//code_modes:bb-launcher",
         "@optional_bb//:bb",
         "@optional_nbb//:node",
