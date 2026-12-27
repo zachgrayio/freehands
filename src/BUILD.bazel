@@ -27,6 +27,7 @@ filegroup(
 
 host_test(
     name = "core_test",
+    visibility = ["//blood:__pkg__"],
     crate = ":core",
     deps = all_crate_deps(normal_dev = True),
 )

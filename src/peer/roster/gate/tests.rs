@@ -443,3 +443,40 @@ fn malformed_roster_refuses_admission_without_replacement() -> Result<()> {
     assert!(a.leave()?);
     Ok(())
 }
+
+// Driven by the Blood test runner. Only phase boundaries use pipes. Peer
+// identities, reservations, histories and epoch transitions use real IPC.
+#[test]
+#[ignore = "cross-process participant for //blood:test"]
+fn exchange_with_blood() -> Result<()> {
+    fn rendezvous(stage: &str) -> Result<()> {
+        println!("ready:{stage}");
+        std::io::stdout().flush()?;
+        let mut reply = String::new();
+        std::io::stdin().read_line(&mut reply)?;
+        ensure!(reply.trim() == stage, "expected {stage}, got {reply:?}");
+        Ok(())
+    }
+
+    assert_eq!(size_of::<Roster>(), 600);
+    assert_eq!(size_of::<PeerState>(), 4840);
+    let home = std::env::current_dir()?;
+    let mut peer = start(&home)?;
+    assert_eq!(peer.roster()?.count, 2);
+    assert!(!peer.reconcile()?);
+    rendezvous("joined")?;
+    assert!(peer.reconcile()?);
+    let seen = peer.observe()?.for_tools();
+    let shared = paths(&home, "shared")?;
+    let disjoint = paths(&home, "other/changed")?;
+    assert_eq!(peer.admit(&seen, 7, shared.clone())?, Wait);
+    assert_eq!(peer.admit(&seen, 8, disjoint.clone())?, Clear);
+    assert!(peer.complete(8, Some(&disjoint))?);
+    rendezvous("changed")?;
+    assert_eq!(
+        peer.admit(&seen, 9, shared)?,
+        Conflict(Rejection::OverlappingChange)
+    );
+    assert!(peer.leave()?);
+    Ok(())
+}

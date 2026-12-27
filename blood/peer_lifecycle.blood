@@ -1,0 +1,108 @@
+/// src/peer/roster/{lifecycle_lock,gate/worker}.rs. The two file locks
+/// protect construction/destruction, not admission. Pin both file identities;
+/// never unlink or reopen a lock during teardown.
+namespace freehands.peer
+
+priv fn release_lock(move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.lock(fd, .Unlock) ?? ()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn closing(fd: std.os.Fd) needs { std.sys.Fs, std.sys.Clock } {
+    let delay = 10_000_000u64
+    loop {
+        if (try std.sys.Fs.lock(fd, .Shared)) is .Ok { return }
+        // Shared locking may not be supported on this filesystem. Never
+        // remove backing files unlocked, even if the path has disappeared.
+        if (try std.sys.Fs.lock(fd, .Exclusive)) is .Ok { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: delay.to_i64() })
+        delay = std.num.min(delay * 2, 1_000_000_000)
+    }
+}
+
+priv fn retry_open(start: u64, open_only: bool) needs { std.sys.Clock } fails { IpcError } {
+    let elapsed = std.sys.Clock.now().saturating_sub(start)
+    let limit = if std.os.target() is .Windows { 30_000_000_000u64 } else if open_only { 250_000_000u64 } else { 15_000_000_000u64 }
+    if elapsed >= limit { fail IpcError.Unavailable }
+    std.sys.Clock.sleep(std.time.Duration { ns: std.num.clamp(elapsed / 4, 2_000_000, 50_000_000).to_i64() })
+}
+
+priv fn opening(path: str, start: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, IpcError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    loop {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok => break
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => retry_open(start, false)?
+            .Err(e) => fail e
+        }
+    }
+    move fd
+}
+
+/// iceoryx2-ffi-c/service_builder_blackboard.rs. Once an incomplete
+/// descriptor is observed we must not recreate it, even if it disappears.
+priv fn roster_attempt(node: Node, name: str, workspace: std.Uuid, mut open_only: bool) -> Option<Board> needs { Iox } fails { WireError, IpcError } {
+    let windows = std.os.target() is .Windows
+    let absent = try {
+        let board = open_board(node, name, .Roster)?
+        return .Some(move board)
+    } catch {
+        IpcError.Open(1) => !open_only
+        IpcError.Open(2) => { open_only = true; false }
+        IpcError.Open(10) => false
+        IpcError.Open(code) if windows && (code == 4 || code == 8) => { open_only = true; false }
+        _ => ?
+    }
+    if !absent { return .None }
+    let initial = write_directory(Directory { workspace })?
+    try {
+        let board = create_board(node, name, .Roster, initial)?
+        .Some(move board)
+    } catch {
+        IpcError.Create(1) | IpcError.Create(2) => .None
+        IpcError.Create(5) => { open_only = true; .None }
+        IpcError.Create(code) if windows && (code == 3 || code == 4) => { open_only = true; .None }
+        _ => ?
+    }
+}
+
+priv fn open_ports(home: str, resolved: str, session: std.Uuid) -> Participant needs { Iox, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError, IpcError, WireError } {
+    let root = ipc_root(home)
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    let digest = std.crypto.sha256(resolved)
+    let key = std.enc.hex_32(digest)
+    let scope = "fh/${key[0..16]}"
+    let workspace = get_id(digest, 0)
+    let ports = opening(std.path.join(home, "ipc-ports-$key.lock"), std.sys.Clock.now())?
+    let node = {
+        errdefer release_lock(move ports)
+        std.sys.Fs.make_dir_all(root)?
+        open_node(state_root(root, hash)?, "fh${hash[0..12]}_", "$scope/${session.text()}")?
+    }
+    let name = "$scope/roster"
+    let path = std.path.join(root, "roster-${std.enc.hex_32(std.crypto.sha256(name))}.lock")
+    let start = std.sys.Clock.now()
+    let open_only = false
+    loop {
+        let lock = {
+            errdefer release_lock(move ports)
+            errdefer close_node(move node)
+            opening(path, start)?
+        }
+        let attempt = {
+            errdefer release_lock(move ports)
+            errdefer close_node(move node)
+            errdefer release_lock(move lock)
+            roster_attempt(node, name, workspace, mut open_only)?
+        }
+        if move attempt is .Some(board) {
+            return bind_ports(move node, move board, move ports, move lock, workspace, scope, session)?
+        }
+        release_lock(move lock)
+        errdefer release_lock(move ports)
+        errdefer close_node(move node)
+        retry_open(start, open_only)?
+    }
+}

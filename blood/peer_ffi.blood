@@ -1,0 +1,79 @@
+/// iceoryx2-ffi-c from the same git revision as the reference client. On all
+/// supported targets handles are pointers, *_h_ref is a pointer to a handle.
+/// A null storage argument requests library-owned memory until *_drop.
+namespace freehands.peer
+
+@repr(C)
+priv struct Handle { priv raw: u64 = 0 }
+
+@repr(C)
+priv struct Key { priv value: u8 = 0 }
+
+@c_fn("fh_iox_key_eq")
+priv fn key_eq(a: Key, b: Key) -> bool { a.value == b.value }
+
+priv shareable extern service Iox {
+    priv fn config(storage: u64, mut cfg: Handle) -> i32 = "iox2_config_default"
+    priv fn root(cfg: Handle, path: std.ffi.CStr) -> i32 = "iox2_config_global_set_root_path"
+    priv fn prefix(cfg: Handle, name: std.ffi.CStr) -> i32 = "iox2_config_global_set_prefix"
+    priv fn on_create(cfg: Handle, yes: bool) = "iox2_config_global_node_set_cleanup_dead_nodes_on_creation"
+    priv fn on_destroy(cfg: Handle, yes: bool) = "iox2_config_global_node_set_cleanup_dead_nodes_on_destruction"
+    priv fn on_open(cfg: Handle, yes: bool) = "iox2_config_global_service_set_cleanup_dead_nodes_on_open"
+    priv fn history(cfg: Handle, count: u64) = "iox2_config_defaults_publish_subscribe_set_publisher_history_size"
+    priv fn capacity(cfg: Handle, count: u64) = "iox2_config_defaults_publish_subscribe_set_subscriber_max_buffer_size"
+    priv fn drop_config(cfg: u64) = "iox2_config_drop"
+    priv fn node_name(storage: u64, name: [u8], mut out: Handle) -> i32 = "iox2_node_name_new"
+    priv fn node_ptr(name: u64) -> u64 = "iox2_cast_node_name_ptr"
+    priv fn drop_name(name: u64) = "iox2_node_name_drop"
+    priv fn builder(storage: u64) -> u64 = "iox2_node_builder_new"
+    priv fn set_name(builder: Handle, name: u64) = "iox2_node_builder_set_name"
+    priv fn set_config(builder: Handle, cfg: Handle) = "iox2_node_builder_set_config"
+    priv fn signals(builder: Handle, mode: i32) = "iox2_node_builder_set_signal_handling_mode"
+    priv fn create(builder: u64, storage: u64, kind: i32, mut node: Handle) -> i32 = "iox2_node_builder_create"
+    priv fn drop_node(node: u64) = "iox2_node_drop"
+    priv fn node_config(node: Handle) -> u64 = "iox2_node_config"
+    priv fn node_text(name: u64, mut len: u64) -> u64 = "iox2_node_name_as_chars"
+    priv fn copy(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy"
+    @c_symbol("fh_iox_visit")
+    priv fn visitor() -> std.ffi.CFn<u64>
+    priv fn list(kind: i32, cfg: u64, visit: std.ffi.CFn<u64>, mut context: Scan) -> i32 = "iox2_node_list"
+    priv fn node_id(node: Handle, kind: i32) -> u64 = "iox2_unique_node_id"
+    priv fn copy_id(storage: u64, id: u64, mut out: Handle) = "iox2_unique_node_id_clone_from_ptr"
+    priv fn id_high(id: Handle) -> u64 = "iox2_unique_node_id_value_high"
+    priv fn id_low(id: Handle) -> u64 = "iox2_unique_node_id_value_low"
+    priv fn drop_id(id: u64) = "iox2_unique_node_id_drop"
+    priv fn name(storage: u64, name: [u8], mut out: Handle) -> i32 = "iox2_service_name_new"
+    priv fn name_ptr(name: u64) -> u64 = "iox2_cast_service_name_ptr"
+    priv fn drop_service_name(name: u64) = "iox2_service_name_drop"
+    priv fn service(node: Handle, storage: u64, name: u64) -> u64 = "iox2_node_service_builder"
+    priv fn creator(service: u64) -> u64 = "iox2_service_builder_blackboard_creator"
+    priv fn opener(service: u64) -> u64 = "iox2_service_builder_blackboard_opener"
+    priv fn drop_creator(builder: u64) = "iox2_service_builder_blackboard_creator_drop"
+    priv fn drop_opener(builder: u64) = "iox2_service_builder_blackboard_opener_drop"
+    priv fn key_create(builder: Handle, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_blackboard_creator_set_key_type_details"
+    priv fn key_open(builder: Handle, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_service_builder_blackboard_opener_set_key_type_details"
+    @c_symbol("fh_iox_key_eq")
+    priv fn compare() -> std.ffi.CFn<u64>
+    priv fn eq_create(builder: Handle, cmp: std.ffi.CFn<u64>) = "iox2_service_builder_blackboard_creator_set_key_eq_comparison_function"
+    priv fn eq_open(builder: Handle, cmp: std.ffi.CFn<u64>) = "iox2_service_builder_blackboard_opener_set_key_eq_comparison_function"
+    priv fn readers(builder: Handle, count: u64) = "iox2_service_builder_blackboard_creator_set_max_readers"
+    priv fn nodes(builder: Handle, count: u64) = "iox2_service_builder_blackboard_creator_set_max_nodes"
+    priv fn min_readers(builder: Handle, count: u64) = "iox2_service_builder_blackboard_opener_set_max_readers"
+    priv fn min_nodes(builder: Handle, count: u64) = "iox2_service_builder_blackboard_opener_set_max_nodes"
+    priv fn add(builder: Handle, key: Key, @ptr initial: [u8], release: u64, name: [u8], size: u64, alignment: u64) = "iox2_service_builder_blackboard_creator_add"
+    priv fn create_board(builder: u64, storage: u64, mut board: Handle) -> i32 = "iox2_service_builder_blackboard_create"
+    priv fn open_board(builder: u64, storage: u64, mut board: Handle) -> i32 = "iox2_service_builder_blackboard_open"
+    priv fn drop_board(board: u64) = "iox2_port_factory_blackboard_drop"
+    priv fn reader(board: Handle, storage: u64) -> u64 = "iox2_port_factory_blackboard_reader_builder"
+    priv fn writer(board: Handle, storage: u64) -> u64 = "iox2_port_factory_blackboard_writer_builder"
+    priv fn create_reader(builder: u64, storage: u64, mut out: Handle) -> i32 = "iox2_port_factory_reader_builder_create"
+    priv fn create_writer(builder: u64, storage: u64, mut out: Handle) -> i32 = "iox2_port_factory_writer_builder_create"
+    priv fn drop_reader(reader: u64) = "iox2_reader_drop"
+    priv fn drop_writer(writer: u64) = "iox2_writer_drop"
+    priv fn view(reader: Handle, storage: u64, mut out: Handle, key: Key, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_reader_entry"
+    priv fn producer(writer: Handle, storage: u64, mut out: Handle, key: Key, name: [u8], size: u64, alignment: u64) -> i32 = "iox2_writer_entry"
+    priv fn drop_view(entry: u64) = "iox2_entry_handle_drop"
+    priv fn drop_producer(entry: u64) = "iox2_entry_handle_mut_drop"
+    priv fn get(entry: Handle, mut out: [u8], alignment: u64, generation: u64) = "iox2_entry_handle_get"
+    priv fn publish(entry: Handle, value: [u8], alignment: u64) = "iox2_entry_handle_mut_update_with_copy"
+}

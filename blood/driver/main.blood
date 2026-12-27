@@ -78,7 +78,11 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
     std.sys.Fs.make_dir_all(lib)?
     let name = if std.os.target() is .Windows { "rustls.lib" } else { "librustls.a" }
     let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources], manifest)?)?, std.path.join(lib, name))?
-    sources += 1
+    let ipc = std.path.join(cwd, "freehands/lib")
+    std.sys.Fs.make_dir_all(ipc)?
+    let archive_name = if std.os.target() is .Windows { "iceoryx2_ffi_c.lib" } else { "libiceoryx2_ffi_c.a" }
+    let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources + 1], manifest)?)?, std.path.join(ipc, archive_name))?
+    sources += 2
     if std.os.target() is .Linux {
         execute(tar, ["-xf", input(args[sources], manifest)?], cwd, env)?
         sources += 1
@@ -88,7 +92,8 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
         env.push("FH_TEST_TREE=${input(args[sources], manifest)?}")
         env.push("FH_TEST_JS=${input(args[sources + 1], manifest)?}")
         env.push("FH_TEST_ARCHIVE=${input(args[sources + 2], manifest)?}")
-        sources += 3
+        env.push("FH_TEST_CORE=${input(args[sources + 3], manifest)?}")
+        sources += 4
     }
     let root = std.path.join(cwd, "freehands")
     std.sys.Fs.make_dir_all(root)?

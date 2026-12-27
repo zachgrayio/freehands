@@ -1,0 +1,7 @@
+exports_files(["src/lib.rs"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//visibility:public"],
+)

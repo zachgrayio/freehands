@@ -141,7 +141,7 @@ pkg_tar(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-NATIVE = [":rustls_static"] + select({
+NATIVE = [":rustls_static", "@iceoryx2_src//:iceoryx2_ffi_c"] + select({
     "//bazel:linux_x86_64": [":desktop_sdk"],
     "//conditions:default": [],
 })
@@ -194,11 +194,11 @@ native_test(
     args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", ":host"]] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
         "//conditions:default": [],
-    }) + ["$(rlocationpath :rustls_static)"] + select({
+    }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath @iceoryx2_src//:iceoryx2_ffi_c)"] + select({
         "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
         "//conditions:default": [],
-    }) + ["$(rlocationpath //tests:tree_fixture)", "$(rlocationpath //code_modes/javascript:freehands_javascript)", "$(rlocationpath //src:peer/archive.hex)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
-    data = ["@blood_source//file", ":compiler", ":host", "//tests:tree_fixture", "//code_modes/javascript:freehands_javascript", "//src:peer/archive.hex"] + NATIVE + select({
+    }) + ["$(rlocationpath //tests:tree_fixture)", "$(rlocationpath //code_modes/javascript:freehands_javascript)", "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
+    data = ["@blood_source//file", ":compiler", ":host", "//tests:tree_fixture", "//code_modes/javascript:freehands_javascript", "//src:peer/archive.hex", "//src:core_test"] + NATIVE + select({
         "//bazel:linux_x86_64": [":desktop_link_check"],
         "//conditions:default": [],
     }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],

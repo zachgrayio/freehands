@@ -1,0 +1,226 @@
+namespace freehands.peer
+
+priv fn race_fixture() -> Directory {
+    Directory { workspace: repeated(1), epoch: 7, revision: 11, retired: 3, recovered: 2, members: [
+        Member { session: repeated(2), instance: repeated(3), membership: .Active },
+        Member { session: repeated(4), instance: repeated(5), membership: .Joining },
+        Member { session: repeated(6), instance: repeated(7), membership: .Fenced },
+    ] }
+}
+
+test "roster identifies joining, active and fenced members and rejects invalid membership" {
+    let r = race_fixture()
+    let b = write_directory(r)?
+    assert read_directory(b.view_of(), r.workspace)? == r
+    for i in [48u64, 50, 83, 118, 151] {
+        let bad = b.clone()
+        bad.set(i, 255)
+        assert (try read_directory(bad.view_of(), r.workspace)) is .Err
+    }
+    put_id(mut b, 85, r.members[0].session)
+    assert (try read_directory(b.view_of(), r.workspace)) is .Err(WireError.Invalid)
+}
+
+test "only recovery may read prior positive epochs for an unacknowledged owner" {
+    let r = race_fixture()
+    for m in r.members {
+        let s = State { session: m.session, instance: m.instance }
+        for epoch in [0u64, 1, 6, 7, 8] {
+            let b = write_state(r.workspace, epoch, s)?
+            assert ((try read_state(b.view_of(), r, m)) is .Ok) == (epoch == 7)
+            let valid = epoch == 7 || epoch > 0 && epoch < 7 && m.membership == .Joining
+            assert ((try read_state(b.view_of(), r, m, true)) is .Ok) == valid
+        }
+    }
+}
+
+test "corrupt arenas cannot hide an active command or a retained change" {
+    let r = race_fixture()
+    let m = r.members[0]
+    let s = State { session: m.session, instance: m.instance, command: 9, active: workspace(), generation: 3, history: [workspace()] }
+    let b = write_state(r.workspace, r.epoch, s)?
+    assert read_state(b.view_of(), r, m)?.command == 9
+    for i in [0u64, 16, 24, 40, 56, 72, 88, ACTIVE, ACTIVE + 2, CHANGES, CHANGES + 2, SPANS, SPANS + 2, SPANS + 4, ARENA, USED + 1, COUNT] {
+        let bad = b.clone()
+        bad.set(i, 255)
+        assert (try read_state(bad.view_of(), r, m)) is .Err
+    }
+    b.put_u64_le(32, 0)
+    assert (try read_state(b.view_of(), r, m)) is .Err
+}
+
+test "two distinct native iceoryx nodes share a single writer and pin views after creator departure" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, Iox } {
+        let home = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let hash = std.enc.hex_32(std.crypto.sha256(home))
+        let prefix = "fh${hash[0..12]}_"
+        let root = state_root(home, hash)?
+        defer { if root != home { let _ = try std.sys.Fs.remove(root) } }
+        let a = open_node(root, prefix, "owner")?
+        defer close_node(move a)
+        let b = open_node(root, prefix, "reader")?
+        defer close_node(move b)
+        assert a.id != b.id
+        let r = race_fixture()
+        let other = {
+            let first = create_board(a, "test/roster", .Roster, write_directory(r)?)?
+            defer close_board(move first)
+            let out = board_writer(first)?
+            defer close_writer(move out)
+            let second = open_board(b, "test/roster", .Roster)?
+            errdefer close_board(move second)
+            let view = board_view(second)?
+            defer close_view(move view)
+            assert read_directory(read_board(view).view_of(), r.workspace)? == r
+            if move (try board_writer(second)) is .Ok(w) { close_writer(move w); assert false }
+            r.revision += 1
+            publish_board(out, write_directory(r)?)?
+            assert read_directory(read_board(view).view_of(), r.workspace)? == r
+            move second
+        }
+        defer close_board(move other)
+        let out = board_writer(other)?
+        defer close_writer(move out)
+        let view = board_view(other)?
+        defer close_view(move view)
+        assert read_directory(read_board(view).view_of(), r.workspace)? == r
+        assert (try publish_board(out, std.bytes.Bytes.zeroed(599))) is .Err(IpcError.Layout)
+        r.revision += 1
+        publish_board(out, write_directory(r)?)?
+        assert read_directory(read_board(view).view_of(), r.workspace)? == r
+    }
+}
+
+// Same short test parent as bazel/windows_test.py. Unix intentionally uses
+// Bazel's long directory so that the verified alias path gets exercised.
+priv fn fixture_home() -> str needs { std.sys.Env, std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let base = if std.os.target() is .Windows { "C:\\fh" } else { std.sys.temp_dir() }
+    std.sys.Fs.make_dir_all(base)?
+    std.os.temp_dir(base, "ipc")?
+}
+
+priv fn wait_stage(mut child: std.sys.IoChild, stage: str) fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    loop {
+        if child.read_stdout_some(mut data)? == 0 { fail std.sys.io(.Invalid, "missing $stage: ${data.into_str_lossy()}") }
+        if (data.to_str() ?? "").contains("ready:$stage") { return }
+    }
+}
+
+test "Rust and Blood reject overlapping stale writes across a real join, ack and retirement" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, Iox } {
+        let exe = std.sys.Env.var_non_empty("FH_TEST_CORE") ?? fail std.NotFound {}
+        let path = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(path) }
+        let home = std.sys.Fs.resolve(path)?
+        let root = ipc_root(home)
+        std.sys.Fs.make_dir_all(root)?
+        let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
+        defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+        let p = open_ports(home, home, repeated(2))?
+        defer drop_ports(move p)
+        assert join(mut p)?
+        let shared = paths(home, .Sensitive, ["shared/file"], .Declaration)?
+        let other = paths(home, .Sensitive, ["other"], .Declaration)?
+        let solo_seen = watermark(p, .Tool)?
+        assert try_claim(mut p, solo_seen, 1, shared)? == .Clear
+        let cmd = std.sys.command(exe)
+        cmd.args = ["--ignored", "--nocapture", "--exact", "peer::roster::gate::tests::exchange_with_blood"]
+        cmd.cwd = home.clone()
+        let io = std.sys.SpawnOptions.piped()
+        io.stderr = .Inherit
+        let child = std.sys.spawn_io(cmd, io)?
+        let done = {
+            errdefer std.sys.IoChild.abort(move child)
+            wait_stage(mut child, "joined")?
+            let pending = try { let _ = watermark(p, .Tool)?; false } catch { Invalid.Pending => true, _ => ? }
+            assert pending
+            assert reconcile(mut p)?
+            let seen = watermark(p, .Tool)?
+            child.write_all(b"joined\n")?
+            wait_stage(mut child, "changed")?
+            let busy = try { depart(p)?; false } catch { Invalid.Busy => true, _ => ? }
+            assert busy
+            finish_claim(mut p, 1, .Some(shared.clone()))?
+            assert try_claim(mut p, seen, 2, other)? == .OverlappingChange
+            assert try_claim(mut p, solo_seen, 2, other)? == .OverlappingChange
+            child.write_all(b"changed\n")?
+            child.close_stdin()
+            move child
+        }
+        let status = std.sys.IoChild.close_exit(move done)?
+        assert status is .Code { code: 0 }
+        assert reconcile(mut p)?
+        assert directory(p)?.retired == 1
+        assert try_claim(mut p, solo_seen, 3, other)? == .DepartedWriter
+        depart(p)?
+        let final = directory(p)?
+        assert final.members.is_empty() && final.retired == 2
+    }
+}
+
+// lifecycle_lock::teardown_can_overlap_but_reopen_waits_for_every_owner
+priv fn excluded(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer release_lock(move fd)
+    try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; false } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => true
+        _ => ?
+    }
+}
+
+test "overlapping teardown excludes every opener until the last pinned handle closes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live } {
+        let home = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let path = std.path.join(home, "ports.lock")
+        {
+            let a = opening(path, std.sys.Clock.now())?
+            defer release_lock(move a)
+            assert excluded(path)?
+            std.sys.Fs.lock(a, .Unlock)?
+            {
+                let b = opening(path, std.sys.Clock.now())?
+                defer release_lock(move b)
+                std.sys.Fs.lock(b, .Unlock)?
+                closing(a)
+                closing(b)
+                assert excluded(path)?
+            }
+            assert excluded(path)?
+        }
+        assert !excluded(path)?
+    }
+}
+
+test "joining and leaving an idle peer revalidates tools but never a fixed workspace guard" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, Iox } {
+        let path = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(path) }
+        let home = std.sys.Fs.resolve(path)?
+        let root = ipc_root(home)
+        std.sys.Fs.make_dir_all(root)?
+        let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
+        defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+        let a = open_ports(home, home, repeated(1))?
+        defer drop_ports(move a)
+        assert join(mut a)?
+        let solo = watermark(a, .Tool)?
+        let fixed = watermark(a, .Fixed)?
+        let b = open_ports(home, home, repeated(2))?
+        defer drop_ports(move b)
+        assert join(mut b)?
+        assert !reconcile(mut b)?
+        assert reconcile(mut a)? && reconcile(mut b)?
+        assert try_claim(mut a, fixed, 1, workspace())? == .MembershipChanged
+        assert try_claim(mut a, solo, 1, workspace())? == .Revalidated
+        finish_claim(mut a, 1, .None)?
+        let paired = watermark(a, .Tool)?
+        depart(b)?
+        assert reconcile(mut a)?
+        assert try_claim(mut a, paired, 2, workspace())? == .Revalidated
+        finish_claim(mut a, 2, .None)?
+        depart(a)?
+    }
+}

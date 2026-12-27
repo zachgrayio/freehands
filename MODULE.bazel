@@ -168,6 +168,20 @@ crate.from_cargo(
 )
 use_repo(crate, "crates")
 
+# The same source archive as Cargo.lock (also cached by rules_rs). Only expose
+# upstream FFI sources: its native Bazel workspace would register a second Rust
+# toolchain and generate C headers that Blood doesn't use.
+iox_rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7"
+http_archive(
+    name = "iceoryx2_src",
+    build_file = "//blood/iox2:iox2.BUILD.bazel",
+    urls = ["https://codeload.github.com/zachgrayio/iceoryx2/tar.gz/" + iox_rev],
+    type = "tar.gz",
+    integrity = "sha256-tlDjV4SqaEIlVrXPtyQjOvCF1sBasGt7+BVK/psNCCs=",
+    strip_prefix = "iceoryx2-" + iox_rev + "/iceoryx2-ffi",
+    files = {part + "/BUILD.bazel": "//blood/iox2:srcs.BUILD.bazel" for part in ["c", "ffi-macros", "service-types"]},
+)
+
 xkb = use_repo_rule("//bazel:xkb.bzl", "xkb")
 xkb(name = "system_xkb")
 inject_repo(crate, "python_3_11", "llvm", "system_xkb")

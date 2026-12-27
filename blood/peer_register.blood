@@ -1,0 +1,78 @@
+/// Capture only matching physical instances during a synchronous node scan.
+/// A roster can name 16 peers; include our own still-unregistered node too.
+/// No borrowed pointers to middleware details survive the callback.
+namespace freehands.peer
+
+@repr(C)
+@derive(Copy)
+priv struct Probe {
+    priv high: u64 = 0
+    priv low: u64 = 0
+    priv name: [u8; 56] = [0u8; 56]
+    priv found: bool = false
+}
+
+@repr(C)
+priv struct Scan {
+    priv probes: [Probe; 17] = [Probe {}; 17]
+    priv count: u64 = 0
+    priv uncertain: bool = false
+}
+
+@c_fn("fh_iox_visit")
+priv fn visit(state: i32, ptr: u64, _exe: u64, name: u64, _config: u64, mut scan: Scan) -> i32 {
+    if state == 1 { return 1 } // Dead; recovery, not registration, retires it.
+    if state != 0 || name == 0 { scan.uncertain = true; return 0 }
+    provide { Iox } {
+        let id = instance(ptr)
+        for i in 0..scan.count {
+            if scan.probes[i].high != id.hi || scan.probes[i].low != id.lo { continue }
+            let len = 0u64
+            let data = Iox.node_text(name, mut len)
+            if len != 56 { scan.uncertain = true; return 0 }
+            let text = [0u8; 56]
+            let _ = Iox.copy(mut text, data, len)
+            if !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return 0 }
+            scan.probes[i].found = true
+        }
+    }
+    1
+}
+
+priv fn expect_owner(mut scan: Scan, scope: str, session: std.Uuid, owner: std.Uuid) fails { Invalid } {
+    let name = "$scope/${session.text()}"
+    if name.len() != 56 || scan.count >= 17 { fail Invalid.Membership }
+    let i = scan.count
+    scan.probes[i].high = owner.hi
+    scan.probes[i].low = owner.lo
+    for j in 0..56 { scan.probes[i].name[j] = name.byte(j) }
+    scan.count += 1
+}
+
+priv fn live(p: Participant, r: Directory) -> bool needs { Iox } fails { IpcError, Invalid } {
+    let scan = Scan {}
+    for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
+    expect_owner(mut scan, p.scope, p.state.session, p.state.instance)?
+    let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
+    if rc != 0 { fail IpcError.Scan(rc) }
+    if scan.uncertain { return false }
+    for i in 0..scan.count { if !scan.probes[i].found { return false } }
+    true
+}
+
+priv fn join(mut p: Participant) -> bool needs { Iox } fails { WireError, IpcError, Invalid } {
+    let r = directory(p)?
+    if r.members.len() >= 16 { fail Invalid.Membership }
+    for m in r.members {
+        if m.instance == p.state.instance || m.session == p.state.session || m.membership == .Fenced { fail Invalid.Membership }
+    }
+    if !live(p, r)? { return false }
+    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return false, _ => ? }
+    defer close_writer(move gate)
+    if directory(p)?.revision != r.revision { return false }
+    let i = r.members.len()
+    r.members.push(Member { session: p.state.session, instance: p.state.instance, membership: .Joining })
+    advance_directory(mut r)?
+    ack(mut p, gate, mut r, i)?
+    true
+}

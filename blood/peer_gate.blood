@@ -1,0 +1,187 @@
+/// src/peer/roster/gate.rs. Open/cache readers outside the gate. During
+/// admission only read already-open views and publish a single whole state.
+namespace freehands.peer
+
+priv linear struct Remote { priv instance: std.Uuid, priv view: View }
+priv linear struct Participant {
+    priv ports_lock: std.os.Fd
+    priv roster_lock: std.os.Fd
+    priv scope: str
+    priv workspace: std.Uuid
+    priv node: Node
+    priv board: Board
+    priv view: View
+    priv output: Producer
+    priv state: State
+    priv readers: Vec<Remote> = []
+}
+
+priv fn drop_remote(move remote: Remote) needs { Iox } {
+    let Remote { view, .. } = move remote
+    close_view(move view)
+}
+
+priv fn drop_ports(move p: Participant) needs { Iox, std.sys.Fs, std.sys.Clock } {
+    let Participant { node, board, view, output, readers, ports_lock, roster_lock, .. } = move p
+    closing(ports_lock)
+    defer release_lock(move ports_lock)
+    for remote in move readers { drop_remote(move remote) }
+    close_writer(move output)
+    close_view(move view)
+    closing(roster_lock)
+    close_board(move board)
+    release_lock(move roster_lock)
+    close_node(move node)
+}
+
+priv fn bind_ports(move node: Node, move board: Board, move ports_lock: std.os.Fd, move roster_lock: std.os.Fd, workspace: std.Uuid, scope: str, session: std.Uuid) -> Participant needs { Iox, std.sys.Fs } fails { IpcError, WireError, std.sys.IoError } {
+    errdefer release_lock(move ports_lock)
+    errdefer close_node(move node)
+    errdefer release_lock(move roster_lock)
+    errdefer close_board(move board)
+    let view = board_view(board)?
+    errdefer close_view(move view)
+    let _ = read_directory(read_board(view).view_of(), workspace)?
+    let state = State { session, instance: node.id }
+    let own = create_board(node, "$scope/s/${session.text()}", .State, write_state(workspace, 0, state)?)?
+    defer close_board(move own)
+    let output = board_writer(own)?
+    errdefer close_writer(move output)
+    std.sys.Fs.lock(roster_lock, .Unlock)?
+    std.sys.Fs.lock(ports_lock, .Unlock)?
+    Participant { ports_lock: move ports_lock, roster_lock: move roster_lock, scope: scope.clone(), workspace, node: move node, board: move board, view: move view, output: move output, state }
+}
+
+priv fn directory(p: Participant) -> Directory needs { Iox } fails { WireError } {
+    read_directory(read_board(p.view).view_of(), p.workspace)?
+}
+
+priv fn position(r: Directory, owner: std.Uuid) -> u64 fails { Invalid } {
+    for i in 0..r.members.len() { if r.members[i].instance == owner { return i } }
+    fail .Membership
+}
+
+priv fn publish_directory(writer: Producer, mut r: Directory) needs { Iox } fails { Invalid, WireError, IpcError } {
+    r.revision = add(r.revision, 1)?
+    publish_board(writer, write_directory(r)?)?
+}
+
+priv fn publish_state(mut p: Participant, epoch: u64, move next: State) needs { Iox } fails { WireError, IpcError } {
+    publish_board(p.output, write_state(p.workspace, epoch, next)?)?
+    p.state = move next
+}
+
+priv fn advance_directory(mut r: Directory) fails { Invalid } {
+    r.epoch = add(r.epoch, 1)?
+    for i in 0..r.members.len() {
+        if r.members[i].membership != .Fenced { r.members[i].membership = .Joining }
+    }
+}
+
+/// An ack must make the state visible before unblocking other participants.
+priv fn ack(mut p: Participant, writer: Producer, mut r: Directory, i: u64) needs { Iox } fails { Invalid, WireError, IpcError } {
+    if r.revision == std.u64.MAX { fail Invalid.Overflow }
+    let s = p.state.clone()
+    s.membership = .Active
+    s.revision = add(s.revision, 1)?
+    publish_state(mut p, r.epoch, move s)?
+    r.members[i].membership = .Active
+    publish_directory(writer, mut r)?
+}
+
+priv fn rebuild_views(mut p: Participant, r: Directory) needs { Iox } fails { IpcError, Invalid } {
+    let i = 0u64
+    while i < p.readers.len() {
+        if (try position(r, p.readers[i].instance)) is .Ok { i += 1; continue }
+        drop_remote(p.readers.swap_remove(i) ?? fail Invalid.Membership)
+    }
+    for m in r.members {
+        if m.instance == p.state.instance { continue }
+        let found = false
+        for item in p.readers { if item.instance == m.instance { found = true; break } }
+        if found { continue }
+        let board = open_board(p.node, "${p.scope}/s/${m.session.text()}", .State)?
+        defer close_board(move board)
+        let view = board_view(board)?
+        p.readers.push_linear(Remote { instance: m.instance, view: move view })
+    }
+}
+
+priv fn settled(r: Directory) -> bool {
+    for m in r.members { if m.membership == .Joining { return false } }
+    true
+}
+
+priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { IpcError, WireError, Invalid } {
+    let r = directory(p)?
+    let i = position(r, p.state.instance)?
+    rebuild_views(mut p, r)?
+    if r.members[i].membership == .Joining {
+        let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return false, _ => ? }
+        defer close_writer(move gate)
+        if directory(p)?.revision != r.revision { return false }
+        ack(mut p, gate, mut r, i)?
+    }
+    let now = directory(p)?
+    now.epoch == r.epoch && settled(now)
+}
+
+priv fn remote_state(p: Participant, r: Directory, m: Member) -> State needs { Iox } fails { Invalid, WireError } {
+    for remote in p.readers {
+        if remote.instance == m.instance { return read_state(read_board(remote.view).view_of(), r, m)? }
+    }
+    fail Invalid.Pending
+}
+
+priv fn hydrate(p: Participant, r: Directory) -> Roster needs { Iox } fails { Invalid, WireError } {
+    let _ = position(r, p.state.instance)?
+    if !settled(r) { fail Invalid.Pending }
+    let live = Roster { epoch: r.epoch, retired: r.retired, recovered: r.recovered }
+    for m in r.members {
+        if m.instance == p.state.instance { live.members.push(p.state.clone()) }
+        else { live.members.push(remote_state(p, r, m)?) }
+    }
+    live
+}
+
+priv fn watermark(p: Participant, policy: Policy) -> Observation needs { Iox } fails { Invalid, WireError } {
+    let r = directory(p)?
+    let seen = observe(hydrate(p, r)?, p.state.instance, policy)?
+    if directory(p)?.revision != r.revision { fail Invalid.Pending }
+    seen
+}
+
+priv fn try_claim(mut p: Participant, seen: Observation, command: u64, paths: Paths) -> Decision needs { Iox } fails { IpcError, WireError, Invalid } {
+    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return Decision.Wait, _ => ? }
+    defer close_writer(move gate)
+    let r = directory(p)?
+    if !settled(r) { return .Wait }
+    let live = hydrate(p, r)?
+    let answer = admit(mut live, seen, p.state.instance, command, paths)?
+    if answer == .Clear || answer == .Revalidated {
+        let i = position(r, p.state.instance)?
+        publish_state(mut p, r.epoch, live.members[i].clone())?
+    }
+    answer
+}
+
+priv fn finish_claim(mut p: Participant, command: u64, changed: Option<Paths>) needs { Iox } fails { IpcError, WireError, Invalid } {
+    let next = complete(p.state, command, changed)?
+    let gate = board_writer(p.board)?
+    defer close_writer(move gate)
+    let r = directory(p)?
+    let _ = position(r, p.state.instance)?
+    publish_state(mut p, r.epoch, move next)?
+}
+
+priv fn depart(p: Participant) needs { Iox } fails { IpcError, WireError, Invalid } {
+    if p.state.command != 0 { fail Invalid.Busy }
+    let gate = board_writer(p.board)?
+    defer close_writer(move gate)
+    let r = directory(p)?
+    let i = position(r, p.state.instance)?
+    r.retired = add(r.retired, p.state.generation)?
+    let _ = r.members.swap_remove(i) ?? fail Invalid.Membership
+    advance_directory(mut r)?
+    publish_directory(gate, mut r)?
+}

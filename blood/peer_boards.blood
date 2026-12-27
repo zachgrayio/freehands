@@ -1,0 +1,169 @@
+/// src/peer/state.rs, #[repr(C)] on the three supported little-endian ABIs.
+/// The roster is only an index. Never interpret an unread state as idle.
+namespace freehands.peer
+
+@derive(Eq, Copy)
+priv enum BoardKind { Roster, State }
+
+priv fn board_size(kind: BoardKind) -> u64 { if kind == .Roster { 600 } else { 4840 } }
+priv fn board_type(kind: BoardKind) -> str {
+    if kind == .Roster { "freehands::peer::state::Roster" } else { "freehands::peer::state::PeerState" }
+}
+
+@derive(Eq, Copy)
+priv struct Member {
+    priv session: std.Uuid
+    priv instance: std.Uuid
+    priv membership: Membership
+}
+
+@derive(Eq)
+priv struct Directory {
+    priv workspace: std.Uuid
+    priv epoch: u64 = 0
+    priv revision: u64 = 0
+    priv retired: u64 = 0
+    priv recovered: u64 = 0
+    priv members: Vec<Member> = []
+}
+
+priv fn small(b: [u8], at: u64) -> u64 { std.bytes.load_u16_le(b, at).to_u64() }
+
+priv fn read_directory(b: [u8], workspace: std.Uuid) -> Directory fails { WireError } {
+    if b.len != board_size(.Roster) { fail .Size }
+    if get_id(b, 32) != workspace { fail .Workspace }
+    if std.bytes.load_u16_le(b, 48) != PROTOCOL || b[50] > 16 { fail .Header }
+    let r = Directory { workspace, epoch: std.bytes.load_u64_le(b, 0), revision: std.bytes.load_u64_le(b, 8),
+        retired: std.bytes.load_u64_le(b, 16), recovered: std.bytes.load_u64_le(b, 24) }
+    for i in 0..b[50].to_u64() {
+        let base = 51 + i * 34
+        let session = get_id(b, base)
+        let instance = get_id(b, base + 16)
+        let membership: Membership = match small(b, base + 32) {
+            1 => .Joining
+            256 => .Active
+            512 => .Fenced
+            _ => fail WireError.Invalid
+        }
+        for m in r.members { if m.session == session || m.instance == instance { fail .Invalid } }
+        r.members.push(Member { session, instance, membership })
+    }
+    r
+}
+
+priv fn write_directory(r: Directory) -> std.bytes.Bytes fails { WireError } {
+    if r.members.len() > 16 { fail .Size }
+    let b = std.bytes.Bytes.zeroed(board_size(.Roster))
+    b.put_u64_le(0, r.epoch)
+    b.put_u64_le(8, r.revision)
+    b.put_u64_le(16, r.retired)
+    b.put_u64_le(24, r.recovered)
+    put_id(mut b, 32, r.workspace)
+    b.put_u16_le(48, PROTOCOL)
+    b.set(50, r.members.len().to_u8())
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        let base = 51 + i * 34
+        put_id(mut b, base, m.session)
+        put_id(mut b, base + 16, m.instance)
+        match m.membership {
+            .Joining => b.set(base + 32, 1)
+            .Active => b.set(base + 33, 1)
+            .Fenced => b.set(base + 33, 2)
+        }
+    }
+    b
+}
+
+priv const ACTIVE: u64 = 90
+priv const CHANGES: u64 = ACTIVE + 4
+priv const ARENA: u64 = CHANGES + HISTORY * 4
+priv const SPANS: u64 = ARENA + BYTES
+priv const USED: u64 = SPANS + PATHS * 4
+priv const COUNT: u64 = USED + 2
+
+priv fn pack(mut b: std.bytes.Bytes, at: u64, paths: Paths) fails { WireError } {
+    let used = small(b.view_of(), USED)
+    let start = small(b.view_of(), COUNT)
+    if paths.keys.len() > PATHS - start { fail .Size }
+    b.put_u16_le(at, start.to_u16())
+    b.put_u16_le(at + 2, paths.keys.len().to_u16())
+    for i in 0..paths.keys.len() {
+        let key = paths.keys[i]
+        if key.len() == 0 || key.len() > BYTES - used { fail .Size }
+        let slot = SPANS + 4 * (start + i)
+        b.put_u16_le(slot, used.to_u16())
+        b.put_u16_le(slot + 2, key.len().to_u16())
+        b.copy_from_str(ARENA + used, key, 0, key.len())
+        used += key.len()
+    }
+    b.put_u16_le(USED, used.to_u16())
+    b.put_u16_le(COUNT, (start + paths.keys.len()).to_u16())
+}
+
+priv fn write_state(workspace: std.Uuid, epoch: u64, s: State) -> std.bytes.Bytes fails { WireError } {
+    if s.history.len() > HISTORY || s.history.len() > s.generation || (s.command == 0) != s.active.keys.is_empty() { fail .Invalid }
+    let b = std.bytes.Bytes.zeroed(board_size(.State))
+    b.put_u64_le(0, epoch)
+    b.put_u64_le(8, s.revision)
+    b.put_u64_le(16, s.generation)
+    b.put_u64_le(24, s.generation - s.history.len())
+    b.put_u64_le(32, s.command)
+    put_id(mut b, 40, workspace)
+    put_id(mut b, 56, s.session)
+    put_id(mut b, 72, s.instance)
+    b.put_u16_le(88, PROTOCOL)
+    pack(mut b, ACTIVE, s.active)?
+    for i in 0..s.history.len() {
+        if s.history[i].keys.is_empty() { fail .Invalid }
+        pack(mut b, CHANGES + 4 * i, s.history[i])?
+    }
+    b
+}
+
+/// Only consume the contiguous prefix of referenced keys. A failed retain in
+/// Rust may leave unused bytes in the tail. Never depend on padding or slack.
+priv fn unpack(b: [u8], at: u64, mut cursor: u64, mut offset: u64) -> Paths fails { WireError } {
+    let start = small(b, at)
+    let n = small(b, at + 2)
+    if start != cursor || start + n > small(b, COUNT) || at != ACTIVE && n == 0 { fail .Invalid }
+    let paths = Paths {}
+    for i in start..start + n {
+        let slot = SPANS + 4 * i
+        let pos = small(b, slot)
+        let len = small(b, slot + 2)
+        if pos != offset || len == 0 || pos + len > small(b, USED) { fail .Invalid }
+        let key = std.text.from_utf8_slice(b[ARENA + pos..ARENA + pos + len]) ?? fail WireError.Invalid
+        // overlaps() relies on canonical sorted, non-overlapping keys.
+        if i != start {
+            let prev = paths.keys[i - start - 1]
+            if !(prev.cmp(key) is .Less) || covers(prev, key) || key == "." { fail .Invalid }
+        }
+        paths.keys.push(key)
+        paths.bytes += len
+        offset += len
+    }
+    cursor += n
+    paths
+}
+
+priv fn read_state(b: [u8], r: Directory, m: Member, recovery: bool = false) -> State fails { WireError } {
+    if b.len != board_size(.State) { fail .Size }
+    let epoch = std.bytes.load_u64_le(b, 0)
+    let prior = recovery && m.membership == .Joining && epoch > 0 && epoch < r.epoch
+    if std.bytes.load_u16_le(b, 88) != PROTOCOL || get_id(b, 40) != r.workspace || get_id(b, 56) != m.session ||
+        get_id(b, 72) != m.instance || epoch != r.epoch && !prior { fail .Header }
+    let generation = std.bytes.load_u64_le(b, 16)
+    let evicted = std.bytes.load_u64_le(b, 24)
+    if evicted > generation || generation - evicted > HISTORY || small(b, USED) > BYTES || small(b, COUNT) > PATHS { fail .Invalid }
+    let cursor = 0u64
+    let offset = 0u64
+    let active = unpack(b, ACTIVE, mut cursor, mut offset)?
+    let command = std.bytes.load_u64_le(b, 32)
+    if (command == 0) != active.keys.is_empty() { fail .Invalid }
+    let s = State { session: m.session, instance: m.instance, membership: m.membership, command, active, generation,
+        revision: std.bytes.load_u64_le(b, 8) }
+    for i in 0..generation - evicted { s.history.push(unpack(b, CHANGES + 4 * i, mut cursor, mut offset)?) }
+    if cursor != small(b, COUNT) || offset != small(b, USED) { fail .Invalid }
+    s
+}

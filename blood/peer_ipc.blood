@@ -1,0 +1,136 @@
+namespace freehands.peer
+
+@derive(Show, Eq, Copy)
+priv enum IpcError { Config, Name, Node(i32), Create(i32), Open(i32), Reader(i32), Writer(i32), Scan(i32), Unavailable, Busy, Entry(i32), Layout }
+
+priv const IPC: i32 = 1
+priv const SIGNALS_DISABLED: i32 = 2
+priv linear struct Node { priv handle: Handle, priv id: std.Uuid }
+priv linear struct Board { priv handle: Handle, priv kind: BoardKind }
+priv linear struct View { priv handle: Handle, priv kind: BoardKind }
+priv linear struct Producer { priv handle: Handle, priv kind: BoardKind }
+
+priv fn close_node(move node: Node) needs { Iox } {
+    let Node { handle, .. } = move node
+    Iox.drop_node(handle.raw)
+}
+priv fn close_board(move board: Board) needs { Iox } {
+    let Board { handle, .. } = move board
+    Iox.drop_board(handle.raw)
+}
+priv fn close_view(move reader: View) needs { Iox } {
+    let View { handle, .. } = move reader
+    Iox.drop_view(handle.raw)
+}
+priv fn close_writer(move writer: Producer) needs { Iox } {
+    let Producer { handle, .. } = move writer
+    Iox.drop_producer(handle.raw)
+}
+
+priv fn instance(ptr: u64) -> std.Uuid needs { Iox } {
+    let id = Handle {}
+    Iox.copy_id(0, ptr, mut id)
+    defer Iox.drop_id(id.raw)
+    std.Uuid { hi: Iox.id_high(id), lo: Iox.id_low(id) }
+}
+
+/// root is the directory actually opened; the prefix is always derived from
+/// the canonical home even if the OS needs a short alias for the path.
+priv fn open_node(root: str, prefix: str, name: str) -> Node needs { Iox } fails { IpcError } {
+    if root.len() + CONNECTION_BYTES > 255 { fail IpcError.Config }
+    let cfg = Handle {}
+    if Iox.config(0, mut cfg) != 0 { fail .Config }
+    defer Iox.drop_config(cfg.raw)
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(root) ?? fail IpcError.Config
+        let ns = std.ffi.CStr.from_str(prefix) ?? fail IpcError.Config
+        if Iox.root(cfg, path) != 0 || Iox.prefix(cfg, ns) != 0 { fail .Config }
+    }
+    // A dead node may still have descendants writing. Preserve its evidence.
+    Iox.on_create(cfg, false)
+    Iox.on_destroy(cfg, false)
+    Iox.on_open(cfg, false)
+    Iox.history(cfg, 32)
+    Iox.capacity(cfg, 32)
+    let label = Handle {}
+    if Iox.node_name(0, name, mut label) != 0 { fail .Name }
+    defer Iox.drop_name(label.raw)
+    let builder = Handle { raw: Iox.builder(0) }
+    Iox.set_name(builder, Iox.node_ptr(label.raw))
+    Iox.set_config(builder, cfg)
+    Iox.signals(builder, SIGNALS_DISABLED)
+    let handle = Handle {}
+    let rc = Iox.create(builder.raw, 0, IPC, mut handle)
+    if rc != 0 { fail .Node(rc) }
+    Node { handle, id: instance(Iox.node_id(handle, IPC)) }
+}
+
+priv fn service(node: Node, name: str) -> u64 needs { Iox } fails { IpcError } {
+    let label = Handle {}
+    if Iox.name(0, name, mut label) != 0 { fail .Name }
+    defer Iox.drop_service_name(label.raw)
+    Iox.service(node.handle, 0, Iox.name_ptr(label.raw))
+}
+
+priv fn create_board(node: Node, name: str, kind: BoardKind, initial: std.bytes.Bytes) -> Board needs { Iox } fails { IpcError } {
+    if initial.len() != board_size(kind) { fail .Layout }
+    let builder = Handle { raw: Iox.creator(service(node, name)?) }
+    if Iox.key_create(builder, b"u8", 1, 1) != 0 { Iox.drop_creator(builder.raw); fail .Layout }
+    Iox.eq_create(builder, Iox.compare())
+    Iox.readers(builder, 16)
+    Iox.nodes(builder, 24)
+    let handle = Handle {}
+    // Creator borrows the initial value through create, which consumes the
+    // builder on both success and error. It never owns the Blood allocation.
+    Iox.add(builder, Key {}, initial.view_of(), 0, board_type(kind), initial.len(), 8)
+    let rc = Iox.create_board(builder.raw, 0, mut handle)
+    if rc != 0 { fail .Create(rc) }
+    Board { handle, kind }
+}
+
+priv fn open_board(node: Node, name: str, kind: BoardKind) -> Board needs { Iox } fails { IpcError } {
+    let builder = Handle { raw: Iox.opener(service(node, name)?) }
+    if Iox.key_open(builder, b"u8", 1, 1) != 0 { Iox.drop_opener(builder.raw); fail .Layout }
+    Iox.eq_open(builder, Iox.compare())
+    if kind == .Roster { Iox.min_readers(builder, 16); Iox.min_nodes(builder, 24) }
+    let handle = Handle {}
+    let rc = Iox.open_board(builder.raw, 0, mut handle)
+    if rc != 0 { fail .Open(rc) }
+    Board { handle, kind }
+}
+
+priv fn board_view(board: Board) -> View needs { Iox } fails { IpcError } {
+    let reader = Handle {}
+    let code = Iox.create_reader(Iox.reader(board.handle, 0), 0, mut reader)
+    if code != 0 { fail .Reader(code) }
+    defer Iox.drop_reader(reader.raw)
+    let handle = Handle {}
+    let rc = Iox.view(reader, 0, mut handle, Key {}, board_type(board.kind), board_size(board.kind), 8)
+    if rc != 0 { fail .Entry(rc) }
+    View { handle, kind: board.kind }
+}
+
+priv fn board_writer(board: Board) -> Producer needs { Iox } fails { IpcError } {
+    let writer = Handle {}
+    let code = Iox.create_writer(Iox.writer(board.handle, 0), 0, mut writer)
+    if code == 1 { fail .Busy }
+    if code != 0 { fail .Writer(code) }
+    defer Iox.drop_writer(writer.raw)
+    let handle = Handle {}
+    let rc = Iox.producer(writer, 0, mut handle, Key {}, board_type(board.kind), board_size(board.kind), 8)
+    if rc != 0 { fail .Entry(rc) }
+    Producer { handle, kind: board.kind }
+}
+
+priv fn read_board(reader: View) -> std.bytes.Bytes needs { Iox } {
+    let n = board_size(reader.kind)
+    let data = std.bytes.Bytes.zeroed(n)
+    let buf = data.slice_mut(0, n)
+    Iox.get(reader.handle, mut buf, 8, 0)
+    data
+}
+
+priv fn publish_board(writer: Producer, data: std.bytes.Bytes) needs { Iox } fails { IpcError } {
+    if data.len() != board_size(writer.kind) { fail .Layout }
+    Iox.publish(writer.handle, data.view_of(), 8)
+}

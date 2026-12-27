@@ -1,0 +1,38 @@
+/// src/peer/roster.rs. A service connection uses a 40-byte hash, two
+/// separators and two decimal u128s, in addition to the prefix and suffix.
+/// iceoryx2 aborts (rather than returning an error) on path overflow.
+namespace freehands.peer
+
+priv const CONNECTION_BYTES: u64 = 1 + 15 + 40 + 2 + 2 * 39 + 11
+
+priv fn short_root() -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let uid = std.os.current_euid() ?? fail std.sys.io(.Invalid, "effective uid")
+    let dir = "/tmp/fh-wake-$uid"
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        std.sys.IoError { kind: .Exists, .. } => ()
+        _ => ?
+    }
+    let st = std.os.lstat_bytes(dir) ?? fail std.sys.io(.Invalid, dir)
+    if (std.sys.stat_mode(st) & 0o170077u16) != 0o040000u16 || std.sys.stat_uid(st) != uid {
+        fail std.sys.io(.Denied, dir)
+    }
+    dir
+}
+
+priv fn state_root(root: str, hash: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if std.os.target() is .Windows || root.len() + CONNECTION_BYTES <= 255 { return root.clone() }
+    let alias = "${short_root()?}/state-${hash[0..32]}"
+    let target = std.sys.Fs.resolve(root)?
+    std.sys.Fs.symlink(target, alias) catch {
+        std.sys.IoError { kind: .Exists, .. } => {
+            if std.sys.Fs.read_link(alias)? != target { fail std.sys.io(.Denied, alias) }
+        }
+        _ => ?
+    }
+    alias
+}
+
+priv fn ipc_root(home: str) -> str {
+    // Preserve PathBuf::join("peers/iox2") spelling: this string is hashed.
+    if std.os.target() is .Windows { "$home\\peers/iox2" } else { std.path.join(home, "peers/iox2") }
+}
