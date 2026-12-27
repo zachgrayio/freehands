@@ -19,7 +19,7 @@ priv fn release_feed(move watch: Option<WatchFeed>) {
 
 priv fn feed_sample(mut f: ChatFeed, id: str, report: ProcessReport) {
     for (key, index) in f.running {
-        if key == id { f.cells[index].resources = .Some(report.clone()); return }
+        if key == id { f.reflow = true; f.cells[index].resources = .Some(report.clone()); return }
     }
 }
 
@@ -56,6 +56,19 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
     let detail = if active > 0 { " · $active running" } else if open { " · sampled" } else { "" }
     rows.push("  │  $mark Processes ($n)$detail")
     if !open { return }
+    for (index,indent,edge) in process_tree(r,n) {
+        let m = r.members[index]
+        let state = if m.running { "●" } else { " " }
+        let start = "  │  $indent$edge $state ${m.pid}  "
+        let space = width.saturating_sub(std.text.str_width(start))
+        let metrics = member_metrics(m, space.saturating_sub(12))
+        let label = ui.tokens.fit(member_label(m), space.saturating_sub(std.text.str_width(metrics)), .Right)
+        rows.push("$start$label$metrics")
+    }
+}
+
+priv fn process_tree(r: ProcessReport,n: u64) -> Vec<(u64,str,str)> {
+    let nodes: Vec<(u64,str,str)> = []
     // Sort indices, not argv. Looking only backwards for the most recent
     // parent birth both disambiguates PID reuse and excludes cycles.
     let order: Vec<u64> = []
@@ -79,14 +92,7 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
     while !stack.is_empty() {
         let (i, indent, last) = stack.pop() ?? break
         if i < n {
-            let m = r.members[order[i]]
-            let edge = if last { "└─" } else { "├─" }
-            let state = if m.running { "●" } else { " " }
-            let start = "  │  $indent$edge $state ${m.pid}  "
-            let space = width.saturating_sub(std.text.str_width(start))
-            let metrics = member_metrics(m, space.saturating_sub(12))
-            let label = ui.tokens.fit(member_label(m), space.saturating_sub(std.text.str_width(metrics)), .Right)
-            rows.push("$start$label$metrics")
+            nodes.push((order[i],indent.clone(),if last { "└─" } else { "├─" }))
             if indent.len() < 64 { indent.push(if last { "   " } else { "│  " }) }
         }
         let j = children[i].len()
@@ -95,4 +101,5 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
             stack.push((children[i][j], indent.clone(), j + 1 == children[i].len()))
         }
     }
+    nodes
 }

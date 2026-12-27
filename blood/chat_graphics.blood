@@ -69,7 +69,7 @@ priv fn gallery_regions(g: Gallery, grid: terminal.Grid, base: tui.Color) -> Vec
         let first = std.num.max(g.first,a.first)
         let last = std.num.min(g.first+g.page,a.last)
         if first >= last { continue }
-        let area = RasterArea { id: item.id, slot: a.slot, row: g.top+first-g.first,
+        let area = RasterArea { id: item.id, slot: a.slot, col: g.left+4, row: g.top+first-g.first,
             cols: item.cols, rows: last-first, cut: (first-a.first)*g.cell.1 }
         if unobscured(grid, area, base) { found.push(area) }
     }

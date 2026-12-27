@@ -51,3 +51,16 @@ test "inline: input menu clamps to a short terminal and keeps the selected provi
     assert input_menu_height(mut c, 13, 25) == 11 && c.first == 0
     assert input_menu_height(mut c, 13, 1) == 0 && c.cursor is .None
 }
+
+test "Ratatui 100x30 and 80x24: the slash tray displaces the composer, never the footer" {
+    for (width,height,top,body) in [(100u64,30u64,22u64,19u64),(80u64,24u64,16u64,14u64)] {
+        let frame = chat_bounds(width, height, 1, 0, false)
+        assert frame.input == top && frame.body == body && frame.width == width - 4
+        let rows: Vec<str> = []
+        menu_rows(slash_names("/", Map.new()), frame.width, frame.available, mut rows)
+        assert rows.len() == 10 && rows[0].is_empty() && rows[1].starts_with(" › /help")
+        place_tray(mut frame, rows.len())
+        assert frame.input == top-10 && frame.body == body-10
+        assert frame.input + 5 + rows.len() == height - 3
+    }
+}

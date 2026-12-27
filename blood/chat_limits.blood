@@ -1,0 +1,143 @@
+/// src/bin/freehands/ui/chat/context.rs. Working budget is advisory. Auto
+/// compaction never exceeds the model's physical input/retention constraints.
+namespace freehands
+
+priv struct LimitsEditor {
+    priv api: bool
+    priv model: str
+    priv window: u64
+    priv keep: u64
+    priv limit: u64
+    priv max_input: Option<u64>
+    priv default_work: Option<u64>
+    priv breakpoint: Option<u64>
+    priv values: Vec<str>
+    priv focus: u64
+    priv hit: Option<u64> = .None
+    priv error: str = ""
+}
+
+priv fn digits(n: u64) -> str {
+    let text = "$n"
+    let result = ""
+    for i in 0..text.len() {
+        if i > 0 && (text.len()-i)%3 == 0 { result.push(",") }
+        result.push(text[i..i+1])
+    }
+    result
+}
+
+priv fn edit_limits(meta: Meta,cfg: std.json.Value,window: Option<u64>) -> LimitsEditor {
+    let local = (cfg.get("model_overrides") ?? .Null).get(meta.model) ?? .Null
+    let base = put_field(cfg,["model_overrides",meta.model.clone(),"auto_compact_tokens"],0,.None)
+    let budget = editor_budget(meta,window,base)
+    // The F6 editor uses the displayed window even for an unknown model.
+    // This does not turn that fallback into a proactive SELF compaction policy.
+    if budget.fallback { budget = editor_budget(meta,.Some(budget.size),base) }
+    let spec = (std.json.Value.parse(models_template) ?? .Null).get(meta.model) ?? .Null
+    let values: Vec<str> = []
+    for key in ["working_context_window","auto_compact_tokens"] { values.push(if count(local,key) is .Some(n) { "$n" } else { "" }) }
+    LimitsEditor { model: meta.model.clone(), api: meta.mode == .Api, window: if budget.window == 0 { budget.size } else { budget.window },keep: budget.keep,
+        default_work: count(spec,"working_context_window"), limit: budget.compact_threshold, max_input: count(spec,"max_input_tokens"),
+        breakpoint: count(spec.get("long_context") ?? .Null,"above_input_tokens"), values, focus: if meta.mode == .Api { 1 } else { 0 } }
+}
+
+priv fn save_limits(home: str, limits: LimitsEditor) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let auto = if limits.values[1].is_empty() { limits.limit } else { std.num.parse_u64(limits.values[1]) ?? fail provider_error("Invalid token count") }
+    if !limits.values[1].is_empty() && (auto <= limits.keep || auto > limits.limit) { fail provider_error("Auto must exceed ${limits.keep} and be at most ${limits.limit}") }
+    let working = std.num.parse_u64(limits.values[0]) ?? 0u64
+    if working > 0 && working >= auto { fail provider_error("Budget must be below auto compaction") }
+    let lock = acquire(child_path(home,"config.lock"),.ExclusiveNonBlocking)?
+    defer release(move lock)
+    let data = config(home)?
+    let overrides = data.get("model_overrides") ?? std.json.object().finish()
+    if !overrides.is_object() || !(overrides.get(limits.model) ?? std.json.object().finish()).is_object() { fail provider_error("Invalid model settings") }
+    let keys = ["working_context_window","auto_compact_tokens"]
+    for i in 0..2 {
+        let value: Option<std.json.Value> = if limits.values[i].is_empty() { .None } else {
+            let n = if i == 0 { working } else { auto }
+            .Some(std.json.Value.parse("$n") ?? fail provider_error("Invalid token count"))
+        }
+        data = put_field(data,["model_overrides",limits.model.clone(),keys[i].clone()],0,value)
+    }
+    let _ = model_policy(limits.model,data)?
+    std.sys.Fs.write_atomic(child_path(home,"config.json"),std.json.encode_pretty(data))?
+    data
+}
+
+priv fn limits_key(mut e: Dispatcher,mut s: Chat,ev: terminal.Event) needs { std.sys.Fs } {
+    let page = s.limits.take() ?? return
+    let save = false
+    let focus = page.focus
+    if ev is .Key { code,mods,kind } && kind != terminal.KEY_RELEASE {
+        page.error = ""
+        if code == terminal.KEY_ESCAPE || code == 99 && mods & terminal.MOD_CTRL != 0 { return }
+        if code == terminal.KEY_TAB || code == terminal.KEY_UP || code == terminal.KEY_DOWN { if !page.api { page.focus = 1-focus } }
+        if code >= 48 && code <= 57 && page.values[focus].len() < 16 { page.values[focus].push("${code-48}") }
+        if code == terminal.KEY_DELETE { page.values[focus] = "" }
+        if code == terminal.KEY_BACKSPACE && !page.values[focus].is_empty() {
+            let value = page.values[focus]
+            page.values[focus] = value[0..value.len()-1].clone()
+        }
+        save = code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS
+    } else if ev is .Mouse { kind, button: 0,col,row,.. } {
+        let w = std.num.min(62u64,s.width)
+        let x = col.to_u64().saturating_sub((s.width-w)/2)
+        let y = row.to_u64().saturating_sub(s.height.saturating_sub(14)/2)
+        let hit: Option<u64> = if x < 2 || x+2 >= w { .None } else if y == 6 && !page.api { .Some(0) } else if y == 7 { .Some(1) }
+            else if y == 12 && x < 18 { .Some(2) } else if y == 12 && x >= 20 && x < 34 { .Some(3) } else { .None }
+        if kind == terminal.MOUSE_PRESS { page.hit = hit }
+        if kind == terminal.MOUSE_RELEASE && page.hit.take() == hit && hit is .Some(n) {
+            if n == 3 { return }
+            if n < 2 { page.focus = n }
+            save = n == 2
+        }
+    }
+    if save && s.width >= 44 && s.height >= 14 {
+        if s.started is .Some(_) || e.ready.len() == 0 { page.error = "Save after the current turn finishes" }
+        else {
+            match try save_limits(e.defaults.home,page) {
+                .Err(error) => page.error = error.path
+                .Ok(cfg) => {
+                    let budget = editor_budget(e.ready.view_linear()[0].record.meta,e.defaults.options.window,cfg)
+                    s.percent = s.used.saturating_mul(100)/std.num.max(1u64,budget.size)
+                    e.defaults.cfg = move cfg
+                    s.notice = "Context settings saved for this model"
+                    return
+                }
+            }
+        }
+    }
+    s.limits = .Some(move page)
+}
+
+priv fn draw_limits(page: LimitsEditor,used: u64,t: tui.Theme,mut v: tui.View<TurnEvent>) {
+    let width = std.num.min(62u64,v.width().to_u64())
+    let height = v.height().to_u64()
+    let small = width < 44 || height < 14
+    let auto = std.num.parse_u64(page.values[1]) ?? page.limit
+    let working = if page.default_work is .Some(n) && n < auto { digits(n) } else { "full window" }
+    let lines: Vec<str> = [page.model.clone(),"${digits(used)} / ${digits(page.window)} tokens",
+        if page.breakpoint is .Some(n) { "Higher rates above ${digits(n)} input tokens" } else { "No known pricing breakpoint" },
+        if page.max_input is .Some(n) { "Maximum input     ${digits(n)}" } else { "" }, "",
+        if page.api { "Working budget    API-managed" } else { " Working budget   ${if page.values[0].is_empty() { "default · $working" } else { page.values[0] }}" },
+        " Auto compact     ${if page.values[1].is_empty() { "default · ${digits(page.limit)}" } else { page.values[1] }}", "",
+        "Tab switch · Del reset · type tokens", if page.api { "API handles compaction" } else { "Advisory only · 0 uses full window" },page.error.clone()," Enter · Save      Esc · Cancel"]
+    let x = (v.width().to_u64()-width)/2
+    let y = height.saturating_sub(14)/2
+    v.overlay("limits",anchor: .Absolute,offset_x: x.to_i16(),offset_y: y.to_i16(),width: .Fixed {cells: width.to_u16()},height: .Fixed {cells: 14},background: t.raised,backdrop: false) { mut v =>
+        if small { v.text("Resize for context settings · Esc closes",foreground: t.warn.foreground) }
+        else {
+            v.text(frame_rule("Context limits",width),foreground: t.accent.foreground,bold: true)
+            for i in 0..lines.len() {
+                let active = i == 5+page.focus
+                v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
+                    v.text("│ ",foreground: t.accent.foreground)
+                    v.text_untrusted(lines[i],width: .Fill,foreground: if active { t.base } else if i == 10 { t.danger.foreground } else if i == 2 { t.warn.foreground } else { t.text.foreground },background: if active { t.accent.foreground } else { t.raised })
+                    v.text(" │",foreground: t.accent.foreground)
+                }
+            }
+            v.text("╰${"─".repeat(width-2)}╯",foreground: t.accent.foreground)
+        }
+    }
+}

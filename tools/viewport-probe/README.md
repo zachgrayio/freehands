@@ -1,6 +1,56 @@
 # Conversation rendering performance
 
-## Current renderer
+## Compare Rust and Blood terminal frames
+
+`compare.py` opens both real binaries on controlling PTYs. It creates disposable
+profiles at the **same path** for each pair, seeds one SELF conversation and a
+Git workspace, selects Midnight and the same two providers, and points the model
+client at an unused loopback endpoint. No account or personal session is needed.
+
+On Linux, from the repository root:
+
+```sh
+bazel build //src/bin:freehands //:freehands
+python3 -m venv /tmp/fh-vt
+/tmp/fh-vt/bin/pip install pyte==0.8.2
+/tmp/fh-vt/bin/python tools/viewport-probe/compare.py \
+  bazel-bin/src/bin/freehands bazel-bin/src/bin/freehands-blood.exe \
+  /tmp/fh-frames > /tmp/fh-screens.csv
+diff -u /tmp/fh-frames/{rust,blood}/100x30/slash.txt
+```
+
+Use `--sizes 100x30 --states chat,slash,settings,sheet` for a short pass. The
+full matrix uses 80×24, 100×30 and 140×42. See `CASES` for the input sequence
+of each state. Each capture saves the raw byte stream (`.ansi`), visible rows
+(`.txt`) and per-cell text, foreground, background and attributes (`.json`).
+The CSV reports separate counts for character and style differences. The last
+column omits foreground/weight differences on blank cells without decorations;
+it still compares background fills. The recorder handles scroll regions and
+SU/SD, so moved rows are not mistaken for remnants of a previous frame.
+
+This is a **manual diagnostic**, not a pass/fail oracle. It samples after output
+quiets, doesn't express every interactive state, and doesn't normalize timestamps,
+FPS, platform labels, or Blood's extra Phosphor Red theme. Inspect both grids:
+matching text doesn't imply matching colors, hit targets or transitions. Use
+`//tests:protocol` and `//tests:blood_protocol` for synchronized interactions,
+including selecting Settings, submitting via the physical Send label, and
+changing pages in a running worksheet. The capture dependency is not part of
+the release or test runtime.
+
+### Blood layout checks
+
+`bazel test //blood:test` covers warm layout reuse and navigation in
+[`chat_flow_tests.blood`](../../blood/chat_flow_tests.blood). It counts logical
+rows measured rather than imposing timing thresholds. It exercises a 1,000-page
+conversation, 160 warm frames, streaming, width changes, scrolling to the first
+page and back, and folded tools. The renderer owns a width-specific window of
+wrapped rows, hit regions, style runs and media positions. Typing reuses that
+layout; a change to the final assistant message invalidates its tail. Jumping
+into history, expanding cells or changing width can rebuild the window. These
+checks do not measure allocations or establish equivalent performance to the
+Ratatui benchmarks below.
+
+## Rust reference renderer
 
 Run the [integrated renderer benchmark](../../src/bin/freehands/ui/chat/feed/render/tests.rs) from the repository root with Bazel (on Windows, use `//src/bin:cli_test_windows`):
 

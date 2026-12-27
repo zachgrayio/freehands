@@ -2616,3 +2616,76 @@ async fn live_cell_process_disclosure_keeps_the_same_pid_after_exit() -> anyhow:
     term.type_keys("/quit\r");
     wait_for_exit(term).await
 }
+
+/// Physical cells, not text occurrence: the same descriptions at the top of
+/// scrollback are not a completion tray. See ui/chat/view/composer.rs.
+#[tokio::test]
+async fn composer_tray_keeps_two_footer_rows_and_mouse_targets() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--auto-providers", "starlark,sql"],
+    )
+    .await?;
+    term.skip_project().await;
+    term.until_visible("? keys").await;
+    assert_eq!(term.label_position("Ask ▾"), (25, 7));
+    assert_eq!(term.label_position("↑ Send"), (27, 90));
+    assert_eq!(term.label_position("? keys"), (29, 4));
+    term.type_keys("/");
+    term.until_visible("Enter select  ·  Esc close").await;
+    assert_eq!(term.label_position("Ask ▾"), (15, 7));
+    assert_eq!(term.label_position("↑ Send"), (17, 90));
+    assert_eq!(term.label_position("› /help"), (19, 4));
+    assert_eq!(term.label_position("1 of "), (27, 4));
+    assert_eq!(term.label_position("F4 search"), (28, 4));
+    term.type_keys("\x1b[B");
+    term.until_visible("2 of ").await;
+    assert_eq!(term.label_position("› /usage"), (20, 4));
+    term.type_keys("\x1b");
+    term.until_gone("Enter select").await;
+    term.type_keys("\x7fmouse send");
+    term.until_visible("mouse send").await;
+    term.click_label("↑ Send");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "mouse send"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_fields_preview_and_provider_popup_share_the_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--auto-providers", "starlark,sql"],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("/settings\r");
+    term.until_visible("JSON · preview").await;
+    assert_eq!(term.label_position("Fields · 1 /"), (4, 3));
+    assert_eq!(term.label_position("JSON · preview"), (4, 53));
+    term.type_keys("\x1b[B\r");
+    term.until_visible("Only enable workers you trust").await;
+    term.until_visible("7 enabled").await;
+    term.type_keys(" ");
+    term.until_visible("6 enabled").await;
+    term.type_keys("\x1b");
+    term.until_gone("6 enabled").await;
+    term.type_keys("\r");
+    term.until_visible("7 enabled").await;
+    term.type_keys("\x1b");
+    term.until_gone("7 enabled").await;
+    term.type_keys("\x1b");
+    term.until_visible("Ask anything").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    Ok(())
+}

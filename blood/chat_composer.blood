@@ -8,6 +8,7 @@ priv struct CellComposer {
     priv first: u64 = 0
     priv top: u64 = 0
     priv shown: u64 = 0
+    priv left: u64 = 0
     priv label_width: u64 = 0
     priv check: Option<u64> = .None
     priv valid: bool = false
@@ -68,7 +69,7 @@ priv fn pick_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool n
         if kind == terminal.MOUSE_PRESS && button == 0 {
             s.composer.cursor = .None
             let y = row.to_u64()
-            if col < 36 && y >= s.composer.top && y < s.composer.top + s.composer.shown {
+            if col.to_u64() >= s.composer.left.saturating_sub(2) && col.to_u64() < s.composer.left + 34 && y >= s.composer.top && y < s.composer.top + s.composer.shown {
                 let index = s.composer.first + y - s.composer.top
                 choose_input(mut e, mut s, index)
             }
@@ -94,8 +95,8 @@ priv fn cell_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8])
     let open = false
     if ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS { open = code == terminal.KEY_DOWN && mods == terminal.MOD_ALT }
     if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
-        if row.to_u64() + 2 == s.height && col.to_u64() < s.composer.label_width { open = true }
-        if row.to_u64() + 1 == s.height && col < 12 && s.composer.active is .Some(i) {
+        if row.to_u64() == s.frame.input + 1 + s.frame.inset && col.to_u64() >= s.composer.left && col.to_u64() < s.composer.left + s.composer.label_width { open = true }
+        if row.to_u64() == s.frame.input && col.to_u64() >= s.frame.x + 2 && col.to_u64() < s.frame.x + 14 && s.composer.active is .Some(i) {
             submit_cell(mut e, mut s, i, false)
             return true
         }
@@ -147,46 +148,108 @@ priv fn input_menu_height(mut c: CellComposer, total: u64, available: u64) -> u6
 
 priv fn draw_input_menu(c: CellComposer, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let cursor = c.cursor ?? return
-    v.text(" Input", foreground: t.quiet.foreground)
-    for pos in c.first..c.first+c.shown {
-        let item = if pos == 0 { "Ask the agent" } else { provider_label(r.modes[pos - 1]) }
-        let selected = cursor == pos
-        let arrow = if selected { " ▸ " } else { "   " }
-        v.text_untrusted("$arrow$item", width: .Fixed { cells: 36 }, foreground: if selected { t.base } else { t.text.foreground },
-            background: if selected { t.accent.foreground } else { t.raised })
+    let x = c.left.saturating_sub(2)
+    v.overlay("input-menu", anchor: .Absolute, offset_x: x.to_i16(), offset_y: c.top.saturating_sub(1).to_i16(),
+        width: .Fixed { cells: 36 }, height: .Fixed { cells: (c.shown + 2).to_u16() }, background: t.raised, backdrop: false) { mut v =>
+        v.text("┌ Input ${"─".repeat(27)}┐", foreground: t.border)
+        for pos in c.first..c.first+c.shown {
+            let item = if pos == 0 { "Ask the agent" } else { provider_label(r.modes[pos - 1]) }
+            let selected = cursor == pos
+            let arrow = if selected { " ▸ " } else { "   " }
+            v.row(width: .Fill) { mut v =>
+                v.text("│", foreground: t.border)
+                v.text_untrusted("$arrow$item", width: .Fill, foreground: if selected { t.accent.foreground } else { t.text.foreground }, bold: selected)
+                v.text("│", foreground: t.border)
+            }
+        }
+        v.text("└${"─".repeat(34)}┘", foreground: t.border)
     }
 }
 
-priv fn draw_input(mut s: Chat, r: Route, height: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let label = if !s.notebook { "" } else if s.composer.active is .Some(i) { "${provider_label(r.modes[i])} ▾ " }
-        else if cell_sources(r) == 0 { "Ask " } else { "Ask ▾ " }
-    let size = std.num.min(s.width / 3, std.text.str_width(label))
-    let width = std.num.max(1u64, s.width.saturating_sub(size + 1)).to_u16()
+priv fn draw_controls(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = s.frame.width
+    let busy = s.started is .Some(_)
+    let buttons = width >= 16 && s.feed.selected is .None && s.composer.active is .None && s.feed.search is .None
+    let priority = if s.live { "Steer    " } else { "Next step" }
+    let key = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
+    let next = if width < 32 { " ↗ " } else if width >= 52 { " ↗ $priority  $key " } else if s.live { "   ↗ Steer   " } else { " ↗ Next step " }
+    let queue = if width < 32 { " + " } else { " Queue " }
+    let button = if !buttons { "" } else if !busy { " ↑ Send " } else { "${queue}─${next}─ ■ " }
+    let n = std.text.str_width(button)
+    let mode = mode_label(r)
+    let k = if buttons && std.text.str_width(mode) + n + 6 <= width { std.text.str_width(mode) } else { 0u64 }
+    if buttons { s.frame.send = s.frame.x + width.saturating_sub(n+2); s.frame.mode = k }
+    if buttons && busy { s.frame.priority = s.frame.send + std.text.str_width(queue) + 1 }
+    v.rich(width: .Fill) { mut v =>
+        let edge = tui.Style { foreground: t.border }
+        v.span("╰──", edge)
+        if k != 0 { v.span(mode, tui.Style { foreground: t.accent.foreground, bold: true }) }
+        v.span("─".repeat(width.saturating_sub(5+k+n)), edge)
+        if busy && buttons {
+            v.span(queue, tui.Style { foreground: t.base, background: t.accent.foreground, bold: true })
+            v.span("─", edge)
+            v.span(next, tui.Style { foreground: t.accent.foreground, background: t.raised, bold: true })
+            v.span("─", edge)
+            v.span(" ■ ", tui.Style { foreground: t.danger.foreground, background: t.raised, bold: true })
+        } else if buttons { v.span(button, tui.Style { foreground: t.base, background: t.accent.foreground, bold: true }) }
+        v.span("─╯", edge)
+    }
+}
+
+priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let f = s.frame
+    let label = if s.feed.search is .Some(_) { "/" } else if !s.notebook { "▸" } else if s.composer.active is .Some(i) { "${provider_label(r.modes[i])} ▾" }
+        else if cell_sources(r) == 0 { "Ask" } else { "Ask ▾" }
+    let size = std.num.min(std.num.max(2u64, f.width / 3), std.text.str_width(label)+1)
+    let width = std.num.max(1u64, f.width.saturating_sub(size + 2 + f.padding*2)).to_u16()
     let color = if !s.composer.diagnostic.is_empty() { t.warn.foreground } else if s.composer.valid { t.ok.foreground }
         else if s.composer.check is .Some(_) { t.quiet.foreground } else { t.accent.foreground }
-    let h = tui.Sizing.Fixed { cells: height.to_u16() }
-    let style = tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: h }
-    s.composer.label_width = size
-    v.row(width: .Fill, height: h, background: t.raised) { mut v =>
-        if size > 0 { v.text_untrusted(label, width: .Fixed { cells: size.to_u16() }, foreground: color, bold: true) }
-        if s.composer.active is .Some(i) {
-            s.sheets[i].chat_code.sync_scroll(width, height.to_u16())
-            tui.text_input(mut v, "cell", mut s.sheets[i].chat_code, "Write a cell…", style)
+    let h = tui.Sizing.Fixed { cells: f.lines.to_u16() }
+    let style = tui.TextInputOptions { foreground: t.text.foreground, background: t.base, placeholder_color: t.quiet.foreground, height: h }
+    s.composer.label_width = size - 1
+    s.composer.left = f.x + f.padding + 1
+    let hint = if s.composer.active is .Some(_) {
+        if s.direct is .Some(_) { " Running · Esc stop " }
+        else if !s.composer.diagnostic.is_empty() { " Ctrl+Enter force · ${single(s.composer.diagnostic)} " }
+        else if s.composer.waiting { " Checking before run… " }
+        else if s.composer.check is .Some(_) { " ▸ Run cell · Checking… " } else { " ▸ Run cell " }
+    } else if s.started is .Some(start) { " • ${single(s.activity)}  ${v.now().saturating_sub(start)/1_000_000_000}s · Esc stop " } else { "" }
+    let protocol = if s.http { "http2" } else { "ws" }
+    let latency = if s.latency is .Some(ms) { "$ms" } else { "—" }
+    let badge = if f.width >= 24 { " • $protocol ${latency}ms " } else { "" }
+    let room = f.width.saturating_sub(std.text.str_width(badge)+4)
+    let status = ui.tokens.fit(hint, room, .Right)
+    let edge = tui.Style { foreground: t.border }
+    v.rich(width: .Fill) { mut v =>
+        v.span("╭─", edge)
+        v.span(status, tui.Style { foreground: color, bold: true })
+        v.span("─".repeat(room.saturating_sub(std.text.str_width(status))), edge)
+        v.span(badge, tui.Style { foreground: t.quiet.foreground })
+        v.span("─╮", edge)
+    }
+    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: t.border) }
+    v.row(width: .Fill, height: h, clip: true) { mut v =>
+        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: t.border) } }
+        v.text("", width: .Fixed { cells: f.padding.to_u16() })
+        v.col(width: .Fixed { cells: (size-1).to_u16() }, height: h) { mut v =>
+            v.text_untrusted(label, height: .Fixed { cells: 1 }, foreground: color, background: if s.notebook { t.raised } else { t.base }, bold: true)
+        }
+        v.text(" ")
+        if s.feed.search.take() is .Some(q) {
+            let filter = q
+            filter.query.sync_scroll(width, 1)
+            tui.text_input(mut v, "search", mut filter.query, " Filter messages", style)
+            s.feed.search = .Some(filter)
+        } else if s.composer.active is .Some(i) {
+            s.sheets[i].chat_code.sync_scroll(width, f.lines.to_u16())
+            tui.text_input(mut v, "cell", mut s.sheets[i].chat_code, " Write a cell…", style)
         } else {
-            s.draft.sync_scroll(width, height.to_u16())
-            tui.text_input(mut v, "composer", mut s.draft, "Ask anything · / commands · @ files", style)
+            s.draft.sync_scroll(width, f.lines.to_u16())
+            tui.text_input(mut v, "composer", mut s.draft, " Ask anything · / commands · @ files", style)
         }
+        v.text("", width: .Fixed { cells: f.padding.to_u16() })
+        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: t.border) } }
     }
-    if s.composer.active is .Some(i) {
-        let hint = if s.direct is .Some(_) { "Running · Esc stop" }
-            else if !s.composer.diagnostic.is_empty() { " Ctrl+Enter force · ${single(s.composer.diagnostic)}" }
-            else if s.composer.waiting { " Checking before run…" }
-            else if s.composer.check is .Some(_) { " ▸ Run cell · Checking…" } else { " ▸ Run cell " }
-        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
-            v.text_untrusted(hint, foreground: color)
-            if s.direct is .None && completion(s.sheets[i], r.modes[i], true) is .Some(pair) {
-                v.text_untrusted("  Tab  ${pair.0}", foreground: t.quiet.foreground)
-            }
-        }
-    }
+    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: t.border) }
+    draw_controls(mut s, r, t, mut v)
 }

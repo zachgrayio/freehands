@@ -31,7 +31,7 @@ test "filter indexes only messages and refreshes across the streaming tail witho
     feed_answer(mut f, "café")
     let rows: Vec<str> = []
     let _ = search_layout(mut f, 40, 5, mut rows)
-    assert rows == ["› Hi", "café"]
+    assert rows == [" ▸ Hi", " │", " │─ café"]
     let q = f.search.take() ?? fail std.NotFound {}
     q.query.set_text("FÉine")
     f.search = .Some(q)
@@ -40,7 +40,7 @@ test "filter indexes only messages and refreshes across the streaming tail witho
     feed_append(mut f, "ine")
     feed_push(mut f, "caféine is not searchable here")
     let _ = search_layout(mut f, 40, 5, mut rows)
-    assert rows == ["caféine"] && f.scroll == 4
+    assert rows == [" │", " │─ caféine"] && f.scroll == 4
     f.search = .None
     assert select_message(mut f, false) && f.selected == .Some(2)
     assert select_message(mut f, false) && f.selected == .Some(0)

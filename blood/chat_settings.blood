@@ -4,16 +4,29 @@ namespace freehands
 
 priv struct Preferences {
     priv original: std.json.Value
+    priv tree: FieldTree = FieldTree {}
+    priv path: str = ""
     priv json: tui.TextInputState = tui.TextInputState.multiline()
+    priv overridden: bool = false
     priv focus: bool = false
     priv replace: bool = false
     priv message: str = ""
     priv discard: bool = false
 }
 
-priv fn preferences(home: str) -> Option<Preferences> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let menu = Preferences { original: config(home)? }
+priv fn preferences(home: str, overridden: bool = false) -> Option<Preferences> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let menu = Preferences { original: config(home)?, overridden }
     menu.json.set_text(std.json.encode_pretty(menu.original))
+    menu.path = child_path(home,"config.json")
+    let entries = registry(home)?
+    menu.tree.bundled = bundled_names(entries)
+    for entry in entries {
+        if entry.pending { menu.tree.pending.push(entry.mode.name.clone()); continue }
+        menu.tree.tools.push(entry.mode.name.clone())
+    }
+    menu.tree.tools.sort_by(|a,b| a.cmp(b))
+    for name in menu.tree.pending { menu.tree.tools.push(name.clone()) }
+    rebuild_fields(mut menu.tree,menu.original)
     .Some(menu)
 }
 
@@ -113,55 +126,115 @@ priv fn preferences_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx:
     std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
 } {
     let p = s.preferences.take() ?? return .None
-    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+    match field_input(mut p,ev,rx,s.width) {
+        .Close => return .Redraw
+        .Apply => match try apply_preferences(mut e, mut s, p) {
+            .Ok => return .Redraw
+            .Err(err) => p.message = err.path
+        }
+        .Stay => ()
+    }
+    s.preferences = .Some(p)
+    .Redraw
+}
+
+priv enum FieldAction { Stay, Close, Apply }
+
+priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64) -> FieldAction {
+    let event = preferences_action(mut p,ev,width)
+    let detail = p.tree.cursor is .Some(_) || p.tree.text is .Some(_)
+    if event is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
-        if ctrl && code == 100 || p.discard && (code == 121 || code == 89) { return .Redraw }
+        if ctrl && code == 100 || p.discard && (code == 121 || code == 89) { return .Close }
         if p.discard { p.discard = false }
+        else if detail && !ctrl { advance_field(mut p,code,mods,kind) }
         else if code == terminal.KEY_ESCAPE {
-            if p.json.text() == std.json.encode_pretty(p.original) { return .Redraw }
+            if p.json.text() == std.json.encode_pretty(p.original) { return .Close }
             p.discard = true
         } else if ctrl && code == 115 {
-            match try apply_preferences(mut e, mut s, p) {
-                .Ok => return .Redraw
-                .Err(err) => p.message = err.path
+            if detail {
+                advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+                if p.tree.cursor is .Some(_) || p.tree.text is .Some(_) { return .Stay }
             }
-        } else if code == terminal.KEY_TAB { p.focus = !p.focus; p.replace = false }
+            return .Apply
+        } else if code == terminal.KEY_TAB {
+            if !p.focus { p.focus = true }
+            else if (try std.json.Value.parse(p.json.text())) is .Ok(data) && data.is_object() {
+                rebuild_fields(mut p.tree,data)
+                p.focus = false
+                p.message = ""
+            } else { p.message = "Invalid JSON" }
+            p.replace = false
+        }
         else if p.focus {
             if ctrl && code == 97 { p.replace = true }
             else {
                 if p.replace && !ctrl && (code < 0x110000 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) { p.json.clear() }
                 p.replace = false
                 p.message = ""
-                let _ = p.json.handle_key(tui.KeyEvent { code, mods, kind })
+                let _ = p.json.handle_key(tui.KeyEvent { code: if ctrl && code == 117 { 122 } else { code }, mods, kind })
             }
+        } else if !ctrl && !p.tree.rows.is_empty() { advance_field(mut p,code,mods,kind) }
+    } else if !p.discard && event is .Paste { span } && p.tree.text.take() is .Some(text) {
+        let draft = text
+        let at = span.off.to_u64()
+        let end = at+span.len.to_u64()
+        if at <= end && end <= rx.len() {
+            if p.tree.replace { draft.clear(); p.tree.replace = false }
+            let _ = draft.paste(single(std.text.from_utf8_lossy(rx[at..end])))
         }
-    } else if p.focus && !p.discard && ev is .Paste { span } {
+        p.tree.text = .Some(move draft)
+    } else if p.focus && !p.discard && event is .Paste { span } {
         let start = span.off.to_u64()
         let end = start + span.len.to_u64()
         if end <= rx.len() {
-            if p.replace { p.json.clear(); p.replace = false }
-            let _ = p.json.paste(std.text.from_utf8_lossy(rx[start..end]))
+            let pasted = std.text.from_utf8_lossy(rx[start..end])
+            if p.replace {
+                let size = p.json.text().len()
+                let _ = p.json.replace_range(0,size,pasted)
+                p.replace = false
+            } else { let _ = p.json.paste(pasted) }
             p.message = ""
         }
     }
-    s.preferences = .Some(p)
-    .Redraw
+    .Stay
 }
 
-priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let modified = p.json.text() != std.json.encode_pretty(p.original)
-    let label = if p.focus { "JSON · editing" } else { "JSON · preview" }
-    let status = if modified { "Modified" } else { "Saved" }
-    p.json.sync_scroll(v.width().to_u64().saturating_sub(2).to_u16(), v.height().to_u64().saturating_sub(5).to_u16())
-    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-        v.text("Settings  /  $label · $status", foreground: t.title.foreground, bold: true)
-        tui.text_input(mut v, "settings-json", mut p.json, "{}", tui.TextInputOptions {
-            width: .Fill, height: .Fill, border: .Single, border_color: t.border, disabled: !p.focus,
-            foreground: t.text.foreground, background: t.raised,
-        })
-        if p.discard { v.text("Discard changes?  y / N", foreground: t.warn.foreground) }
-        else if !p.message.is_empty() { v.text_untrusted(p.message, foreground: t.warn.foreground) }
-        else if p.replace { v.text("All selected", foreground: t.accent.foreground) }
-        v.text("Tab edit / preview · Ctrl+S apply · Esc cancel · Ctrl+D discard", foreground: t.quiet.foreground)
+priv fn settings_key(code: u32, ctrl: bool = false) -> terminal.Event {
+    .Key { code, kind: terminal.KEY_PRESS, mods: if ctrl { terminal.MOD_CTRL } else { 0 } }
+}
+
+priv fn preferences_action(mut p: Preferences, ev: terminal.Event, width: u64) -> terminal.Event {
+    if p.discard || p.tree.rows.is_empty() { return ev }
+    if ev is .Mouse { kind, button, col, row, .. } {
+        let x = col.to_u64()
+        let y = row.to_u64()
+        let left = field_split(width,p.focus)
+        if kind == terminal.MOUSE_SCROLL_DOWN { return settings_key(terminal.KEY_DOWN) }
+        if kind == terminal.MOUSE_SCROLL_UP { return settings_key(terminal.KEY_UP) }
+        if kind != terminal.MOUSE_PRESS || button != 0 { return ev }
+        if y == 2 {
+            if x+16 >= width { return settings_key(115,true) }
+            if x+32 >= width { return settings_key(100,true) }
+            if x < 10 { return settings_key(terminal.KEY_TAB) }
+            if x < 22 && !p.focus { return settings_key(terminal.KEY_DELETE) }
+        }
+        if y == p.tree.capacity+6 && p.tree.cursor is .Some(_) {
+            if x < 8 { return settings_key(terminal.KEY_ENTER) }
+            if x < 17 { return settings_key(terminal.KEY_ESCAPE) }
+        }
+        if y < 4 || y >= 4+p.tree.capacity || x >= left || p.focus || p.tree.text is .Some(_) { return ev }
+        let pos = y-4
+        let (top,first,count) = field_popup(p.tree)
+        if pos >= top && pos < top+count && x > choice_left(p.tree,left.saturating_sub(2)) && x+1 < left {
+            p.tree.cursor = .Some(first+pos-top)
+            return settings_key(if p.tree.rows[p.tree.selected].kind == "tabs" { 32 } else { terminal.KEY_ENTER })
+        }
+        if p.tree.cursor is .Some(_) { return settings_key(terminal.KEY_ESCAPE) }
+        if pos+p.tree.top < p.tree.rows.len() {
+            p.tree.selected = pos+p.tree.top
+            return settings_key(terminal.KEY_ENTER)
+        }
     }
+    ev
 }

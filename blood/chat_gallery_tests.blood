@@ -44,7 +44,7 @@ test "streamed SVG needs a closing fence and preserves copy, zoom and scroll" {
     let open = "```svg\n$svg\n"
     feed_answer(mut f, open)
     assert preview_frame(mut f, 22,5,mut rows) is .None
-    assert rows[0].starts_with("<svg")
+    assert rows[1].starts_with(" │─ <svg")
     for _ in 0..2 {
         feed_append(mut f,"`")
         assert preview_frame(mut f, 22,5,mut rows) is .None
@@ -55,7 +55,7 @@ test "streamed SVG needs a closing fence and preserves copy, zoom and scroll" {
     f.gallery.pending = .Some((1,0))
     finish_thumbnail(mut f.gallery,1,decode_picture(svg,true))
     assert preview_frame(mut f, 22,5,mut rows) is .None
-    assert f.first == 1 && rows.len() == 6
+    assert f.first == 2 && rows.len() == 7
     assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,115,tui.Color.default()) == tui.Color.rgb(0,0,255)
     f.scroll = 20
     assert preview_frame(mut f, 22,5,mut rows) is .None && f.first == 0
@@ -75,7 +75,7 @@ test "missing previews collapse to captions and invalid SVG falls back to its so
         finish_thumbnail(mut f.gallery,1,.None)
     }
     assert preview_frame(mut f, 40,10,mut rows) is .None
-    assert rows == ["<not-an-svg>","","[img] Trend","after"]
+    assert rows == [" │"," │─ <not-an-svg>"," │"," │  [img] Trend","after"]
 }
 
 test "previews stay lazy and searchable inside lists and stale completions cannot replace them" {
@@ -88,7 +88,7 @@ test "previews stay lazy and searchable inside lists and stale completions canno
     query.query.set_text("trend")
     f.search = .Some(query)
     let (first,last) = search_layout(mut f,42,10,mut rows)
-    assert rows[0] == "• [img] Trend"
+    assert rows[1] == " │─ - [img] Trend"
     assert visible_images(mut f.gallery,first,last,0) == .Some(0u64)
     f.gallery.pending = .Some((7,0))
     assert visible_images(mut f.gallery,first,last,0) is .None
@@ -112,7 +112,7 @@ test "inline images leave literal and untrusted blocks alone; empty labels have 
     finish_thumbnail(mut f.gallery,1,decode_picture(test_diagram(),true))
     assert preview_frame(mut f,40,10,mut rows) is .None
     let s = Chat { feed: move f, cwd: "/work", folder: Project { trusted: .Some(true), root: "/work", git: false } }
-    assert link_at(s,0,1) == .Some("chart.png")
-    assert link_at(s,4,2) == .Some("chart.png") && link_at(s,16,2) is .None
+    assert link_at(s,4,3) == .Some("chart.png")
+    assert link_at(s,4,4) == .Some("chart.png") && link_at(s,16,4) is .None
     assert preview_frame(mut s.feed,40,10,mut rows,"") is .None && s.feed.gallery.areas.is_empty()
 }

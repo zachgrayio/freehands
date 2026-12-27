@@ -97,7 +97,7 @@ priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut 
                 active[i] = WindowPicture { key: .Some(key), handle }
             }
             let start = g.top + a.first.saturating_sub(g.first)
-            placements.push(TexturePlacement { handle: active[i].handle, left: 4.0*metrics.width,
+            placements.push(TexturePlacement { handle: active[i].handle, left: (4+g.left).to_f32()*metrics.width,
                 top: start.to_f32()*metrics.height, width: w.to_f32()*metrics.width/cw.to_f32(), height: height.to_f32()*metrics.height/ch.to_f32() })
         }
     }

@@ -111,6 +111,8 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
 /// final answer can still be growing. Re-index it before appending new rows.
 priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>) -> (u64,u64) {
     let q = f.search.take() ?? return (0,0)
+    f.reflow = true
+    reset_flow(mut f)
     prepare_messages(mut f)
     rows.clear()
     f.hits.clear()
@@ -133,8 +135,8 @@ priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>
         if !needle.is_empty() && !key.contains(needle) { continue }
         q.count += 1
         match f.lines[i] {
-            .Prompt { text, .. } => wrap_body(Body { text: "› ${terminal.sanitize(text)}" }, width, mut rows, mut f.styles, needle)
-            .Answer { body, .. } => wrap_media(body, width, mut rows, mut f.styles, needle, i, mut f.gallery)
+            .Prompt { body, .. } => message_rows(mut f, body, width, i, false, needle, mut rows)
+            .Answer { body, .. } => message_rows(mut f, body, width, i, true, needle, mut rows)
             _ => ()
         }
     }

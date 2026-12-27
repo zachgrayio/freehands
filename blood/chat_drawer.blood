@@ -109,7 +109,7 @@ priv fn claim_rows(p: freehands.peer.Peer, width: u64, height: u64) -> Vec<str> 
 
 priv fn pane_lines(d: Drawer, own: bool, width: u64, mut offset: u64) -> Vec<str> {
     let n = d.view.peers.len()
-    if !own && n == 0 { return [" No live peers "] }
+    if !own && n == 0 { return [" No live peers"] }
     let p = if own { d.view.local.clone() } else { d.view.peers[d.selected].clone() }
     let id = preview_chars(p.id, 8)
     let rows: Vec<str> = []
@@ -126,17 +126,31 @@ priv fn pane_lines(d: Drawer, own: bool, width: u64, mut offset: u64) -> Vec<str
         rows.push("─".repeat(width))
         chat_tail(public_note(p), width, mut body)
     }
-    let room = d.grip.saturating_sub(rows.len())
+    let room = d.grip.saturating_sub(rows.len()+1)
     offset = std.num.min(offset, body.len().saturating_sub(room))
     for i in offset..std.num.min(offset + room, body.len()) { rows.push(body[i].clone()) }
     rows
 }
 
-priv fn draw_pane(rows: Vec<str>, width: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    v.col(width: .Fixed { cells: width.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
-        for i in 0..rows.len() {
-            v.text_untrusted(rows[i], width: .Fill, foreground: if i == 0 { t.accent.foreground } else { t.text.foreground }, bold: i == 0)
+priv fn draw_pane(rows: Vec<str>, width: u64, height: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let title = if !rows.is_empty() { ui.tokens.fit(rows[0], width.saturating_sub(3), .Right) } else { "" }
+    let rule = "─".repeat(width.saturating_sub(std.text.str_width(title)+3))
+    let inside = width.saturating_sub(2)
+    v.col(width: .Fixed { cells: width.to_u16() }, height: .Fill, background: t.base, clip: true) { mut v =>
+        v.rich(width: .Fill) { mut v =>
+            v.span("╭", tui.Style { foreground: t.border })
+            v.span(terminal.sanitize(title), tui.Style { foreground: t.accent.foreground, bold: true })
+            v.span(" $rule╮", tui.Style { foreground: t.border })
         }
+        for i in 1..height.saturating_sub(1) {
+            let text = if i < rows.len() { ui.tokens.fit(rows[i], inside, .Right) } else { "" }
+            v.row(width: .Fill) { mut v =>
+                v.text("│", foreground: t.border)
+                v.text_untrusted(text, width: .Fixed { cells: inside.to_u16() }, foreground: t.text.foreground)
+                v.text("│", foreground: t.border)
+            }
+        }
+        v.text("╰${"─".repeat(inside)}╯", foreground: t.border)
     }
 }
 
@@ -151,8 +165,8 @@ priv fn draw_drawer(mut d: Drawer, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     d.left = left
     d.right = right
     v.row(width: .Fill, height: .Fixed { cells: d.grip.to_u16() }, clip: true) { mut v =>
-        if d.own { draw_pane(a, w, t, mut v) }
-        if d.peer { draw_pane(b, w, t, mut v) }
+        if d.own { draw_pane(a, w, d.grip, t, mut v) }
+        if d.peer { draw_pane(b, w, d.grip, t, mut v) }
     }
     let edge = "─".repeat(d.width.saturating_sub(14) / 2)
     v.text("${edge}═══ ↕ drag ═══$edge", foreground: if d.drag { t.accent.foreground } else { t.quiet.foreground })

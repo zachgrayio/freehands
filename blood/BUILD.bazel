@@ -5,6 +5,8 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//code_modes:providers.bzl", "NATIVE_MODES")
 load(":build.bzl", "blood_build")
 
+exports_files(["settings.json"], visibility = ["//src/bin:__pkg__"])
+
 alias(
     name = "seed",
     visibility = ["//code_modes/blood:__pkg__"],
@@ -178,7 +180,7 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     native_libs = NATIVE,
-    srcs = HOST_SOURCES + ["//src:request_templates", "//src:session/models.json"],
+    srcs = HOST_SOURCES + ["//src:request_templates", "//src:session/models.json", "settings.json"],
     visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
 )
 
@@ -193,7 +195,7 @@ blood_build(
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     native_libs = NATIVE,
-    srcs = [src for src in HOST_SOURCES if src != "entry.blood"] + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json"],
+    srcs = [src for src in HOST_SOURCES if src != "entry.blood"] + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json", "settings.json"],
     visibility = ["//src/bin:__pkg__"],
 )
 
@@ -228,11 +230,11 @@ native_test(
     }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath @iceoryx2_src//:iceoryx2_ffi_c)"] + select({
         "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
         "//conditions:default": [],
-    }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)"],
+    }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)", "$(rlocationpath :settings.json)"],
     data = ["@blood_source//file", ":compiler", "//tools/distribution:archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands"] + NATIVE + select({
         "//bazel:linux_x86_64": [":desktop_link_check"],
         "//conditions:default": [],
-    }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json"],
+    }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json", "settings.json"],
     src = ":driver",
 )
 

@@ -255,3 +255,10 @@ pub(super) fn fields(data: &Value) -> Vec<Field> {
     visit(&mut rows, &[], &SCHEMA, data);
     rows
 }
+
+#[test]
+fn settings_schema_contract() {
+    let shared: Value = serde_json::from_str(include_str!("../../../../../blood/settings.json"))
+        .expect("Blood settings schema");
+    assert_eq!(shared, *SCHEMA, "refresh blood/settings.json from SCHEMA");
+}

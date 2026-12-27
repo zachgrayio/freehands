@@ -211,8 +211,8 @@ test "settings refuse stale writes and reject invalid config before publication"
 
 test "long checkout paths cannot hide the changing branch behind the provider" {
     let s = Chat { cwd: "/tmp/目录/".repeat(18), folder: Project { trusted: .Some(false), root: "/work", git: true }, branch: "wt: feat/isolated" }
-    for context in ["", "512 / 2048 context"] {
-        s.context = context.clone()
+    for pct in [0u64, 25] {
+        s.percent = pct
         for n in [0u64, 12, 36, 90, 300] {
             let line = chat_footer(s, n)
             assert std.text.str_width(line) <= n

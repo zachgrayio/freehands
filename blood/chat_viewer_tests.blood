@@ -89,8 +89,8 @@ test "project links arrive after replay without changing text or guessing an amb
     assert link_at(s, 13, 0) == .Some("a/lib.rs") && link_at(s, 26, 0) == .Some("b/lib.rs")
     assert link_at(s, 4, 1) is .None && link_at(s, 10, 1) == .Some("a/lib.rs")
     for x in [8u64, 21, 34] { assert link_at(s, x, 2) is .None }
-    assert link_at(s, 6, 3) == .Some("src/main.rs")
-    assert link_at(s, 12, 4) == .Some("src/with spaces.rs") && link_at(s, 21, 4) == .Some("guide.md")
+    assert link_at(s, 7, 4) == .Some("src/main.rs")
+    assert link_at(s, 16, 6) == .Some("src/with spaces.rs") && link_at(s, 25, 6) == .Some("guide.md")
     index_links(mut s.feed, s.cwd, files, false)
     rows.clear()
     feed_layout(mut s.feed, true, 120, mut rows)

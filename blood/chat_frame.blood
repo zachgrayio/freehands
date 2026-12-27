@@ -1,0 +1,167 @@
+/// ui/chat/view/{mod,composer,footer}. Only the body scrolls. Measure the
+/// input and its tray once and share the resulting rectangles with input.
+namespace freehands
+
+@derive(Copy)
+priv struct ChatFrame {
+    priv x: u64 = 0
+    priv y: u64 = 0
+    priv width: u64 = 0
+    priv available: u64 = 0
+    priv body: u64 = 0
+    priv gap: u64 = 0
+    priv input: u64 = 0
+    priv padding: u64 = 0
+    priv inset: u64 = 0
+    priv lines: u64 = 0
+    priv send: u64 = 0
+    priv priority: u64 = 0
+    priv mode: u64 = 0
+    priv context: u64 = 0
+}
+
+priv fn chat_bounds(cols: u64, height: u64, lines: u64, queue: u64, help: bool) -> ChatFrame {
+    let x = if cols >= 60 { 2u64 } else { 0u64 }
+    let y = if height >= 26 { 1u64 } else { 0u64 }
+    let w = cols - 2*x
+    let h = height - y - if height >= 12 { 1u64 } else { 0u64 }
+    let n = std.num.max(1u64, std.num.min(lines, std.num.min(8u64, h/3)))
+    let spare = h.saturating_sub(n + 4 + queue + if help { 18u64 } else { 10u64 })
+    let inset = if spare >= 3 { 1u64 } else { 0u64 }
+    let gap = std.num.min(2u64, spare - 2*inset)
+    let body = h.saturating_sub(n + 4 + 2*inset + gap + queue)
+    ChatFrame { x, y, width: w, available: body.saturating_sub(2), body, gap, input: y + body + gap + queue,
+        padding: if w >= 32 { 3 } else { 1 }, inset, lines: n }
+}
+
+priv fn place_tray(mut layout: ChatFrame, n: u64) {
+    let used = std.num.min(n, layout.available)
+    layout.body -= used
+    layout.input -= used
+}
+
+priv fn body_event(layout: ChatFrame, ev: terminal.Event) -> terminal.Event {
+    if ev is .Mouse { kind, button, col, row, mods, sub_x, sub_y } {
+        if col.to_u64() < layout.x || row.to_u64() < layout.y { return ev }
+        return .Mouse { kind, button, col: col - layout.x.to_u32(), row: row - layout.y.to_u32(), mods, sub_x, sub_y }
+    }
+    ev
+}
+
+priv fn model_badge(model: str) -> str {
+    let i = model.rfind(" ") ?? return model.clone()
+    let dots = match model[i+1..model.len()] {
+        "low" => "•◦◦◦", "medium" => "••◦◦", "high" => "•••◦", "xhigh" => "••••", _ => return model.clone()
+    }
+    "${model[0..i]} $dots"
+}
+
+priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = s.frame.width.saturating_sub(2)
+    let selected = s.feed.selected is .Some(_)
+    let search = s.feed.search is .Some(_)
+    let keys = if s.composer.active is .Some(_) { "Enter run · Tab complete · Esc ask" }
+        else if s.notebook { "F4 search · Alt+↓ input" } else { "F4 search" }
+    let pct = std.num.min(s.percent, 100u64)
+    let suffix = " $pct%"
+    let model = if s.notice == "Press Ctrl+C again to quit" { s.notice.clone() } else if s.feed.scroll != 0 { "↓ Ctrl+End · latest" } else { model_badge(s.model) }
+    let label = if s.api { "API-managed context 🧠" } else { "self-managed context 🧠" }
+    let context = if selected || search { 0u64 } else {
+        let reserve = keys.len() + 4 + std.text.str_width(model)
+        let desired = std.num.max(width.saturating_sub(reserve), std.num.min(std.text.str_width(label), width.saturating_sub(17)))
+        std.num.min(width, std.num.min(20 + suffix.len(), std.num.max(desired, suffix.len() + 6)))
+    }
+    let left = width - context
+    let room = left.saturating_sub(if context > 0 { 2u64 } else { 0u64 })
+    let start = if context != 0 && room >= keys.len() + 2 + std.text.str_width(model) { keys.len() + 2 } else { 0u64 }
+    s.frame.context = if context > 0 { s.frame.x + 1 + left } else { 0 }
+    let path = chat_footer(s, room-start)
+    let hint = if !s.drawer.view.peers.is_empty() { "F2 · ${s.drawer.view.peers.len()} 👥" } else { "? keys" }
+    let top = if s.feed.search is .Some(q) {
+        let count = match q.count { 0 => "No matches", 1 => "1 message", _ => "${q.count} messages" }
+        "Search  $count · Esc close · ↑↓ scroll"
+    } else if selected { "↑↓ Message · Enter copy · Esc cancel" } else { model }
+    let meter = context.saturating_sub(suffix.len())
+    let filled = (meter * pct + 50) / 100
+    let color = if pct >= 85 { t.danger.foreground } else if pct >= 65 { t.warn.foreground } else { t.accent.foreground }
+    let short = if s.api { "API 🧠" } else { "self 🧠" }
+    let caption = if context >= std.text.str_width(label) { label } else if context >= std.text.str_width(short) { short } else { "" }
+    v.col(width: .Fill, height: .Fixed { cells: 2 }, padding: tui.Insets.x(1), clip: true) { mut v =>
+        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+            if start > 0 { v.text(keys, width: .Fixed { cells: start.to_u16() }, foreground: t.quiet.foreground) }
+            v.text_untrusted(top, width: .Fixed { cells: (left-start).to_u16() }, foreground: if search || selected { t.accent.foreground } else { t.quiet.foreground })
+            if context > 0 {
+                v.rich(width: .Fill) { mut v =>
+                    v.span("━".repeat(filled), tui.Style { foreground: color })
+                    v.span("━".repeat(meter-filled), tui.Style { foreground: t.border })
+                    v.span(suffix, tui.Style { foreground: color, bold: true })
+                }
+            }
+        }
+        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+            if start > 0 { v.text(hint, width: .Fixed { cells: start.to_u16() }, foreground: if s.drawer.view.peers.is_empty() { t.quiet.foreground } else { t.accent.foreground }) }
+            v.text_untrusted(path, width: .Fixed { cells: (left-start).to_u16() }, foreground: t.warn.foreground)
+            if context > 0 { v.text(caption, foreground: t.quiet.foreground) }
+        }
+    }
+}
+
+/// ui/chat/notebook/composer/assistance.rs: never insert the suggested
+/// suffix into the draft, submit it on a click or cover a mid-line edit.
+priv fn prompt_ghost(s: Chat, r: Route) -> str {
+    if !s.notebook || s.feed.search is .Some(_) || s.feed.selected is .Some(_) { return "" }
+    if s.composer.active is .Some(i) {
+        let draft = s.sheets[i].chat_code
+        if draft.line_count() != 1 || draft.caret() != draft.text().len() || s.started is .Some(_) { return "" }
+        let pair = completion(s.sheets[i], r.modes[i], true) ?? return ""
+        return pair.1.clone()
+    }
+    if s.menu.selected >= s.menu.choices.len() || s.draft.line_count() != 1 || s.draft.caret() != s.draft.text().len() { return "" }
+    let name = s.menu.choices[s.menu.selected]
+    let typed = s.draft.text()[(s.menu.at ?? 0)..s.draft.caret()]
+    if !name.starts_with(typed) { return "" }
+    name[typed.len()..name.len()].clone()
+}
+
+priv fn draw_ghost(s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let suffix = prompt_ghost(s, r)
+    if suffix.is_empty() { return }
+    let draft = if s.composer.active is .Some(i) { s.sheets[i].chat_code.text() } else { s.draft.text() }
+    let f = s.frame
+    let x = s.composer.left + s.composer.label_width + 1 + std.text.str_width(draft)
+    let room = (f.x + f.width).saturating_sub(x + f.padding + 1)
+    if room == 0 { return }
+    let y = f.input + f.inset + 1
+    v.overlay("ghost", anchor: .Absolute, offset_x: x.to_i16(), offset_y: y.to_i16(), width: .Fixed { cells: room.to_u16() },
+        height: .Fixed { cells: 1 }, background: t.base, trap_focus: false, backdrop: false) { mut v =>
+        let first = std.text.next_grapheme(suffix, 0)
+        v.rich(width: .Fill) { mut v =>
+            v.span(suffix[0..first], tui.Style { foreground: t.quiet.foreground, underline: true })
+            v.span(suffix[first..suffix.len()], tui.Style { foreground: t.quiet.foreground })
+        }
+    }
+}
+
+priv fn draw_mark(row: u64, text: str, t: tui.Theme, light: bool, width: u64, mut v: tui.View<TurnEvent>) {
+    let colors: [u32; 16] = if light {
+        [0x0fa3d6,0x237fe7,0x3f5ff1,0x6643f2,0x9a38d6,0xca33b2,0xe43988,0xec3a5e,0xec3f37,0xe95d19,0xe17908,0xd49400,0xce8a00,0xca8100,0xc67c00,0xbf7200]
+    } else {
+        [0x22c3f3,0x3193fb,0x4b6cff,0x7451ff,0xab44e5,0xdc40c4,0xf74a99,0xff4c6f,0xff5047,0xff7933,0xff9f2b,0xffc42e,0xffcc37,0xffd443,0xffdc55,0xffe668]
+    }
+    let glyphs = ["  ⣼⣿⠿⠿⢿⣿⡟⢠⣿⡟ ⣉⣉⣿", " ⣼⣿⣷⡖⢠⣿⣿⣶⣿⡟  ⣿⣉⣉", "⣼⣿⠃ ⢠⣿⡟⢠⣿⡟      "]
+    v.rich(width: .Fill) { mut v =>
+        if width >= 48 {
+            let pos = 0u64
+            for i in 0..16 {
+                let next = std.text.next_grapheme(glyphs[row], pos)
+                v.span(glyphs[row][pos..next], tui.Style { foreground: swatch(t.depth, colors[i]) })
+                pos = next
+            }
+            v.span("  ", tui.Style { foreground: t.text.foreground })
+        }
+        if row == 0 {
+            v.span("Freehands  ", tui.Style { foreground: t.text.foreground, bold: true })
+            v.span("v0.1.0", tui.Style { foreground: t.quiet.foreground })
+        } else { v.span(terminal.sanitize(text), tui.Style { foreground: t.quiet.foreground }) }
+    }
+}

@@ -95,11 +95,5 @@ priv fn follow_branch(mut e: Dispatcher, mut s: Chat) needs { std.os.Libc, std.s
 priv fn chat_footer(s: Chat, width: u64) -> str {
     let suffix = if s.branch.is_empty() { "" } else { " · ${s.branch}" }
     let project = "${s.cwd}$suffix"
-    // The provider owns the rightmost cells. Preserve the branch (including
-    // the linked checkout marker), not the beginning of a long absolute path.
-    if s.context.is_empty() { return ui.tokens.fit(project, width, .Left) }
-    if std.text.str_width(s.context) + std.text.str_width(project) + 3 > width {
-        return ui.tokens.fit("${s.context}$suffix", width, .Left)
-    }
-    "${s.context}   $project"
+    ui.tokens.fit(project, width, .Left)
 }

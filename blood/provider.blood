@@ -196,3 +196,16 @@ priv fn registry(home: str) -> Vec<Registration> needs { std.sys.Fs, std.os.Libc
     let exe = std.os.self_path() ?? return discover(home, .None)?
     discover(home, (try std.path.parent_in(std.path.host_flavor(), exe)).ok())?
 }
+
+/// src/shell/plugin.rs: the catalog is alphabetical; default Auto tabs
+/// are in descending manifest priority, breaking ties by provider id.
+priv fn bundled_names(entries: Vec<Registration>) -> Vec<str> {
+    let ids: Vec<u64> = []
+    for i in 0..entries.len() { if entries[i].bundled && !entries[i].pending { ids.push(i) } }
+    ids.sort_by(|a,b| if entries[a].mode.priority == entries[b].mode.priority {
+        entries[a].mode.name.cmp(entries[b].mode.name)
+    } else { std.Ord.cmp(entries[b].mode.priority, entries[a].mode.priority) })
+    let names: Vec<str> = []
+    for i in ids { names.push(entries[i].mode.name.clone()) }
+    names
+}

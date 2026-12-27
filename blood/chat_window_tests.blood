@@ -38,7 +38,7 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         defer close_desk(move d)
         desk_rebuild(mut d, false)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
-        assert d.tabs.is_empty_linear() && window_row(rail.grid, 0).contains("WORKSPACES")
+        assert d.tabs.is_empty_linear() && hit_chrome(w.chrome,246.0,192.0) == .Some(.Add {cwd: "/work"})
         let welcome = false
         for i in 0..rt.grid.rows { if window_row(rt.grid, i).contains("Choose a workspace") { welcome = true } }
         assert welcome && rt.title == "Freehands"
@@ -46,8 +46,12 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         d.tabs.push_linear(WindowTab { id: 1, panel: move panel })
         desk_focus(mut d, 1)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 1)
-        assert rt.cols + rail.cols == 128 && rt.rows == 36 && window_row(rt.grid, 1).contains("Trust this folder?")
+        assert rt.cols == 96 && rt.rows == 30 && window_row(rt.grid, 3).contains("Trust this folder?")
         assert scene.slab.v.decl.paint_texts.len() > 0 && w.theme == "phosphor-red"
+        assert hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
+        assert hit_chrome(w.chrome,313.0,76.0) == .Some(.Tools { owner: .Some(1),page: .Chat })
+        assert hit_chrome(w.chrome,1121.0,28.0) == .Some(.Tools { owner: .Some(1),page: .Settings })
+        assert hit_chrome(w.chrome,67.0,730.0) == .Some(.Tools { owner: .Some(1),page: .Processes })
         let key = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 1 }
         let tab = d.tabs.pop_linear()?
         tab.panel.app.chat.sid = "sample"
@@ -66,15 +70,12 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         // Check every label, then switch pages at their painted locations. This test
         // has no model endpoint and must never consume the chat draft.
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
-        assert d.nav.links.len() == 9
-        for b in d.nav.links.clone() {
-            let row = window_row(rail.grid, b.y)
-            assert row[b.x..b.x+b.title.len()] == b.title
-            if b.page != .Processes && b.page != .Peers && b.page != .Chat { continue }
-            let click = terminal.Event.Mouse { col: b.x.to_u32()+1, row: b.y.to_u32(), kind: terminal.MOUSE_PRESS, button: 0, mods: 0 }
-            assert nav_choose(mut d.nav, click, b"", .Some(2)) is .Stay
-            assert window_dispatch(sh, wake.waker(), mut d, click, b"", w.rail) is .Redraw
-            assert current_page(d.tabs.view_linear()[0].panel.app.chat) == b.page
+        for (x,y,page) in [(58i32,730i32,ChatPage.Processes),(385i32,75i32,ChatPage.Peers),(310i32,75i32,ChatPage.Chat)] {
+            for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+                let click = ui.engine.HostEvent { kind,mods: 0,a: x*16,b: y*16,t_ns: 2 }
+                assert window_input(sh,wake.waker(),mut w,mut scene,mut d,click) is .Redraw
+            }
+            assert current_page(d.tabs.view_linear()[0].panel.app.chat) == page
         }
         let _ = desk_action(mut d, .View { id: 1, page: .Chat }, wake.waker(), sh.waker())
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
@@ -86,7 +87,7 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         assert open_sheet(mut first.panel.app.chat, first.panel.app.editor.defaults.modes, "sql")
         d.tabs.push_linear(move first)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 5)
-        assert rt.cols + rail.cols == 99 && rt.rows == 31 && window_row(rt.grid, 0).contains("SQL")
+        assert rt.cols == 70 && rt.rows == 26 && window_row(rt.grid, 0).contains("SQL")
         let second = start_panel(move defaults, "/work", .None, false, false, wake.waker(), .None)?
         d.tabs.push_linear(WindowTab { id: 2, panel: move second })
         desk_focus(mut d, 2)

@@ -5,6 +5,7 @@ namespace freehands
 
 @derive(Copy)
 priv struct Ink {
+    priv gutter: bool = false
     priv tone: syntax.Tone = .Plain
     priv bold: bool = false
     priv italic: bool = false
@@ -18,7 +19,7 @@ priv struct Ink {
 priv struct InkRange { priv end: u64, priv ink: Ink }
 priv struct Body { priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
-priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
+priv struct StyledRow { priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
 /// A destination is stored once, not once per wrapped line. Never embed it
 /// in the cell text or hand it to the terminal as a control sequence.
@@ -93,25 +94,76 @@ priv fn code_markdown(mut b: Body, code: str, label: str) {
     }
 }
 
+/// Measure rendered cells rather than source bytes. Keep an expansion bound:
+/// a ragged or maliciously wide table must not amplify the model output.
+priv fn table_rule(mut b: Body, widths: Vec<u64>, left: str, join: str, right: str) {
+    let rule = left.clone()
+    for i in 0..widths.len() {
+        if i != 0 { rule.push(join) }
+        rule.push("─".repeat(widths[i]+2))
+    }
+    rule.push(right)
+    ink_text(mut b, rule, Ink { tone: .Comment })
+}
+
 priv fn markdown_table(mut b: Body, mut parser: md.Inlines, text: [u8], columns: [md.TableColumn], layout: md.TableLayout) {
+    let n = layout.end - layout.start
+    if n == 0 || n > 128 { ink_text(mut b, md_clean(text)); return }
+    let widths: Vec<u64> = []
+    let entries: Vec<Body> = []
     for j in layout.start..layout.end {
-        if j > layout.start { ink_text(mut b, " │ ", Ink { tone: .Comment }) }
-        inline_markdown(mut b, mut parser, columns[j].cell.slice(text), true, true)
+        let cell = Body {}
+        inline_markdown(mut cell, mut parser, columns[j].cell.slice(text), true, true)
+        for i in 0..cell.spans.len() { cell.spans[i].ink.tone = .Property }
+        widths.push(std.text.str_width(cell.text))
+        entries.push(move cell)
     }
     let cells: Vec<md.Span> = []
     let pos = layout.body
     while pos < text.len {
+        if entries.len()+n > 16384 { ink_text(mut b, md_clean(text)); return }
         let end = std.bytes.find_byte(text, pos, text.len, '\n')
         let line = text[pos..end]
         cells.clear()
         md.split_table_row(line, mut cells)
-        ink_text(mut b, "\n")
-        for j in 0..std.num.min(cells.len(), layout.end - layout.start) {
-            if j > 0 { ink_text(mut b, " │ ", Ink { tone: .Comment }) }
-            inline_markdown(mut b, mut parser, cells[j].slice(line), false, true)
+        for j in 0..n {
+            let cell = Body {}
+            if j < cells.len() { inline_markdown(mut cell, mut parser, cells[j].slice(line), false, true) }
+            widths[j] = std.num.max(widths[j], std.text.str_width(cell.text))
+            entries.push(move cell)
         }
         pos = end + 1
     }
+    let total = 1u64
+    for w in widths { total += w + 3 }
+    if total * (entries.len()/n + 3) > 524288 { ink_text(mut b, md_clean(text)); return }
+    let edge = Ink { tone: .Comment }
+    table_rule(mut b, widths, "┌", "┬", "┐")
+    for i in 0..entries.len() {
+        let j = i % n
+        if i == n { ink_text(mut b, "\n"); table_rule(mut b, widths, "├", "┼", "┤") }
+        if j == 0 { ink_text(mut b, "\n│", edge) }
+        let cell = entries[i]
+        let pad = widths[j] - std.text.str_width(cell.text)
+        let left = if i < n { 0u64 } else { match columns[layout.start+j].align {
+            .Right => pad, .Center => pad/2, .Left => 0,
+            .None => if (try std.num.parse_f64(cell.text)) is .Ok(_) { pad } else { 0 },
+        } }
+        ink_text(mut b, " ".repeat(1+left))
+        let base = b.links.len()
+        for dest in cell.links { b.links.push(dest.clone()) }
+        let offset = 0u64
+        for part in cell.spans {
+            let ink = part.ink
+            if ink.link != 0 { ink.link += base }
+            ink_text(mut b, cell.text[offset..part.end], ink)
+            offset = part.end
+        }
+        ink_text(mut b, " ".repeat(1+pad-left))
+        ink_text(mut b, "│", edge)
+    }
+    ink_text(mut b, "\n")
+    table_rule(mut b, widths, "└", "┴", "┘")
 }
 
 priv fn markdown_body(source: str) -> Body {
@@ -130,7 +182,7 @@ priv fn markdown_body(source: str) -> Body {
                 .EndList { count, .. } => { lists.truncate(lists.len().saturating_sub(count)); continue }
                 .Item { kind, position, task } => {
                     if position is .First { .. } { list_start = lists.is_empty(); lists.push(if kind is .Ordered { start } { start } else { 0 }) }
-                    let marker = "• "
+                    let marker = "- "
                     if kind is .Ordered { .. } && !lists.is_empty() {
                         let i = lists.len() - 1
                         marker = "${lists[i]}. "
@@ -281,17 +333,19 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
         _ => t.text.foreground
     }
     tui.Style {
-        foreground: if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg },
+        foreground: if ink.gutter { t.border } else if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg },
         background: if ink.found { t.warn.foreground } else { tui.Color {} },
         bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link > 0, strike: ink.strike,
     }
 }
 
 priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    v.rich(width: .Fill) { mut v =>
+    v.rich(width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
         let offset = 0u64
         for part in row.spans {
-            v.span(text[offset..part.end], ink_style(part.ink, t))
+            let style = ink_style(part.ink,t)
+            if row.prompt && !part.ink.found { style.background = t.raised }
+            v.span(text[offset..part.end], style)
             offset = part.end
         }
     }

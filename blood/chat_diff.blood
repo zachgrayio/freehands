@@ -122,6 +122,7 @@ priv fn feed_rejection(mut feed: ChatFeed, event: Rejection, patch: InlineDiff) 
         if revised.files.len() != 1 || event.path != .Some(revised.files[0].path.clone()) { return }
         next = (try revised.files.pop()).ok()
     }
+    feed.reflow = true
     for i in 0..feed.diffs.len() { reject_files(mut feed.diffs[i], event, mut next) }
     if next is .Some(_) { feed_diff(mut feed, "Turn edits", patch.text, false, false, patch.actions) }
 }

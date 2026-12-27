@@ -17,6 +17,13 @@ priv fn stop_task(move w: ChatTask) {
 priv struct Chat {
     priv images: bool = true
     priv theme: str = DEFAULT_THEME
+    priv frame: ChatFrame = ChatFrame {}
+    priv percent: u64 = 0
+    priv used: u64 = 0
+    priv limits: Option<LimitsEditor> = .None
+    priv http: bool = false
+    priv latency: Option<u64> = .None
+    priv api: bool = false
     priv width: u64 = 80
     priv height: u64 = 24
     priv branch: str = ""
@@ -72,7 +79,6 @@ priv struct Chat {
     priv live: bool = false
     priv preview: str = ""
     priv activity: str = ""
-    priv context: str = ""
     priv streaming: Option<bool> = .None
 }
 
@@ -169,7 +175,10 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
         if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {
             feed_push(mut feed, "Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
         }
-        feed_push(mut feed, "Resumed · ${saved.usage.calls} calls")
+        let window = editor_budget(saved.record.meta, d.options.window, settings).size
+        let percent = saved.record.meta.context.saturating_mul(100) / std.num.max(1u64, window)
+        let model = model_badge("${saved.record.meta.model} ${saved.record.meta.effort}")
+        feed.lines.push(.Resume { caption: "${saved.usage.calls} calls · $model · $percent%" })
         s.feed = feed
         move saved
     } else { fresh_lane(d.home, s.cwd, d.options, context, settings) ?? fail provider_error("Cannot open session") }
@@ -189,10 +198,24 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     if d.options.tool.is_empty() && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None {
         lane.record.meta.code_mode = .Some(route_name(d.modes))
     }
-    if s.resume is .Some(_) { feed_push(mut s.feed, "Session folder: ${s.cwd}") }
+    if d.modes.auto {
+        let pending: Vec<str> = []
+        let user = child_path(d.home, "code_modes")
+        for p in registry(d.home) ?? [] {
+            if p.pending && p.directory != child_path(user, p.mode.name) { pending.push(p.mode.name.clone()) }
+        }
+        if !pending.is_empty() {
+            let names = std.text.join(pending, ", ")
+            s.feed.lines.push(.Notice { text: "Optional code modes: $names · Install via mise in /settings → auto_providers or use /code NAME" })
+        }
+    }
     s.commands = ctx.commands
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    s.http = !d.endpoint.chatgpt_websocket && (plan(d.home, d.endpoint, d.options.auth, lane.record.meta.mode) ?? false)
+    s.api = lane.record.meta.mode == .Api
+    s.used = lane.record.meta.context
+    s.percent = lane.record.meta.context.saturating_mul(100) / std.num.max(1u64, editor_budget(lane.record.meta, d.options.window, settings).size)
     cancel_discovery(mut e)
     s.models.clear()
     s.sid = lane.record.meta.id.clone()
@@ -280,6 +303,7 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
     let prompt = EditorPrompt { text: text.clone(), images: [] }
     launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
     feed_prompt(mut s.feed, text)
+    s.latency = .None
     s.started = .Some(std.sys.Clock.now())
     s.activity = "Thinking"
     s.notice = ""
@@ -299,6 +323,10 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     if s.started is .None && text.starts_with("/") && !e.ready.is_empty_linear() {
         let end = text.find(" ") ?? text.len()
         let name = text[1..end]
+        if builtin(name) && text != "/copy" && text != "/notebook" && !(text == "/model" && s.models.is_empty()) {
+            s.feed.lines.push(.Command { text: text.clone() })
+            s.feed.scroll = 0
+        }
         if text == "/model" && s.models.is_empty() {
             discover_for_chat(mut e, mut s)
         } else if builtin(name) {
@@ -308,7 +336,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
                 std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
             }
         }
-        if text == "/model" || text == "/effort" || text == "/mode" {
+        if text == "/model" || text == "/theme" || text == "/effort" || text == "/mode" {
             s.draft.set_text("$text ")
             suggest_prompt(e, mut s)
             if s.menu.choices.is_empty() { feed_push(mut s.feed, "No choices available") }
@@ -355,7 +383,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         else { s.notice = change_code_mode(mut e, mut s, name) catch { std.sys.IoError { path, .. } => path } }
     } else {
         session_command(mut e, mut s, text) catch {
-            std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
+            std.sys.IoError { path, .. } => { s.notice = " ! Error: $path"; s.draft.clear(); return .Redraw }
         }
     }
     s.draft.clear()
@@ -365,6 +393,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.limits is .Some(_) { limits_key(mut e,mut s,ev); return .Redraw }
     let click = s.drag is .Some(_) && ev is .Mouse { kind: terminal.MOUSE_RELEASE, button: 0, .. }
     if drag_event(mut s, ev) { return .Redraw }
     if s.viewer is .Some(doc) && doc.picture is .None { let _ = drag_start(mut s, ev, s.width) }
@@ -379,7 +408,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 if ctrl && code == 113 { return .Quit }
             }
         } else if ev is .Mouse { kind, .. } && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
-            let _ = feed_input(mut s.feed, below_drawer(s.drawer, ev))
+            let _ = feed_input(mut s.feed, below_drawer(s.drawer, body_event(s.frame, ev)))
         }
         return .Redraw
     }
@@ -414,12 +443,36 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if s.worktree is .Some(_) { return checkout_keys(mut e, mut s, ev, rx) }
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
+    if s.processes.open && process_mouse(mut s.processes,ev) { return .Redraw }
     if s.transcript is .Some(_) || s.processes.open {
+        if s.transcript.take() is .Some(doc) {
+            let pane = doc
+            let handled = inspector_mouse(mut pane,ev)
+            s.transcript = .Some(move pane)
+            if handled { return .Redraw }
+        }
         if drag_start(mut s, ev, s.width) { return .Redraw }
         if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
             let ctrl = (mods & terminal.MOD_CTRL) != 0
             if ctrl && code == 113 { return .Quit }
             if ctrl && code == 99 && s.started is .Some(_) { s.transcript = .None; s.processes.open = false }
+            else if !s.processes.open && s.transcript is .Some(view) && !view.confirm && view.loading is .None && code == terminal.KEY_F1 + 4 {
+                let page = view.tab
+                let back = view.back
+                if page == .Context { inspect_context(e,mut s) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                else if page == .Notebook { code_history(mut e,mut s,back ?? (s.selected_sheet ?? 0),back is .Some(_)) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                else { open_page(mut e,mut s,if page == .Trace { .Trace } else { .Edits },back) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                return .Redraw
+            } else if ctrl && code == 99 && s.transcript.take() is .Some(doc) {
+                let pane = doc
+                if !pane.rows.is_empty() && !pane.confirm {
+                    let row = pane.rows[pane.selected]
+                    let value = if pane.raw && row.raw is .Some(text) { text } else { row.body }
+                    s.copy = .Some(value.clone())
+                }
+                s.transcript = .Some(move pane)
+                return .Redraw
+            }
             else if s.processes.open { process_key(mut s.processes, code); return .Redraw }
             else { context_key(mut e, mut s, code); return .Redraw }
         } else { return .None }
@@ -431,10 +484,39 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.composer.active is .None &&
             ev is .Key { code, mods, kind } && menu_key(e, mut s, tui.KeyEvent { code, mods, kind }) { return .Redraw }
         if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
-        if drawer_input(mut s.drawer, ev) { return .Redraw }
-        let local = below_drawer(s.drawer, ev)
+        let physical = body_event(s.frame, ev)
+        let shortcut = ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_F1 + 5
+        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && s.frame.context > 0 && col.to_u64() >= s.frame.context && row.to_u64()+3 >= s.height
+        if !s.drawer.open && (shortcut || meter) {
+            if e.ready.len() > 0 { s.limits = .Some(edit_limits(e.ready.view_linear()[0].record.meta,e.defaults.cfg,e.defaults.options.window)) }
+            return .Redraw
+        }
+        if !s.drawer.open && ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
+            let f = s.frame
+            let x = col.to_u64()
+            let y = row.to_u64()
+            let bottom = f.input + 1 + f.lines + 2*f.inset
+            if y == bottom && f.send > 0 {
+                if x >= f.x+3 && x < f.x+3+f.mode && s.started is .None {
+                    s.draft.set_text("/code ")
+                    suggest_prompt(e, mut s)
+                    return .Redraw
+                }
+                let right = f.x + f.width.saturating_sub(2)
+                if x >= f.send && x < right {
+                    if s.started is .Some(_) && x+3 >= right {
+                        for task in e.busy.view_linear() { task.cancel.close() }
+                        s.stopping = true
+                        return .Redraw
+                    }
+                    return submit_chat(mut e, mut s, f.priority > 0 && x >= f.priority)
+                }
+            }
+        }
+        if drawer_input(mut s.drawer, physical) { return .Redraw }
+        let local = below_drawer(s.drawer, physical)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
-        let right = if s.notebook && s.dock.pane != 0 && ev is .Mouse { row, .. } && row.to_u64() < s.dock.height + s.drawer.grip { s.width.saturating_sub(s.dock.pane + 1) } else { s.width }
+        let right = if s.notebook && s.dock.pane != 0 && ev is .Mouse { row, .. } && row.to_u64() < s.dock.height + s.drawer.grip + s.frame.y { s.width.saturating_sub(s.dock.pane + 1) } else { s.width }
         let down = drag_start(mut s, ev, right)
         if link_input(mut e, mut s, local) || down { return .Redraw }
         let action = local
@@ -463,7 +545,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if ctrl && code == 113 { return .Quit }
         if kind == terminal.KEY_PRESS && code == terminal.KEY_F1 + 4 && !s.sid.is_empty() && s.pending is .None {
             s.diagnostics.log = WarningLog.text()
-            s.warnings = true
+            s.warnings = !s.diagnostics.log.is_empty() || !e.defaults.modes.warnings.is_empty()
             return .Redraw
         }
         if ctrl && (code == 99 || code == 67 || code == 3) {

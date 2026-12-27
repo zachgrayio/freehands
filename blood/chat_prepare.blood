@@ -64,6 +64,7 @@ priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move m
             let old_cfg = std.mem.replace(mut e.defaults.cfg, cfg)
             errdefer { e.defaults.modes = previous; e.defaults.options = original; e.defaults.cfg = old_cfg }
             open_chat(mut e, mut next, trusted)?
+            if next.cwd != s.cwd { feed_push(mut next.feed, "Working folder: ${next.cwd}") }
             s = next
         }
         .Settings { cfg } => {

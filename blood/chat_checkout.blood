@@ -21,6 +21,7 @@ priv struct CheckoutPicker {
     priv title: str = "Worktree"
     priv options: Vec<str> = []
     priv selected: u64 = 0
+    priv popup: Option<(u64,u64,u64)> = .None
     priv top: u64 = 0
     priv pressed: Option<u64> = .None
     priv fields: Vec<tui.TextInputState> = [tui.TextInputState.single_line(), tui.TextInputState.single_line()]
@@ -71,6 +72,7 @@ priv fn draw_checkout(mut p: CheckoutPicker, theme: str, mut v: tui.View<TurnEve
     let t = appearance(theme, v.color_depth())
     let width = v.width().to_u64()
     let height = v.height().to_u64()
+    p.popup = .None
     let n = std.num.min(7u64, height.saturating_sub(2))
     p.top = p.selected.saturating_sub(n.saturating_sub(1))
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
@@ -181,8 +183,12 @@ priv fn checkout_input(mut p: CheckoutPicker, ev: terminal.Event, rx: [u8], widt
             p.error = ""
         }
     }
-    if ev is .Mouse { kind, button, row, .. } && visible && p.page != .Create && p.page != .Wip {
+    if ev is .Mouse { kind, button, row, col, .. } && visible && p.page != .Create && p.page != .Wip {
         let y = row.to_u64()
+        if p.popup is .Some((x, top, w)) {
+            if col.to_u64() <= x || col.to_u64() >= x + w-1 { p.pressed = .None; return .Stay }
+            y = y.saturating_sub(top)
+        }
         let i = p.top + y.saturating_sub(1)
         if kind == terminal.MOUSE_SCROLL_UP { p.selected = p.selected.saturating_sub(1) }
         else if kind == terminal.MOUSE_SCROLL_DOWN { p.selected = std.num.min(p.options.len()-1, p.selected+1) }
@@ -238,4 +244,27 @@ priv fn checkout_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u
         }
     } catch { std.sys.IoError { path, .. } => s.notice = path }
     .Redraw
+}
+
+priv fn draw_actions(mut p: CheckoutPicker, f: ChatFrame, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = std.num.min(68u64, f.width)
+    let height = p.options.len() + 3
+    let x = f.x + (f.width - width)/2
+    let y = f.input.saturating_sub(height)
+    p.popup = .Some((x,y,width))
+    p.top = 0
+    v.overlay("worktrees", anchor: .Absolute, offset_x: x.to_i16(), offset_y: y.to_i16(), width: .Fixed { cells: width.to_u16() },
+        height: .Fixed { cells: height.to_u16() }, background: t.raised, backdrop: false) { mut v =>
+        v.text("╭ Worktree ${"─".repeat(width.saturating_sub(12))}╮", foreground: t.accent.foreground)
+        for i in 0..p.options.len()+1 {
+            let mark = if i == p.selected { "›" } else { " " }
+            let line = if i == p.options.len() { " ↑↓ navigate · Enter select · Esc cancel" } else { " $mark ${p.options[i]}" }
+            v.row(width: .Fill) { mut v =>
+                v.text("│", foreground: t.border)
+                v.text_untrusted(line, width: .Fill, foreground: if i == p.selected { t.accent.foreground } else if i == p.options.len() { t.quiet.foreground } else { t.text.foreground }, bold: i == p.selected)
+                v.text("│", foreground: t.border)
+            }
+        }
+        v.text("╰${"─".repeat(width.saturating_sub(2))}╯", foreground: t.border)
+    }
 }

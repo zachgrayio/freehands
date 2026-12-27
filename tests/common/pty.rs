@@ -128,7 +128,7 @@ impl Terminal {
         Ok(tail)
     }
     #[allow(dead_code)] // The ACP fixture shares this module.
-    fn label_position(&self, label: &str) -> (usize, usize) {
+    pub(crate) fn label_position(&self, label: &str) -> (usize, usize) {
         // Mouse events address physical rows, even when ConPTY joins wrapped lines.
         let screen = self.display.screen();
         screen

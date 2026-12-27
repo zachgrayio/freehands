@@ -87,6 +87,7 @@ priv fn dock_pointer(mut d: ChatDock, mut f: ChatFeed, kind: u8, button: u8, x: 
             if y < 2 { return true }
             let index = d.top + y - 2
             if index < f.cells.len() {
+                f.reflow = true
                 f.cells[index].expanded = true
                 f.reveal = .Some(index)
                 d.overlay = false
@@ -184,25 +185,30 @@ priv fn draw_dock(d: ChatDock, rows: Vec<str>, t: tui.Theme, mut v: tui.View<Tur
     v.col(width: .Fixed { cells: 1 }, height: .Fill, clip: true) { mut v =>
         for i in 0..d.height {
             let grip = i == d.height / 2
-            v.text(if grip { "┊" } else { "│" }, foreground: if grip { t.accent.foreground } else { t.quiet.foreground })
+            v.text(if grip { "┊" } else { "│" }, foreground: if grip { t.accent.foreground } else { t.border })
         }
     }
-    v.col(width: .Fixed { cells: d.pane.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
+    v.col(width: .Fixed { cells: d.pane.to_u16() }, height: .Fill, background: t.base, clip: true) { mut v =>
         v.row(width: .Fill) { mut v =>
-            v.text(" Environment  ", foreground: if d.outline { t.quiet.foreground } else { t.accent.foreground })
-            v.text("Cells", width: .Fill, foreground: if d.outline { t.accent.foreground } else { t.quiet.foreground })
+            v.text(" ")
+            v.text("Environment", underline: !d.outline, foreground: if d.outline { t.quiet.foreground } else { t.accent.foreground })
+            v.text("  ")
+            v.text("Cells", underline: d.outline, width: .Fill, foreground: if d.outline { t.accent.foreground } else { t.quiet.foreground })
             v.text(" › ", foreground: t.quiet.foreground)
         }
         if !d.outline {
             let filter = if d.filtering { "${d.query.text()}█" } else if d.query.is_empty() { "Filter bindings…" } else { d.query.text().clone() }
-            v.text_untrusted(" $filter", width: .Fill, foreground: if d.filtering { t.text.foreground } else { t.quiet.foreground }, background: t.base)
+            v.row(width: .Fill) { mut v =>
+                v.text(" ")
+                v.text_untrusted(filter, foreground: if d.filtering { t.text.foreground } else { t.quiet.foreground }, background: t.raised)
+            }
         }
         v.text("")
         let start = if d.outline { 0u64 } else { d.scroll }
         let limit = d.height.saturating_sub(if d.outline { 2 } else { 3 })
         for i in start..std.num.min(rows.len(), start + limit) {
             let title = !rows[i].starts_with(" ")
-            v.text_untrusted(" ${rows[i]}", foreground: if title { t.accent.foreground } else { t.text.foreground }, bold: title)
+            v.text_untrusted(" ${rows[i]}", foreground: t.text.foreground, bold: title)
         }
     }
 }

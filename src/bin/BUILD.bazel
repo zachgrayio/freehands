@@ -7,7 +7,7 @@ load("//bazel:host_test.bzl", "host_test")
 load("//code_modes:providers.bzl", "MANIFESTS", "OPT_STRIP_RUSTC_FLAGS", "WORKERS", "providers")
 
 _SOURCES = glob(["freehands/**/*.rs"])
-_INCLUDES = ["//icons:mark.rs", "//gui:src/model.rs"]
+_INCLUDES = ["//blood:settings.json", "//icons:mark.rs", "//gui:src/model.rs"]
 
 providers(
     name = "providers",

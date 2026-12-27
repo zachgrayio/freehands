@@ -1,0 +1,53 @@
+namespace freehands
+
+test "settings: Rust schema, project keys and selectable auto tabs share the JSON draft" {
+    let cfg = std.json.Value.parse(r#"{"projects":{"/a.b":"trusted"},"theme":"midnight","future":42}"#)?
+    let p = Preferences { original: cfg.clone() }
+    p.json.set_text(std.json.encode_pretty(cfg))
+    p.tree.tools = ["bash","sql"]
+    p.tree.bundled = ["sql","bash"]
+    rebuild_fields(mut p.tree,cfg)
+    assert p.tree.rows.len() == 27 && field_label(p.tree.rows[0]) == "auto (default) ▾"
+    assert p.tree.rows[1].kind == "tabs" && p.tree.rows[7].choices.contains("phosphor-red")
+    assert p.tree.rows[10].choices == ["trusted","untrusted"]
+    p.tree.selected = 10
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_DOWN,0,terminal.KEY_PRESS)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    let json = std.json.Value.parse(p.json.text())?
+    assert field(json.get("projects") ?? .Null,"/a.b") == "untrusted"
+    assert std.json.encode(json.get("future") ?? .Null) == "42"
+    p.tree.selected = 1
+    begin_field(mut p)
+    advance_field(mut p,32,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql"]
+    advance_field(mut p,terminal.KEY_ESCAPE,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql","bash"]
+    begin_field(mut p)
+    advance_field(mut p,32,0,terminal.KEY_PRESS)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql"] && field_label(p.tree.rows[1]) == "1 enabled ▾"
+    assert scalar_value(p.tree.rows[2],"0") is .None
+    assert scalar_value(p.tree.rows[2],"2") is .Some(_)
+}
+
+test "context limits: reset preserves unrelated model settings and rejects inverted thresholds before writing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let original = r#"{"theme":"light","model_overrides":{"local.test":{"context_window":100000,"working_context_window":60000},"other":{"context_window":65536}}}"#
+        std.sys.write_text("/home/config.json",original)?
+        let meta = Meta { id: "s",cwd: "/work",mode: .Local,model: "local.test",effort: "low",updated: 0,calls: 0,input: 0,cached: 0,output: 0,context: 0,cost: 0.0 }
+        let form = edit_limits(meta,config("/home")?,.None)
+        assert form.values == ["60000",""] && digits(form.window) == "100,000"
+        form.values[1] = "50000"
+        assert (try save_limits("/home",form)) is .Err
+        assert std.sys.Fs.read_text("/home/config.json")? == original
+        form.values[0] = ""
+        let saved = save_limits("/home",form)?
+        let overrides = saved.get("model_overrides") ?? .Null
+        let local = overrides.get("local.test") ?? .Null
+        assert count(local,"auto_compact_tokens") == .Some(50000u64)
+        assert count(local,"context_window") == .Some(100000u64) && count(local,"working_context_window") is .None
+        assert count(overrides.get("other") ?? .Null,"context_window") == .Some(65536u64) && field(saved,"theme") == "light"
+    }
+}

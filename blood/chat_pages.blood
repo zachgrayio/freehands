@@ -38,7 +38,7 @@ priv fn show_inspector(mut e: Dispatcher, mut s: Chat, page: ChatPage, provider:
         .Trace => open_page(mut e, mut s, .Trace)?
         .Edits => open_page(mut e, mut s, .Edits)?
         .Context => inspect_context(e, mut s)?
-        .Settings => s.preferences = preferences(e.defaults.home)?
+        .Settings => s.preferences = preferences(e.defaults.home,e.defaults.options.providers is .Some(_))?
         .Theme => {
             let values: Vec<str> = [s.theme.clone()]
             for key in theme_names() { if key != s.theme { values.push(key.clone()) } }

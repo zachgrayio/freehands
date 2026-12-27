@@ -1,6 +1,9 @@
 namespace freehands
 
 priv struct WindowNav {
+    priv preferences: Option<Preferences> = .None
+    priv processes: ProcessPage = ProcessPage {}
+    priv columns: u64 = 0
     priv links: Vec<NavButton> = []
     priv active: ChatPage = .Chat
     priv cleanup: Option<Cleanup> = .None
@@ -78,19 +81,13 @@ priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: t
 }
 
 priv fn draw_welcome(error: str, theme: str, mut v: tui.View<TurnEvent>) {
-    let t = appearance(theme, v.color_depth())
     v.set_title("Freehands")
-    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-        v.spacer(.Fill, .Fill)
-        v.text("    FREEHANDS", foreground: t.accent.foreground, bold: true)
+    let t = appearance(theme,v.color_depth())
+    v.col(width: .Fill,height: .Fill,background: t.base,padding: tui.Insets.xy(4,2)) { mut v =>
+        v.text("Choose a workspace",foreground: t.text.foreground)
         v.text("")
-        v.text("    Choose a workspace", foreground: t.title.foreground, bold: true)
-        v.text("    Select + to start a session or open a saved conversation.", foreground: t.text.foreground)
-        v.text("    Switch sessions without interrupting a running turn.", foreground: t.quiet.foreground)
-        v.text("")
-        v.text("    Tools run as your user without sandboxing or confirmation.", foreground: t.warn.foreground)
-        if !error.is_empty() { v.text_untrusted("    $error", foreground: t.warn.foreground) }
-        v.spacer(.Fill, .Fill)
+        v.text("Start a new session or select a saved session.",foreground: t.text.foreground)
+        if !error.is_empty() { v.text_untrusted(error,foreground: t.warn.foreground) }
     }
 }
 

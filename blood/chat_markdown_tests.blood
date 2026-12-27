@@ -23,9 +23,9 @@ test "rendered search crosses emphasis and inline code, repeated wide marks surv
 
 test "Markdown keeps headings, tasks, fenced syntax, escaped table cells and Unicode, but not terminal controls" {
     let body = markdown_body("# Ready\n\n- [x] go\n- [ ] wait\n\n```rust\nlet answer = 42;\n```\n\n> *quote*\n\n|K|V|\n|--|--|\n|A\\|B|**42**|\n\n&#27;[31mred\u{1b}[0m")
-    assert body.text.starts_with("Ready\n\n• ☑ go\n• ☐ wait")
+    assert body.text.starts_with("Ready\n\n- ☑ go\n- ☐ wait")
     assert body.text.contains("let answer = 42;") && body.text.contains("│ quote")
-    assert body.text.contains("K │ V\nA|B │ 42")
+    assert body.text.contains("┌─────┬────┐\n│ K   │ V  │\n├─────┼────┤\n│ A|B │ 42 │\n└─────┴────┘")
     assert !body.text.contains("\u{1b}")
     let keyword = false
     for span in body.spans { if span.ink.tone == .Keyword { keyword = true } }
@@ -44,7 +44,7 @@ test "search filters displayed text across styles but copy retains exact Markdow
     feed_append(mut f, "**Cargo**.")
     feed_append(mut f, "`toml`")
     let _ = search_layout(mut f, 40, 5, mut rows)
-    assert rows == ["Intro", "", "Cargo.toml"]
+    assert rows == [" │", " │─ Intro", " │", " │  Cargo.toml"]
     assert message_text(f.lines[0]) == .Some("Intro\n\n**Cargo**.`toml`")
     f.search = .None
     rows.clear()

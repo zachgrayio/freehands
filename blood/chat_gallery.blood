@@ -21,6 +21,7 @@ priv struct Thumbnail {
 @derive(Copy)
 priv struct ImageArea { priv slot: u64, priv first: u64, priv last: u64 }
 priv struct Gallery {
+    priv left: u64 = 0
     priv gpu: bool = false
     priv visible_frame: bool = false
     priv root: str = ""

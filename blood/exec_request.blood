@@ -72,7 +72,7 @@ priv fn route(opts: ExecOptions, cfg: std.json.Value, entries: Vec<Registration>
         else if cfg.get_view("auto_providers") is .Some(ids) && !ids.is_null() {
             names = std.json.decode<Vec<str>>(std.json.encode(ids)) ?? fail provider_error("Invalid auto_providers")
         } else {
-            for e in entries { if e.bundled && !e.pending { names.push(e.mode.name.clone()) } }
+            names = bundled_names(entries)
         }
     }
     let r = Route { auto: tool == "auto" }

@@ -2,7 +2,7 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Help, Answer { text: str, body: Body }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Command { text: str }, Resume { caption: str }, Notice { text: str }, Answer { text: str, body: Body }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv resources: Option<ProcessReport> = .None
@@ -28,6 +28,8 @@ priv struct FeedCell {
 priv enum Disclosure { Processes, Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
+    priv reflow: bool = true
+    priv cache: FeedCache = FeedCache {}
     priv gallery: Gallery = Gallery {}
     priv diffs: Vec<FeedDiff> = []
     priv load: Option<u64> = .None
@@ -55,6 +57,7 @@ priv struct ChatFeed {
 }
 
 priv fn feed_finish(mut f: ChatFeed) {
+    if f.active is .Some(_) || !f.running.is_empty() { f.reflow = true }
     if f.active.take() is .Some(group) { f.groups[group].open = false }
     for (_, i) in f.running { f.cells[i].status = "Interrupted" }
     f.running.clear()
@@ -97,6 +100,7 @@ priv fn feed_label(title: str) -> str {
 }
 
 priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str) {
+    f.reflow = true
     let description = feed_label(title)
     f.description = if code.is_empty() || tool_title(code) != description { description.clone() } else { "" }
     let user = description == "User REPL"
@@ -139,6 +143,7 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
     for j in 0..f.running.len() {
         let (key, index) = f.running[j]
         if key != id { continue }
+        f.reflow = true
         let _ = (try f.running.swap_remove(j)).ok()
         let (body, isolated) = cell_body(output)
         f.cells[index].body = body
@@ -224,8 +229,23 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
 
 /// A batch of streamed deltas gets one parse per rendered frame. Resizing,
 /// repainting and changing the theme do not invalidate parsed answers.
-priv fn prepare_messages(mut f: ChatFeed) {
-    for index in f.dirty_messages {
+/// Dirty indices are unique and ordered. Keep the unvisited prefix for
+/// scrolling or explicit full-text search; do not parse it while typing.
+priv fn dirty_from(indices: Vec<u64>, start: u64) -> u64 {
+    let hi = indices.len()
+    if hi == 0 || indices[hi-1] < start { return hi }
+    let lo = 0u64
+    while lo < hi {
+        let mid = lo + (hi-lo)/2
+        if indices[mid] < start { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn prepare_messages(mut f: ChatFeed, from: u64 = 0) {
+    let first = dirty_from(f.dirty_messages,from)
+    for i in first..f.dirty_messages.len() {
+        let index = f.dirty_messages[i]
         let old = std.mem.replace(mut f.lines[index], .Help)
         f.lines[index] = match move old {
             .Answer { text, .. } => {
@@ -234,23 +254,33 @@ priv fn prepare_messages(mut f: ChatFeed) {
                 bind_media(mut f.gallery, mut body, index)
                 .Answer { text, body }
             }
-            .Prompt { text, .. } => .Prompt { text, body: literal_body("› $text", f.project) }
+            .Prompt { text, .. } => .Prompt { text, body: literal_body(text, f.project) }
             .Text { text, .. } => .Text { text, body: literal_body(text, f.project) }
             other => move other
         }
     }
-    f.dirty_messages.clear()
-    f.styles.clear()
-    f.gallery.areas.clear()
+    f.dirty_messages.truncate(first)
 }
 
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
-    prepare_messages(mut f)
+    reset_flow(mut f)
+    append_layout(mut f, notebook, width, 0, mut rows)
+}
+
+priv fn reset_flow(mut f: ChatFeed) {
+    f.styles.clear()
+    f.gallery.areas.clear()
     f.hits.clear()
     f.turns.clear()
     f.patch_rows.clear()
     f.highlight = .None
-    for i in 0..f.lines.len() {
+}
+
+priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mut rows: Vec<str>) {
+    prepare_messages(mut f,from)
+    f.cache.measured += f.lines.len()-from
+    for i in from..f.lines.len() {
+        if i+1 == f.lines.len() { f.cache.tail = rows.len() }
         let start_row = rows.len()
         let line = f.lines[i]
         match line {
@@ -259,13 +289,33 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
                 diff_lines(f.diffs[index], index, width, mut rows, mut f.hits)
                 f.patch_rows.push((start, rows.len(), f.diffs[index].peer))
             }
+            .Command { text } => {
+                if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
+                rows.push(" ▸ ${single(text)}")
+                rows.push("")
+            }
             .Help => chat_tail(command_sheet(width), width, mut rows)
-            .Prompt { body, .. } | .Text { body, .. } => {
-                if line is .Prompt { .. } { f.turns.push(rows.len()) }
+            .Resume { caption } => {
+                let label = "── • Resumed · $caption "
+                rows.push("")
+                rows.push("$label${"─".repeat(width.saturating_sub(std.text.str_width(label)))}")
+                rows.push("")
+            }
+            .Notice { text } => {
+                let at = rows.len()
+                chat_tail(text, std.num.max(1u64, width.saturating_sub(2)), mut rows)
+                for j in at..rows.len() { rows[j] = "  ${rows[j]}" }
+            }
+            .Prompt { body, .. } => {
+                if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
+                f.turns.push(rows.len())
+                message_rows(mut f, body, width, i, false, "", mut rows)
+            }
+            .Text { body, .. } => {
                 if body.links.is_empty() { chat_tail(body.text, width, mut rows) }
                 else { wrap_body(body, width, mut rows, mut f.styles, "", i) }
             }
-            .Answer { body, .. } => wrap_media(body, width, mut rows, mut f.styles, "", i, mut f.gallery)
+            .Answer { body, .. } => message_rows(mut f, body, width, i, true, "", mut rows)
             .Tasks { index } => {
                 if notebook { continue }
                 let g = f.groups[index]
@@ -309,6 +359,7 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
         if kind != terminal.MOUSE_PRESS || button != 0 { return false }
         for hit in f.hits {
             if hit.row != f.first + row.to_u64() { continue }
+            f.reflow = true
             let i = hit.index
             match hit.action {
                 .Grid(h) => {

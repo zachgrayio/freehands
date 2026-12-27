@@ -94,7 +94,7 @@ priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Li
         "model" => {
             s.menu.models = true
             let model = s.model[0..(s.model.rfind(" ") ?? s.model.len())]
-            if !model.is_empty() { suggest_item(mut s.menu, typed, "/model $model", "Current model") }
+            if !model.is_empty() { suggest_item(mut s.menu, typed, "/model $model", "  Current model") }
             s.models.clone()
         }
         _ => return
@@ -102,6 +102,15 @@ priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Li
     for arg in options {
         let value = "/$name $arg"
         let detail = match value {
+            "/theme phosphor-red" => "Ink black and phosphor red"
+            "/theme phosphor" => "Ink black and phosphor green"
+            "/theme light" => "Zinc light"
+            "/theme dark" => "Zinc dark"
+            "/theme midnight" => "Midnight violet"
+            "/theme dracula" => "Dracula purple and pink"
+            "/theme slate" => "Charcoal and sky blue"
+            "/theme grove" => "Deep green and mint"
+            "/theme paper" => "Warm light with blue ink"
             "/mode self" => "Editable local transcript"
             "/mode api" => "Server-managed history · API key"
             "/diff all" => "All changes since the first prompt"
@@ -178,18 +187,20 @@ priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<str>)
             let right = 14u64.saturating_sub(std.text.str_width(hint))
             line.push(" $key"); line.push(" ".repeat(left + 1)); line.push(hint); line.push(" ".repeat(right))
             if (i + 1) % columns == 0 || i + 1 == keys.len() { rows.push(line); line = "" }
+            if rows.len() >= height { break }
         }
         return
     }
     if menu.choices.is_empty() { return }
     let limit = if menu.choices[0].starts_with("/code ") { 10u64 } else { 8u64 }
-    let count = std.num.min(limit, height - 1)
+    if height > 4 { rows.push("") }
+    let count = std.num.min(limit, height - rows.len() - 1)
     let start = (menu.selected + 1).saturating_sub(count)
     for i in start..std.num.min(start + count, menu.choices.len()) {
         let mark = if i == menu.selected { "›" } else { " " }
-        let line = "$mark ${menu.choices[i]}"
+        let line = " $mark ${menu.choices[i]}"
         if width >= 40 && i < menu.descriptions.len() {
-            line.push(" ".repeat(18u64.saturating_sub(std.text.str_width(line))))
+            line.push(" ".repeat(19u64.saturating_sub(std.text.str_width(line))))
             line.push(menu.descriptions[i])
         }
         rows.push(line)

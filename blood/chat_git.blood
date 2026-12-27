@@ -36,5 +36,6 @@ priv fn complete_git_patch(mut feed: ChatFeed, id: u64, index: u64, text: str) {
     if next.files.is_empty() { next.files.push(FileFold { heading: "Saved Git changes unavailable" }) }
     next.git = true
     next.expanded = feed.diffs[index].expanded
+    feed.reflow = true
     feed.diffs[index] = move next
 }

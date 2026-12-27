@@ -30,6 +30,9 @@ priv struct CellPreview {
     priv table: Option<Table> = .None
 }
 priv struct Sheet {
+    priv filter: tui.TextInputState = tui.TextInputState.single_line()
+    priv filtering: bool = false
+    priv hide: bool = false
     priv chat_code: tui.TextInputState = tui.TextInputState.multiline()
     priv editor: tui.TextInputState = tui.TextInputState.multiline()
     priv bindings: Vec<Vec<str>> = []
@@ -45,6 +48,7 @@ priv struct Sheet {
     priv diagnostic: str = ""
     priv offset: u64 = 0
     priv confirm: bool = false
+    priv buttons: SheetButtons = SheetButtons {}
     priv cols: u64 = 0
     priv rows: u64 = 0
     priv page: u64 = 0
@@ -225,7 +229,13 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         }
         return .Redraw
     }
-    let header = if s.tabs.is_empty() { 0u32 } else { 1u32 }
+    let targets = s.sheets[i].buttons
+    if s.sheets[i].filtering && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE && mods & terminal.MOD_CTRL == 0 {
+        if code == terminal.KEY_ESCAPE { s.sheets[i].filter.clear(); s.sheets[i].filtering = false }
+        else if code == terminal.KEY_ENTER { s.sheets[i].filtering = false }
+        else { let _ = s.sheets[i].filter.handle_key(tui.KeyEvent { code,mods,kind }) }
+        return .Redraw
+    }
     let before = s.sheets[i].editor.rev()
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
@@ -270,7 +280,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
     } else if s.sheets[i].confirm {
         if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
             s.sheets[i].confirm = false
-            if !busy && row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(13) { start_user_cell(mut e, mut s, i, true) }
+            if !busy && sheet_hit(targets,row.to_u64(),col.to_u64()) == .Pop { start_user_cell(mut e, mut s, i, true) }
         } else if ev is .Paste { .. } { s.sheets[i].confirm = false }
         return .Redraw
     } else if !busy && ev is .Paste { span } {
@@ -282,10 +292,14 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         }
     } else if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
         if grid_click(mut e, mut s.sheets[i], row.to_u64(), col.to_u64()) { return .Redraw }
-        if busy { return .None }
-        if row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
-            s.sheets[i].confirm = true
-        } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }
+        match sheet_hit(targets,row.to_u64(),col.to_u64()) {
+            .Environment => { s.sheets[i].hide = !s.sheets[i].hide; s.sheets[i].filtering = false }
+            .History => code_history(mut e, mut s, i, true) catch { std.sys.IoError { path, .. } => s.sheets[i].diagnostic = path }
+            .Filter => s.sheets[i].filtering = true
+            .Pop => if !busy && s.direct is .None && s.sheets[i].depth > 0 { s.sheets[i].confirm = true }
+            .Run => if !busy && s.direct is .None { start_user_cell(mut e, mut s, i, false) }
+            .Other => s.sheets[i].filtering = false
+        }
     }
     if before != s.sheets[i].editor.rev() { check_sheet(mut e, mut s.sheets[i], p, true) }
     .Redraw

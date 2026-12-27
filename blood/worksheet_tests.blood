@@ -131,3 +131,12 @@ test "worksheet bindings and the completed cell appear together at handoff, mode
         assert s.sheets[0].bindings[0][2] == "int = 42"
     }
 }
+
+test "worksheet header and run hitboxes exclude margins, tabs and the blank bottom row" {
+    let b = SheetButtons { left: 2, right: 98, header: 1, footer: 28, pop: 5, env: 32, bindings: true, runnable: true }
+    assert sheet_hit(b,28,3) == .Run && sheet_hit(b,29,3) == .Other && sheet_hit(b,28,12) == .Other
+    assert sheet_hit(b,1,69) == .Environment && sheet_hit(b,1,83) == .History && sheet_hit(b,1,93) == .Pop
+    assert sheet_hit(b,0,95) == .Other && sheet_hit(b,1,98) == .Other && sheet_hit(b,3,68) == .Filter
+    b.runnable = false
+    assert sheet_hit(b,28,3) == .Other
+}

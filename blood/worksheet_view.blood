@@ -87,14 +87,49 @@ priv fn grid_lines(t: Table, page: GridPage, visible: [Vec<Option<str>>], width:
     if strip.len() > 2 { rows.push(strip) }
 }
 
+/// Bounds from the last rendered frame. The footer has a blank row *below*
+/// it on tall screens. Never map an invisible button onto that row.
+@derive(Eq)
+priv enum SheetButton { Environment, History, Filter, Pop, Run, Other }
+
+@derive(Copy)
+priv struct SheetButtons {
+    priv left: u64 = 0
+    priv right: u64 = 0
+    priv header: u64 = 0
+    priv footer: u64 = 0
+    priv pop: u64 = 0
+    priv env: u64 = 0
+    priv bindings: bool = false
+    priv runnable: bool = false
+}
+
+priv fn sheet_hit(b: SheetButtons, y: u64, x: u64) -> SheetButton {
+    if x < b.left || x >= b.right { return .Other }
+    if y == b.header {
+        let back = b.right-x
+        if back <= b.pop { return .Pop }
+        if back <= b.pop+10 { return .History }
+        if b.bindings && back <= b.pop+24 { return .Environment }
+    }
+    if y == b.header+2 && b.env > 0 && x > b.right-b.env { return .Filter }
+    if y == b.footer && b.runnable && x < b.left+10 { return .Run }
+    .Other
+}
+
 priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, active: u64, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
     b.cols = v.width().to_u64()
     b.rows = v.height().to_u64()
-    let env = if p.capabilities.bindings && b.cols >= 58 { std.num.clamp(b.cols / 3, 22, 42) } else { 0u64 }
+    let margin = if b.cols >= 60 { 2u64 } else { 0u64 }
+    let inner = b.cols - margin*2
+    let env = if !b.hide && p.capabilities.bindings && inner >= 58 { std.num.clamp(inner / 3, 22, 42) } else { 0u64 }
+    if env == 0 { b.filtering = false }
+    let inset = if b.rows >= 14 { 1u64 } else { 0u64 }
+    let padding = if inner >= 32 { 3u64 } else { 1u64 }
     let h = std.num.clamp(b.editor.line_count(), 1, std.num.clamp(b.rows / 3, 1, 8))
-    b.page = b.rows.saturating_sub(h + if tabs.is_empty() { 5 } else { 6 })
-    let width = std.num.max(1u64, b.cols.saturating_sub(env + 2))
+    b.page = b.rows.saturating_sub(h + inset*3 + if tabs.is_empty() { 6 } else { 7 })
+    let width = std.num.max(1u64, inner.saturating_sub(env))
     b.grid_hits.clear()
     let lines: Vec<str> = []
     let offline = b.cells.len() == 0 && b.saved.count > 0
@@ -110,8 +145,12 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         if p.capabilities.persistent {
             lines.push("  No live cells yet")
             lines.push("")
-            lines.push("  Run a cell below or let the agent start the notebook.")
-            lines.push("  History is saved. Bindings only live in this runtime.")
+            for line in ["Run a cell below or let the agent start the notebook.", "History is saved. Bindings only live in this runtime."] {
+                let wrapped: Vec<str> = []
+                chat_tail(line,width,mut wrapped)
+                for row in wrapped { lines.push("  $row") }
+            }
+            if !p.editor.example.is_empty() { lines.push(""); lines.push("    ${p.editor.example}") }
         } else {
             lines.push("  Run a command below. Each command starts fresh.")
             lines.push("  F6 opens saved commands and output.")
@@ -141,7 +180,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     let first = last.saturating_sub(b.page)
     b.grid_hits.retain(|hit| hit.line >= first && hit.line < last)
     for i in 0..b.grid_hits.len() {
-        b.grid_hits[i].line = b.grid_hits[i].line - first + if tabs.is_empty() { 1u64 } else { 2u64 }
+        b.grid_hits[i].line = b.grid_hits[i].line - first + if tabs.is_empty() { 2u64 } else { 3u64 }
     }
     let status = if !p.capabilities.persistent { "Stateless" }
         else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
@@ -151,53 +190,78 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     if p.capabilities.persistent && (b.evaluated || b.reads == 0 && !offline) { title.push("  ·  $cells") }
     if b.reads != 0 { title.push(if b.reads == 1 { "  ·  1 inspection" } else { "  ·  ${b.reads} inspections" }) }
     else if !p.capabilities.persistent { title.push("  ·  fresh process per command") }
-    let hint = if pending { "Running…" }
+    let hint = if b.filtering { "Enter done · Esc clear" } else if pending { "Running…" }
         else if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if b.confirm { "Pop last cell? Y confirms · files and mutations stay changed" }
         else if !b.diagnostic.is_empty() { b.diagnostic.clone() }
         else if completion(b, p) is .Some(pair) { let (name, _) = pair; "  Tab  $name" }
         else if b.check is .Some(_) { "Checking…" } else { "" }
-    b.editor.sync_scroll(std.num.max(1u64, b.cols.saturating_sub(2)).to_u16(), h.to_u16())
+    let input = std.num.max(1u64,inner.saturating_sub(2*padding+4))
+    b.editor.sync_scroll(input.to_u16(), h.to_u16())
+    let space = " ".repeat(margin)
+    let rule = "─".repeat(inner.saturating_sub(2))
+    let filler = " ".repeat(inner.saturating_sub(2))
+    let edge = " ".repeat(padding)
+    let pop = if p.capabilities.pop && b.cols >= 32 { if b.confirm { 12u64 } else { 5u64 } } else { 0u64 }
+    b.buttons = SheetButtons { left: margin, right: b.cols-margin, header: if tabs.is_empty() { 0 } else { 1 },
+        footer: b.rows.saturating_sub(inset+1), pop, env, bindings: p.capabilities.bindings, runnable: !busy && !pending }
+    let footer = if busy { "  F6 history · PgUp/Dn read" } else if p.capabilities.bindings { "  Tab complete · Ctrl+Enter run · F6 history · Esc chat" }
+        else { "  Ctrl+Enter run · F6 history · Esc chat" }
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-        draw_tabs(tabs, count, active, t, mut v)
-        v.row(width: .Fill, background: t.raised) { mut v =>
-            v.text_untrusted(title, width: .Fill, foreground: t.title.foreground, bold: true)
-            if env > 0 { v.text("Environment    ", foreground: t.accent.foreground) }
-            if p.capabilities.pop && b.cols >= 32 { v.text(if b.confirm { " Confirm pop " } else { " Pop " }, foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground }) }
+        draw_tabs(tabs,count,active,t,mut v)
+        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+            v.text_untrusted(title,width: .Fill,foreground: t.title.foreground,bold: true)
+            if p.capabilities.bindings { v.text("Environment", width: .Fixed { cells: 14 }, underline: true, foreground: if env > 0 { t.accent.foreground } else { t.quiet.foreground }) }
+            v.text("History",width: .Fixed { cells: 10 },foreground: t.accent.foreground,underline: true)
+            if pop > 0 { v.text(if b.confirm { "Confirm pop" } else { "Pop" },width: .Fixed { cells: pop.to_u16() },foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground },underline: b.depth > 0) }
+            v.text(space)
         }
+        v.text("")
         v.row(width: .Fill, height: .Fixed { cells: b.page.to_u16() }) { mut v =>
-            v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
-                for i in last.saturating_sub(b.page)..last {
+            v.col(width: .Fill,height: .Fill,clip: true) { mut v =>
+                for i in first..last {
                     let color = if lines[i].starts_with("  › ") { t.link.foreground } else { t.text.foreground }
                     v.text_untrusted(lines[i], foreground: color)
                 }
             }
             if env > 0 {
-                v.col(width: .Fixed { cells: env.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
-                    if offline {
-                        v.text("  Saved results only.", foreground: t.quiet.foreground)
-                        v.text("  Bindings do not survive", foreground: t.quiet.foreground)
-                        v.text("  a restart.", foreground: t.quiet.foreground)
+                v.col(width: .Fixed { cells: 1 },height: .Fill) { mut v => for _ in 0..b.page { v.text("│",foreground: t.border) } }
+                let query = b.filter.text()
+                let filter = if b.filtering { "$query█" } else if query.is_empty() { "Filter bindings…" } else { query }
+                let rows: Vec<str> = []
+                binding_rows(b.bindings,query.lower(),mut rows)
+                if rows.is_empty() {
+                    if offline { rows.push("  Saved results only.");rows.push("  Bindings do not survive");rows.push("  a restart.") }
+                    else if query.is_empty() { rows.push(" No bindings yet") } else { rows.push("  No matches") }
+                }
+                v.col(width: .Fixed { cells: (env-1+margin).to_u16() },height: .Fill,clip: true) { mut v =>
+                    v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
+                        v.text(" ")
+                        v.text_untrusted(filter,foreground: if b.filtering { t.text.foreground } else { t.quiet.foreground },background: t.raised)
                     }
-                    for i in 0..std.num.min(b.bindings.len(), b.page / 2) {
-                        let item = b.bindings[i]
-                        v.text_untrusted("  ${item[1]}", foreground: t.accent.foreground, bold: true)
-                        v.text_untrusted("  ${item[2]}", foreground: t.text.foreground)
-                    }
+                    v.text("")
+                    for j in 0..std.num.min(b.page.saturating_sub(2),rows.len()) { v.text_untrusted(rows[j],foreground: t.text.foreground) }
                 }
             }
         }
-        v.text_untrusted(hint, foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
-        tui.text_input(mut v, "worksheet", mut b.editor, p.editor.example, tui.TextInputOptions {
-            width: .Fill, height: .Fixed { cells: (h + 2).to_u16() }, border: .Single, border_color: t.border,
-            foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, disabled: busy,
-        })
-        if busy && !pending { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
-        else {
-            v.row(width: .Fill) { mut v =>
-                v.text(if p.capabilities.persistent { " Run cell " } else { " Run cmd  " }, foreground: t.accent.foreground, bold: true)
-                v.text("  Tab complete · Ctrl+Enter run · F6 history · Esc chat", foreground: t.quiet.foreground)
+        v.text_untrusted(hint,foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
+        v.text("${space}╭$rule╮",foreground: t.border)
+        if inset > 0 { v.text("${space}│$filler│",foreground: t.border) }
+        v.row(width: .Fill,height: .Fixed { cells: h.to_u16() }) { mut v =>
+            v.col(width: .Fixed { cells: (margin+padding+3).to_u16() }) { mut v =>
+                v.text("${space}│$edge▸ ",foreground: t.accent.foreground)
+                for _ in 1..h { v.text("${space}│",foreground: t.border) }
             }
+            tui.text_input(mut v,"worksheet",mut b.editor," Evaluate a cell · ${provider_label(p)}",tui.TextInputOptions {
+                width: .Fixed { cells: input.to_u16() },height: .Fixed { cells: h.to_u16() },foreground: t.text.foreground,background: t.base,placeholder_color: t.quiet.foreground })
+            v.col(width: .Fill) { mut v => for _ in 0..h { v.text("${edge}│",foreground: t.border) } }
+        }
+        if inset > 0 { v.text("${space}│$filler│",foreground: t.border) }
+        v.text("${space}╰$rule╯",foreground: t.border)
+        v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
+            v.text(space)
+            if b.buttons.runnable { v.text(if p.capabilities.persistent { " Run cell " } else { " Run cmd  " }, foreground: t.accent.foreground,underline: true) }
+            v.text(footer,foreground: t.quiet.foreground)
         }
     }
 }
