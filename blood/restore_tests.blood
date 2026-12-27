@@ -383,3 +383,42 @@ test "mixed undo rechecks peers and reverses multiple local intervals" {
         assert p.read("file")? == "base\n2\n3\n4\n5\n6\nother\n"
     }
 }
+
+test "comparison combines verified intervals across turns and never lends out a restore handle" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let file = "a [1].txt"
+        assert (try snapshot_changes(p.repo, p.dir, FIRST, false, "")) is .Err(_)
+        p.write(file, "original\n")?
+        let one = p.start()?
+        let _ = capture_version(p, mut one, file, "initial\n")?
+        let _ = finish_checkpoint(move one)?
+        let two = p.start()?
+        let _ = capture_version(p, mut two, file, "final\n")?
+        let _ = finish_checkpoint(move two)?
+        p.write("a 1.txt", "unselected\n")?
+        let path = child_path(p.dir, "snapshots.json")
+        let saved = std.sys.Fs.read_text(path)?
+        let full = snapshot_changes(p.repo, p.dir, FIRST, true, file)?
+        assert full.starts_with("M a [1].txt +1 -1") && full.contains("-original") && full.contains("+final")
+        assert !full.contains("unselected")
+        let feed = ChatFeed {}
+        show_comparison(mut feed, full)
+        let item = feed.diffs[0].files[0]
+        assert item.expanded && item.action is .None
+        p.write(file, "another edit\n")?
+        let external = snapshot_changes(p.repo, p.dir, FIRST, false, "")?
+        assert external.contains("External: a 1.txt") && external.contains("Shared: a [1].txt")
+        assert external.contains("-initial") && external.contains("+another edit")
+        assert std.sys.Fs.read_text(path)? == saved
+    }
+}
+
+test "Git comparison is one disclosure even when body text resembles a checkpoint header" {
+    let feed = ChatFeed {}
+    show_comparison(mut feed, "diff --git a/a b/a\nM a +1 -1\n+added\n")
+    let diff = feed.diffs[0]
+    assert diff.expanded && diff.files.len() == 1 && diff.files[0].expanded
+    assert diff.files[0].action is .None && diff.files[0].body.contains("M a +1 -1")
+}

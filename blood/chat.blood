@@ -12,6 +12,7 @@ priv struct Chat {
     priv resume: Option<str> = .None
     priv picker: Option<SessionPicker> = .None
     priv pending: Option<Meta> = .None
+    priv comparing: Option<u64> = .None
     priv preparing: Option<Activation> = .None
     priv startup_error: str = ""
     priv install: Option<InstallDialog> = .None
@@ -324,6 +325,15 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.comparing is .Some(_) && ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        if (mods & terminal.MOD_CTRL) != 0 && code == 113 { return .Quit }
+        if code == terminal.KEY_ESCAPE || (mods & terminal.MOD_CTRL) != 0 && code == 99 {
+            s.comparing = .None
+            s.notice = "Interrupted"
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER { return .None }
+    }
     if s.preparing is .Some(_) { return preparation_input(mut e, mut s, ev) }
     if s.install is .Some(_) { return install_keys(mut e, mut s, ev) }
     if s.preferences is .Some(_) { return preferences_keys(mut e, mut s, ev, rx) }

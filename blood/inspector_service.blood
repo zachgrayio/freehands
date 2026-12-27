@@ -3,7 +3,11 @@
 /// request numbers outlive session switches and reject late completions.
 namespace freehands
 
-priv struct PageRequest { priv id: u64, priv root: str, priv sid: str, priv tab: Inspect }
+priv enum ReadPage {
+    History { root: str, sid: str, tab: Inspect },
+    Compare { basis: Comparison },
+}
+priv struct PageRequest { priv id: u64, priv read: ReadPage }
 priv linear struct PageReader {
     priv id: u64 = 0
     priv input: std.sync.Sink<PageRequest>
@@ -20,19 +24,25 @@ priv fn discard_reader(move task: PageTask) {
     std.sync.Sink.release(move output)
 }
 
-priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock } {
+priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
     defer discard_reader(move task)
     loop {
         let req = task.input.recv() ?? return
         if task.input.is_closed() { return }
-        let page = if metadata(req.root, req.sid) is .Some(m) {
-            session_page(child_path(req.root, req.sid), m, req.tab) ?? ContextView { title: "Cannot load session records" }
-        } else { ContextView { title: "Session unavailable" } }
-        if task.output.send(.Page { id: req.id, page: move page }) is .Err(_) { return }
+        let response: TurnEvent = match req.read {
+            .History { root, sid, tab } => {
+                let page = if metadata(root, sid) is .Some(m) {
+                    session_page(child_path(root, sid), m, tab) ?? ContextView { title: "Cannot load session records" }
+                } else { ContextView { title: "Session unavailable" } }
+                .Page { id: req.id, page: move page }
+            }
+            .Compare { basis } => .Compared { id: req.id, result: try workspace_changes(basis) }
+        }
+        if task.output.send(move response) is .Err(_) { return }
     }
 }
 
-priv fn new_reader(move output: std.sync.Sink<TurnEvent>) -> PageReader needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn new_reader(move output: std.sync.Sink<TurnEvent>) -> PageReader needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let input = std.sync.Channel.new<PageRequest>(2)
     let signal = input.sink()
     let task = PageTask { input: move input, output: move output }
@@ -54,8 +64,8 @@ priv fn close_reader(move reader: PageReader) {
     std.sys.Thread.join(move thread)
 }
 
-priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Option<u64> = .None) needs {
-    std.sys.Threads, std.sys.Fs, std.sys.Clock,
+priv fn request_page(mut e: Dispatcher, move read: ReadPage) -> u64 needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
     let reader = e.pages.take() ?? new_reader(e.output.share())?
     defer {
@@ -63,8 +73,16 @@ priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Optio
     }
     reader.id += 1
     let id = reader.id
-    let request = PageRequest { id, root: child_path(e.defaults.home, "sessions"), sid: s.sid.clone(), tab: move tab }
+    let request = PageRequest { id, read: move read }
     if reader.input.try_send(move request) is .Err(_) { fail provider_error("History reader busy") }
+    id
+}
+
+priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Option<u64> = .None) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let read = ReadPage.History { root: child_path(e.defaults.home, "sessions"), sid: s.sid.clone(), tab: move tab }
+    let id = request_page(mut e, move read)?
     s.transcript = .Some(ContextView { title: "Loading…", loading: .Some(id), back })
     s.worksheet = .None
     s.notice = ""
@@ -77,7 +95,7 @@ priv fn show_page(mut s: Chat, id: u64, move page: ContextView) {
     }
 }
 
-priv fn code_history(mut e: Dispatcher, mut s: Chat, i: u64, live: bool) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn code_history(mut e: Dispatcher, mut s: Chat, i: u64, live: bool) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let p = e.defaults.modes.modes[i].clone()
     open_page(mut e, mut s, .History { name: p.name.clone(), label: provider_label(p), persistent: p.capabilities.persistent }, if live { .Some(i) } else { .None })?
 }

@@ -138,6 +138,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             let path = child_path(e.ready.view_linear()[0].record.dir, "transcript.json")
             feed_push(mut s.feed, if m.mode == .Api { "Server-managed · last reported input: ${m.context} / $size tokens (configured window)" } else { path })
         }
+        "diff" => compare_workspace(mut e, mut s, arg)?
         "undo" => begin_undo(mut e, mut s)?
         "worktree" => {
             s.draft.clear()

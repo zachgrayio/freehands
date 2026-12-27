@@ -44,6 +44,15 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Preview { text } => s.preview = text
         .Foreground { sample } => observe_foreground(mut s.processes, move sample)
         .Page { id, page } => show_page(mut s, id, move page)
+        .Compared { id, result } => {
+            if s.comparing != .Some(id) { return .None }
+            s.comparing = .None
+            s.notice = ""
+            match move result {
+                .Ok(text) => show_comparison(mut s.feed, text)
+                .Err(e) => s.notice = single(e.path)
+            }
+        }
         .Checked { id, status } => {
             if s.worksheet is .Some(i) && s.sheets[i].check == .Some(id) {
                 s.sheets[i].diagnostic = status

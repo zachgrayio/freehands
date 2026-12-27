@@ -2117,3 +2117,57 @@ async fn worktree_move_all_never_cleans_the_staged_file() -> anyhow::Result<()> 
     term.type_keys("/quit\r");
     Ok(())
 }
+
+#[tokio::test]
+async fn diff_compares_current_files_to_last_or_first_turn_and_git_without_editing_history()
+-> anyhow::Result<()> {
+    use freehands::session::{Mode, Session, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    init_worktree_repo(cwd)?;
+    let file = cwd.join("topic [a]");
+    fs::write(&file, "committed-line\n")?;
+    git(cwd, &["add", "."])?;
+    git(cwd, &["commit", "-qm", "base"])?;
+    let mut s = Session::open(
+        home.path(),
+        cwd,
+        Mode::Local,
+        "gpt-5.4".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "show changes").await?;
+    s.save().await?;
+    fs::write(&file, "first-snapshot\n")?;
+    for text in ["second-snapshot\n", "working-copy\n"] {
+        let turn = Snapshots::new(&s)?.checkpoint("edit").await?;
+        fs::write(&file, text)?;
+        fs::write(cwd.join("topic a"), text)?;
+        turn.finish().await?;
+    }
+    let id = s.meta.id.clone();
+    let path = s.dir.join("snapshots.json");
+    let history = fs::read(&path)?;
+    drop(s);
+    let (_server, mut term) =
+        super::pty::launch_terminal(cwd, home.path(), &["--resume", &id]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Resumed").await;
+    term.type_keys("/diff missing\r");
+    term.until_visible("No changes").await;
+    term.type_keys("/diff topic [a]\r");
+    term.until_visible("second-snapshot").await;
+    assert!(!term.screen().contains("topic a"));
+    term.type_keys("/diff all topic [a]\r");
+    term.until_visible("first-snapshot").await;
+    term.type_keys("/diff git\r");
+    term.until_visible("committed-line").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    assert_eq!(fs::read(path)?, history);
+    assert_eq!(fs::read_to_string(file)?, "working-copy\n");
+    Ok(())
+}

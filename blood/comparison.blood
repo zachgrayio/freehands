@@ -1,0 +1,94 @@
+/// src/session/undo::Snapshots::changes and workspace::git_diff. Compare
+/// with the current workspace, not the stored end of a previous turn.
+namespace freehands
+
+priv enum Comparison {
+    Git { cwd: str },
+    Turn { repo: Snapshots, session: str, owner: str, all: bool, path: str },
+}
+
+priv fn compare_workspace(mut e: Dispatcher, mut s: Chat, arg: str) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let basis: Comparison = if arg == "git" { .Git { cwd: s.cwd.clone() } } else {
+        let r = e.ready.view_linear()[0].record
+        let repo = snapshots(r, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
+        let all = arg == "all" || arg.starts_with("all ")
+        let path = if all { arg[3..arg.len()].trim() } else { arg.clone() }
+        .Turn { repo, session: r.dir.clone(), owner: r.meta.id.clone(), all, path }
+    }
+    s.comparing = .Some(request_page(mut e, .Compare { basis })?)
+    s.notice = "Comparing changes… · Esc cancel"
+}
+
+priv fn git_changes(cwd: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.cwd = cwd.clone()
+    cmd.args = ["-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD"]
+    cmd.timeout_ns = 20_000_000_000
+    let out = std.sys.run_bytes(cmd, 64 << 20)?
+    if out.timed_out { fail provider_error("Git diff timed out") }
+    if out.truncated || out.stderr.len() > 16 << 10 { fail provider_error("Git output too large; narrow the diff") }
+    if out.status != (.Code { code: 0 }) { fail provider_error(std.text.from_utf8_lossy(out.stderr.view_of())) }
+    std.text.from_utf8_lossy(out.stdout.view_of())
+}
+
+priv fn workspace_changes(basis: Comparison) -> str needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    match basis {
+        .Git { cwd } => git_changes(cwd)?
+        .Turn { repo, session, owner, all, path } => snapshot_changes(repo, session, owner, all, path)?
+    }
+}
+
+priv fn snapshot_changes(repo: Snapshots, session: str, owner: str, all: bool, path: str) -> str needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let file = child_path(session, "snapshots.json")
+    let history = if std.sys.Fs.exists(file)? { peer_entries(file)? } else { [] }
+    if history.is_empty() { fail provider_error("Nothing to compare yet. Send a message first.") }
+    let entry = history[if all { 0 } else { history.len() - 1 }]
+    let end = snapshot_commit(repo, "now")?
+    let start = if entry.evidence is .Some(ev) { ev.git_base.clone() ?? entry.commit.clone() } else { entry.commit.clone() }
+    let parts = snapshot_parts(repo, start, end, path)?
+    if parts.is_empty() { return "" }
+    let evidence = entry.evidence.clone() ?? {
+        // Uncoordinated and older sessions have no ownership evidence.
+        let text = ""
+        for part in parts { text.push(part.text) }
+        return text
+    }
+    if all {
+        for i in 1..history.len() {
+            if history[i].evidence is .Some(next) && next.version == 1 {
+                for interval in next.intervals { evidence.intervals.push(interval.clone()) }
+            } else { evidence.version = 0 }
+        }
+    }
+    evidence.ownership = Map.new()
+    evidence.display_only.clear()
+    let peers = scan_peers(repo, owner, .Some(entry.time))?
+    let db = transfer_db(repo, start)?
+    for part in parts { let _ = attribute(mut evidence, mut db, start, end, part.path, peers) }
+    let row = Checkpoint { commit: entry.commit.clone(), label: entry.label.clone(), owner: owner.clone(), time: entry.time, evidence }
+    let review = render_checkpoint(mut row, repo, end, peers, parts, false)?
+    review.text
+}
+
+priv fn show_comparison(mut feed: ChatFeed, text: str) {
+    if text.is_empty() { feed_push(mut feed, "No changes"); return }
+    let index = feed.diffs.len()
+    // Git prints its own headers. Never parse its body as snapshot records.
+    let diff = if text.starts_with("diff --git ") {
+        FeedDiff { title: "Changes", peer: false, inline: false, expanded: true,
+            files: [FileFold { heading: "Git", body: terminal.sanitize(text), expanded: true }] }
+    } else { parse_diff("Changes", text, false, false, Map.new()) }
+    if diff.files.len() <= 3 {
+        for i in 0..diff.files.len() { diff.files[i].expanded = !diff.files[i].body.is_empty() }
+    }
+    feed.lines.push(.Patch { index })
+    feed.diffs.push(move diff)
+}

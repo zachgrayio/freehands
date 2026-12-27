@@ -13,13 +13,20 @@ priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competi
 } {
     let start = row.evidence.git_base ?? row.commit
     let parts = snapshot_parts(repo, start, end) ?? return InlineDiff {}
-    let db = transfer_db(repo, start) ?? return InlineDiff {}
+    render_checkpoint(mut row, repo, end, peers, parts, true) ?? InlineDiff {}
+}
+
+priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, parts: Vec<PatchPart>, restore: bool) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let start = row.evidence.git_base ?? row.commit
+    let db = transfer_db(repo, start)?
     let diff = InlineDiff {}
     let patches = Map.new<str, str>()
     for i in row.evidence.intervals {
         let wanted = std.Set.new<str>()
         for (name, owned) in i.paths.entries() {
-            if owned && !eligible(row.evidence, name) && (peers.uncertain || competitor_claim(peers, name)) {
+            if owned && row.evidence.version == 1 && !eligible(row.evidence, name) && (peers.uncertain || row.evidence.git_base is .Some(_) || competitor_claim(peers, name)) {
                 let _ = wanted.insert(name.clone())
             }
         }
@@ -46,7 +53,7 @@ priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competi
             if !review { diff.text.push(patches.get_cloned_str(path) ?? ""); continue }
         }
         diff.text.push(part.text)
-        if !valid_edit_path(path) { continue }
+        if !restore || !valid_edit_path(path) { continue }
         let partial = !local && review && part.status == "M" && (try inverse_edits(repo.dir, mut db, ev, end, path)).ok() is .Some(_)
         if partial { row.evidence.partial.push(path.clone()) }
         if local || partial {
