@@ -44,13 +44,14 @@ test "grid fits graphemes, right-aligns numbers, and bounds untrusted hints" {
     let rows: Vec<str> = []
     let grid = Table { columns: ["site", "pm25"], numeric: [false, true], total_rows: 2, total_columns: 2,
         rows: [[.Some("東京"), .Some("42")], [.Some("a\nb"), .None]] }
-    table_lines(grid, 11, mut rows)
+    let hits: Vec<GridHit> = []
+    grid_lines(grid, GridPage {}, grid.rows.view_of(), 11, 0, false, mut rows, mut hits)
     assert rows[1] == "  ─────┼─────"
     assert rows[2] == "  東京 │   42"
     assert rows[3] == "  a↵b  │ NULL"
     grid.widths = [999999999, 300000]
     rows.clear()
-    table_lines(grid, 3, mut rows)
+    grid_lines(grid, GridPage {}, grid.rows.view_of(), 3, 0, false, mut rows, mut hits)
     assert rows[2] == "  東…"
     assert grid_fit("東京", 2, true) == " …"
 }

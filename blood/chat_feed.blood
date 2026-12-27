@@ -16,12 +16,14 @@ priv struct FeedCell {
     priv isolated: bool = false
     priv number: Option<u64> = .None
     priv table: Option<Table> = .None
+    priv grid: GridPage = GridPage {}
+    priv ordered: Vec<Vec<Option<str>>> = []
     priv expanded: bool
     priv classic: bool
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
@@ -193,7 +195,13 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
     if !open { return }
     let inner = std.num.max(1u64, width.saturating_sub(5))
     cell_preview(c.code, inner, c.source_all, index, true, mut rows, mut hits, !notebook)
-    if notebook && width >= 17 && c.table is .Some(table) { table_lines(table, inner, mut rows) }
+    if notebook && width >= 17 && c.table is .Some(table) {
+        let controls: Vec<GridHit> = []
+        let ordered = if c.ordered.is_empty() { table.rows.view_of() } else { c.ordered.view_of() }
+        let first = std.num.min(c.grid.row, ordered.len())
+        grid_lines(table, c.grid, ordered[first..ordered.len()], inner, index, true, mut rows, mut controls)
+        for h in move controls { hits.push(FeedHit { row: h.line, index, action: .Grid(move h) }) }
+    }
     else {
         if !notebook && !c.body.is_empty() { rows.push("  │  Output") }
         cell_preview(c.body, inner, c.result_all, index, false, mut rows, mut hits)
@@ -271,7 +279,7 @@ priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
 }
 
 priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
-    if ev is .Mouse { kind, button, row, .. } {
+    if ev is .Mouse { kind, button, row, col, .. } {
         if kind == terminal.MOUSE_SCROLL_UP { f.scroll = f.scroll.saturating_add(3); return true }
         if kind == terminal.MOUSE_SCROLL_DOWN { f.scroll = f.scroll.saturating_sub(3); return true }
         if kind != terminal.MOUSE_PRESS || button != 0 { return false }
@@ -279,6 +287,19 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
             if hit.row != f.first + row.to_u64() { continue }
             let i = hit.index
             match hit.action {
+                .Grid(h) => {
+                    if col.to_u64() < h.left || col.to_u64() >= h.right { continue }
+                    let table = f.cells[i].table ?? continue
+                    let page = f.cells[i].grid
+                    if h.action is .Down && page.row + PAGE_ROWS >= table.rows.len() { continue }
+                    step_grid(mut page, table, h.action)
+                    if h.action is .Sort(_) {
+                        let ordered = table.rows.clone()
+                        sort_grid(mut ordered, table, page)
+                        f.cells[i].ordered = ordered
+                    }
+                    f.cells[i].grid = page
+                }
                 .Restore { .. } => continue
                 .Patch => {
                     f.diffs[i].expanded = !f.diffs[i].expanded

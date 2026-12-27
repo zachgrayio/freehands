@@ -6,6 +6,7 @@ namespace freehands
 priv enum ReadPage {
     History { root: str, sid: str, tab: Inspect },
     Compare { basis: Comparison },
+    Rows { request: GridRead },
     Git { index: u64, repo: Snapshots, update: GitUpdate },
 }
 priv struct PageRequest { priv id: u64, priv read: ReadPage }
@@ -38,6 +39,7 @@ priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.s
                 .Page { id: req.id, page: move page }
             }
             .Git { index, repo, update } => .GitPatch { id: req.id, index, text: git_patch(repo, update) ?? "" }
+            .Rows { request } => .Rows { id: req.id, reply: try read_grid(request) }
             .Compare { basis } => .Compared { id: req.id, result: try workspace_changes(basis) }
         }
         if task.output.send(move response) is .Err(_) { return }

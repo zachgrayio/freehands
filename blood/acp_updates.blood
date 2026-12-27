@@ -20,6 +20,7 @@ priv enum TurnEvent {
     Foreground { sample: Running },
     ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
     Page { id: u64, page: ContextView },
+    Rows { id: u64, reply: Result<GridReply, std.sys.IoError> },
     GitPatch { id: u64, index: u64, text: str },
     Compared { id: u64, result: Result<str, std.sys.IoError> },
     Checked { id: u64, status: str },

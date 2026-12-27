@@ -1,0 +1,144 @@
+namespace freehands
+
+test "grid: stable numeric ordering including u128 and decimals; nulls last in either direction" {
+    assert grid_number("340282366920938463463374607431768211454", "340282366920938463463374607431768211455") is .Less
+    assert grid_number("-12345678901234567890.11", "-12345678901234567890.12") is .Greater
+    assert grid_number("2", "10") is .Less
+    let t = Table { columns: ["n"], numeric: [true], total_rows: 3, total_columns: 1, rows: [[.None], [.Some("10")], [.Some("2")]] }
+    let page = GridPage {}
+    step_grid(mut page, t, .Sort(0))
+    let rows = t.rows.clone()
+    sort_grid(mut rows, t, page)
+    assert rows == [[.Some("2")], [.Some("10")], [.None]]
+    step_grid(mut page, t, .Sort(0))
+    sort_grid(mut rows, t, page)
+    assert rows == [[.Some("10")], [.Some("2")], [.None]]
+    step_grid(mut page, t, .Sort(0))
+    assert page == GridPage {}
+}
+
+test "grid: missing, incomplete or unrequested cache cannot extend a wire preview" {
+    provide { std.sys.MemFs } {
+        let paths: Vec<Option<str>> = [.None, .Some("/missing"), .Some("/partial"), .Some("/wrong")]
+        for path in paths {
+            std.sys.write_text("/partial", "[null]\n")?
+            std.sys.write_text("/wrong", "[null]\n[null,null]\n")?
+            let t = Table { columns: ["a"], total_rows: 2, total_columns: 1, cached_rows: 2, rows: [[.Some("valid")]] }
+            prepare_table(mut t, path)
+            assert t.rows == [[.Some("valid")]] && t.cached_rows == 0
+        }
+    }
+}
+
+test "grid: CSV distinguishes NULL, empty strings, quotes and line breaks" {
+    let csv = grid_csv(["a", "b"], [[.None, .Some("")], [.Some("x\ny"), .Some("a\"b")]])
+    assert csv == "\"a\",\"b\"\r\n,\"\"\r\n\"x\ny\",\"a\"\"b\"\r\n"
+}
+
+test "grid: paging, sorting and export read the live result, not the text preview" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.os.Libc } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "grid")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let path = child_path(dir, "rows")
+        let raw = ""
+        for i in 0..9 { raw.push("[\"$i\"]\n") }
+        std.sys.write_text(path, raw)?
+        let t = Table { columns: ["n"], numeric: [true], total_rows: 9, total_columns: 1, cached_rows: 9, rows: [] }
+        prepare_table(mut t, .Some(path.clone()))
+        assert t.rows.len() == 6
+        let r = GridRead { grid: t, page: GridPage {}, file: .Some(path), export_dir: .None }
+        step_grid(mut r.page, r.grid, .Down)
+        assert read_grid(r)?.rows == [[.Some("6")], [.Some("7")], [.Some("8")]]
+        step_grid(mut r.page, r.grid, .Sort(0))
+        step_grid(mut r.page, r.grid, .Sort(0))
+        assert read_grid(r)?.rows[0][0] == .Some("8")
+        r.export_dir = .Some(dir.clone())
+        let note = read_grid(r)?.notice
+        let target = std.text.strip_prefix(note, "Saved 9 of 9 rows: ")?
+        let csv = std.sys.Fs.read_text(target)?
+        assert csv.starts_with("\"n\"\r\n\"8\"\r\n") && csv.ends_with("\"0\"\r\n")
+    }
+}
+
+test "grid: short last page keeps controls stationary and inline counts never grant cache access" {
+    let t = Table { columns: ["n"], total_rows: 10003, cached_rows: 10003, total_columns: 1, rows: [] }
+    for i in 0..9 { t.rows.push([.Some("$i")]) }
+    let rows: Vec<str> = []
+    let hits: Vec<GridHit> = []
+    let page = GridPage {}
+    grid_lines(t, page, t.rows.view_of(), 60, 4, true, mut rows, mut hits)
+    assert rows[8].contains("p1/2") && rows[8].contains("preview") && !rows[9].contains("CSV")
+    assert hits[0].line == 0 && hits[0].action == .Sort(0)
+    assert hits[1].line == 9 && hits[1].action == .Down && hits[2].action == .Expand
+    rows.clear(); hits.clear()
+    step_grid(mut page, t, .Down)
+    grid_lines(t, page, t.rows[6..9], 60, 4, true, mut rows, mut hits)
+    assert rows[8].contains("7–9/10003 rows") && hits[1].line == 9 && hits[1].action == .Up
+    for hit in hits { assert hit.action != .Down && hit.action != .Export }
+    rows.clear(); hits.clear()
+    grid_lines(t, page, t.rows[6..9], 60, 4, false, mut rows, mut hits)
+    assert rows[8].contains("p2/1668") && rows[9].contains("CSV")
+}
+
+test "grid: a late page can update only the same live cell" {
+    let chat = Chat { cwd: "/w", folder: Project { root: "/w", trusted: .Some(false), git: false } }
+    chat.sheets.push(Sheet { cells: [CellPreview { code: "", output: "", label: "", loading: .Some(3) }] })
+    let rows = GridReply { page: GridPage { row: 6 }, rows: [[.None]] }
+    show_grid(mut chat, 2, .Ok(rows.clone()))
+    assert chat.sheets[0].cells[0].loading == .Some(3) && chat.sheets[0].cells[0].grid_rows.is_empty()
+    show_grid(mut chat, 3, .Ok(move rows))
+    assert chat.sheets[0].cells[0].loading is .None && chat.sheets[0].cells[0].grid.row == 6
+    assert chat.sheets[0].cells[0].grid_rows == [[.None]]
+}
+
+test "grid: evict private row files with their own provider's bounded worksheet" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/private")?
+        let cache = RowFiles { root: "/private" }
+        std.sys.write_text("/private/first", "[]")?
+        std.sys.write_text("/private/other", "[]")?
+        remember_rows(mut cache, "sql", .Some("/private/first"))
+        remember_rows(mut cache, "other", .Some("/private/other"))
+        for _ in 1..SHEET_CELLS { remember_rows(mut cache, "sql", .None) }
+        assert std.sys.Fs.exists("/private/first")?
+        remember_rows(mut cache, "sql", .None)
+        assert !std.sys.Fs.exists("/private/first")? && std.sys.Fs.exists("/private/other")?
+        release_rows(move cache)
+        assert !std.sys.Fs.exists("/private/other")?
+    }
+}
+
+priv fn click_table(mut f: ChatFeed, action: GridAction) -> bool {
+    let event: Option<terminal.Event> = .None
+    for hit in f.hits {
+        if hit.action is .Grid(h) && h.action == action {
+            event = .Some(.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: h.left.to_u32(),
+                row: h.line.to_u32(), mods: 0, sub_x: 128, sub_y: 128 })
+            break
+        }
+    }
+    feed_input(mut f, event ?? return false)
+}
+
+test "grid: inline navigation sorts the preview only, expand never opens a private sidecar" {
+    let t = Table { columns: ["value"], numeric: [true], rows: [], cached_rows: 1000, total_rows: 1000, total_columns: 1 }
+    for i in 0..9 { t.rows.push([.Some("${8-i}")]) }
+    let f = ChatFeed {}
+    feed_start(mut f, "sql", "sql", "Query", "FROM range(1000)")
+    feed_complete(mut f, "sql", "Query · exit 0 · 0.1s", "query result\n[cell 0]", .Some(Completed { status: 0, table: .Some(t) }))
+    feed_finish(mut f)
+    let _ = feed_snapshot(mut f, true)
+    let header = f.hits[0].row
+    assert feed_click(mut f, header)
+    assert feed_snapshot(mut f, true).contains("p1/2 · preview")
+    assert click_table(mut f, .Sort(0))
+    assert f.cells[0].ordered[0][0] == .Some("0")
+    let _ = feed_snapshot(mut f, true)
+    assert click_table(mut f, .Down)
+    assert feed_snapshot(mut f, true).contains("7–9/1000 rows")
+    assert !click_table(mut f, .Down) && !click_table(mut f, .Export)
+    assert click_table(mut f, .Expand)
+    assert feed_snapshot(mut f, true).contains("1–9/1000 rows")
+    assert click_table(mut f, .Sort(0))
+    assert f.cells[0].ordered[0][0] == .Some("8")
+}

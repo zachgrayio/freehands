@@ -43,6 +43,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Preview { text } => s.preview = text
         .Foreground { sample } => observe_foreground(mut s.processes, move sample)
+        .Rows { id, reply } => show_grid(mut s, id, move reply)
         .Page { id, page } => show_page(mut s, id, move page)
         .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
         .Compared { id, result } => {

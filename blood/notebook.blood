@@ -22,6 +22,8 @@ priv struct Execute {
     priv code: str
     priv description: str
     priv output: str
+    @std.Json(omit_empty: true)
+    priv table_path: Option<str> = .None
     priv env: Vec<Vec<str>> = []
 }
 
@@ -82,7 +84,7 @@ priv fn completed(caps: Capabilities, reply: std.json.Value) -> Completed fails 
     for hint in done.launches {
         if hint.program.len() > 1024 || hint.command.len() > 2048 { fail WireError.Invalid }
     }
-    if done.table is .Some(t) && (!t.valid() || t.cached_rows != 0) { fail WireError.Invalid }
+    if done.table is .Some(t) && !t.valid() { fail WireError.Invalid }
     done
 }
 
@@ -102,7 +104,7 @@ priv fn tool_title(text: str) -> str {
     title[0..end].clone()
 }
 
-priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0, fresh: bool = true) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64 = 0, fresh: bool = true, cache: Option<str> = .None) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     if jobs.editor is .Some(u) && u.console {
         let sink = u.out.share()
         defer std.sync.Sink.release(move sink)
@@ -113,18 +115,18 @@ priv fn submit(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, ses
             if sample.finished { return sink.send(move event) is .Err(_) }
             let _ = sink.try_send(move event)
             false
-        })?
+        }, cache)?
         return done
     }
-    submit_with(mut jobs, mut worker, p, cwd, session, cell, output, deadline, { _ => INTERRUPT_SLICE })?
+    submit_with(mut jobs, mut worker, p, cwd, session, cell, output, deadline, { _ => INTERRUPT_SLICE }, cache)?
 }
 
-priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, step: |std.sys.IoChild| -> u64, cache: Option<str>) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     if worker.writers != windows_writers(jobs.peering) { fail WireError.Invalid }
     if jobs.peering.writers is .Some(grant) {
         freehands.peer.attach(grant, jobs.peering.slot, worker.leader) ?? fail WireError.Invalid
     } else if jobs.peering.command != 0 { fail WireError.Invalid }
-    let request = Execute { action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
+    let request = Execute { table_path: cache.clone(), action: cell.action, code: cell.code.clone(), description: cell.description.clone(), output: output.clone() }
     if cell.action == .Inspect {
         request.description = ""
         request.env.push(["GIT_OPTIONAL_LOCKS", "0"])
@@ -148,6 +150,10 @@ priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str
     }
     let done = completed(p.capabilities, reply)?
     if p.capabilities.persistent { drain_helpers(mut worker.child, worker.leader, worker.pinned)? }
+    if done.table.take() is .Some(grid) {
+        prepare_table(mut grid, cache)
+        done.table = .Some(move grid)
+    }
     let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
         std.sys.IoError { kind, .. } => fail WireError.Io { kind }
     }
@@ -182,7 +188,7 @@ priv fn discard_worker(move slot: Option<Interpreter>) needs { std.sys.Process }
     }
 }
 
-priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0, cache: Option<str> = .None) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if cell.action == .Inspect || !p.capabilities.persistent && (!p.turn_scoped || jobs.peering.client is .Some(_)) {
@@ -193,5 +199,5 @@ priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, c
     let child = live.take() ?? cell_interpreter(jobs, p, cwd, session)?
     defer discard_worker(std.mem.replace(mut live, .Some(move child)))
     if !ready { start_interpreter(p, mut child, end, { => stopping(jobs) })? }
-    submit(mut jobs, mut child, p, cwd, session, cell, path, end, !ready)?
+    submit(mut jobs, mut child, p, cwd, session, cell, path, end, !ready, cache)?
 }

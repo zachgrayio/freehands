@@ -15,7 +15,7 @@ priv fn record_resources(session: str, code: str, output: str, start: u64, h: Sa
     event_row(session, "resources", data) ?? ()
 }
 
-priv fn submit_watched(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, fresh: bool, update: |Running| -> bool) -> (CellResult, ProcessReport) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+priv fn submit_watched(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, fresh: bool, update: |Running| -> bool, cache: Option<str> = .None) -> (CellResult, ProcessReport) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
     let start = std.sys.Clock.now()
     let changed = std.sync.Channel.new<()>(1)
     defer std.sync.Channel.release(move changed)
@@ -42,7 +42,7 @@ priv fn submit_watched(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: 
         let due = meter.checked.saturating_add(meter.interval)
         let wait = std.num.max(due.saturating_sub(std.sys.Clock.now()), 1u64)
         if cancelled { 0u64 } else { std.num.min(wait, INTERRUPT_SLICE) }
-    })
+    }, cache)
     live.finished = true
     let samples = latest(meter.history)
     record_resources(session, command, output, start, samples)

@@ -4,6 +4,7 @@
 namespace freehands
 
 priv linear struct Notebooks {
+    priv rows: RowFiles = RowFiles {}
     priv slots: Vec<Option<Interpreter>>
     priv notes: Vec<str> = []
     priv next_job: u64 = 1
@@ -17,9 +18,10 @@ priv fn reset_note(p: Plugin) -> str {
     "[harness] The ${provider_label(p)} notebook was reset. Previous bindings are gone. File and process effects are unchanged."
 }
 
-priv fn close_books(move books: Notebooks) needs { std.sys.Process } {
-    let Notebooks { slots, .. } = move books
+priv fn close_books(move books: Notebooks) needs { std.sys.Process, std.sys.Fs } {
+    let Notebooks { slots, rows, .. } = move books
     close_slots(move slots)
+    release_rows(move rows)
 }
 
 priv fn finish_notebooks(mut books: Notebooks, modes: Route) needs { std.sys.Process } {

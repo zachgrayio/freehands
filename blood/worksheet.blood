@@ -5,6 +5,7 @@ namespace freehands
 priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
 priv struct PendingCell { priv index: u64, priv pop: bool }
 priv struct CellDisplay {
+    priv table_file: Option<str> = .None
     priv checkpoints: bool = true
     priv index: u64
     priv code: str
@@ -13,6 +14,10 @@ priv struct CellDisplay {
     priv completed: Option<Completed>
 }
 priv struct CellPreview {
+    priv grid: GridPage = GridPage {}
+    priv grid_rows: Vec<Vec<Option<str>>> = []
+    priv loading: Option<u64> = .None
+    priv table_file: Option<str> = .None
     priv code: str
     priv output: str
     priv label: str
@@ -27,7 +32,8 @@ priv struct Sheet {
     priv reads: u64 = 0
     priv failed: bool = false
     priv reset: bool = false
-    priv cells: std.VecDeque<CellPreview> = std.VecDeque.new()
+    priv cells: Vec<CellPreview> = []
+    priv grid_hits: Vec<GridHit> = []
     priv check: Option<u64> = .None
     priv diagnostic: str = ""
     priv offset: u64 = 0
@@ -80,6 +86,7 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
             }
         }
         preview.table = done.table.clone()
+        preview.table_file = cell.table_file.clone()
     }
     preview.label = match cell.action {
         .Inspect => "Inspect · isolated"
@@ -87,8 +94,9 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
         .Pop => "Pop"
         .Eval => "Cell ${b.depth}"
     }
-    if b.cells.len() >= 64 { let _ = b.cells.pop_front() }
-    b.cells.push_back(move preview)
+    if b.cells.len() >= SHEET_CELLS { let _ = b.cells.try_remove(0) }
+    b.grid_hits.clear()
+    b.cells.push(move preview)
     b.offset = 0
     b.confirm = false
 }
@@ -255,7 +263,9 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let text = std.text.from_utf8_lossy(rx[at..at+size])
             let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
         }
-    } else if !busy && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+    } else if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+        if grid_click(mut e, mut s.sheets[i], row.to_u64(), col.to_u64()) { return .Redraw }
+        if busy { return .None }
         if row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
             s.sheets[i].confirm = true
         } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }

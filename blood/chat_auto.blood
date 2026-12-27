@@ -19,7 +19,7 @@ priv fn auto_names(r: Route) -> Vec<str> {
     ids
 }
 
-priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec<str>) needs { std.sys.Process } {
+priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
     let next = Vec.new_linear<Option<Interpreter>>()
     let sheets: Vec<Sheet> = []
     let selected: Option<u64> = .None
@@ -47,6 +47,10 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
     }
     close_slots(std.mem.replace(mut books.slots, move next))
     if !removed.is_empty() {
+        for (owner, file) in books.rows.files {
+            if removed.contains(owner) && !file.is_empty() { let _ = try std.sys.Fs.remove(file) }
+        }
+        books.rows.files.retain(|entry| !removed.contains(entry.0))
         books.notes.push("[harness] Disabled Auto providers: ${std.text.join(removed, ", ")}. Their bindings are gone. Other notebooks are unchanged.")
     }
     s.sheets = sheets
@@ -57,7 +61,7 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
 }
 
 priv fn reload_auto(mut s: Chat, mut lane: Lane, mut current: Route, next: Route) -> str needs {
-    std.sys.Process, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
 } fails { std.sys.IoError } {
     let ids = auto_names(next)
     let old = auto_names(current)
@@ -75,7 +79,7 @@ priv fn reload_auto(mut s: Chat, mut lane: Lane, mut current: Route, next: Route
 }
 
 priv fn commit_auto(mut e: Dispatcher, mut s: Chat) needs {
-    std.sys.Process, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
 } {
     let next = s.pending_auto.take() ?? return
     let lane = e.ready.swap_remove(0) ?? return

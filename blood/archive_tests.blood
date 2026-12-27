@@ -15,7 +15,9 @@ priv fn archive_cells(id: str) -> Vec<Cell> fails { Usage } {
             Cell { action: .Eval, code: r#"let words = std.text.split("red blue", " ")"# }, Cell { action: .Eval, code: "words[1]" }]
         "cpp" | "starlark" => "6 * 7"
         "ocaml" => "6 * 7;;"
-        "sql" => "SELECT 42 AS answer, NULL AS missing;"
+        "sql" => return [Cell { action: .Inspect, code: "SELECT 42" }, Cell { action: .Eval, code: "SELECT 42 AS answer, NULL AS missing" },
+            Cell { action: .Eval, code: "SELECT i FROM range(10003) t(i) ORDER BY i" },
+            Cell { action: .Eval, code: "SELECT repeat('x', 20000) AS wide FROM range(9)" }]
         _ => fail Usage {}
     }
     [Cell { action: .Inspect, code: code.clone() }, Cell { action: .Eval, code }]
@@ -35,7 +37,10 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
     defer close_jobs(move jobs)
     let live: Option<Interpreter> = .None
     defer discard_worker(move live)
+    let files = RowFiles {}
+    errdefer release_rows(move files)
     let cells = archive_cells(p.name)?
+    let retained = ""
     for i in 0..cells.len() {
         let cell = cells[i]
         let claims = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
@@ -44,10 +49,11 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
         let keep = cell.action != .Inspect && p.capabilities.persistent
         let fresh = !keep || live is .None
         let worker = if fresh { open_interpreter(p, cwd, session, jobs.env, exe)? } else { live.take() ?? fail WireError.Invalid }
+        let cache: Option<str> = if p.table_cache && keep { row_file(mut files, jobs.env) } else { .None }
         let result = {
             errdefer stop_interpreter(move worker)
             if fresh { start_interpreter(p, mut worker, 0, { => false })? }
-            submit(mut jobs, mut worker, p, cwd, session, cell, path, 0, fresh)?
+            submit(mut jobs, mut worker, p, cwd, session, cell, path, 0, fresh, cache)?
         }
         if keep { discard_worker(std.mem.replace(mut live, .Some(move worker))) } else { stop_interpreter(move worker) }
         let done = result.completed
@@ -59,11 +65,17 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
         } else if p.name == "blood" {
             if i == 1 { assert done.bindings.contains(["Values", "words", "std.Vec<str>"]) }
             if i == 2 { assert result.output.trim() == "blue" }
-        } else { assert result.output.contains("42") }
-        if p.name == "sql" && i == 1 {
+        } else if p.name == "sql" && i != 0 {
             let table = done.table ?? fail Usage {}
-            assert table.rows == [[.Some("42"), .None]]
-        }
+            let path = cache ?? fail Usage {}
+            if i == 1 { assert table.rows == [[.Some("42"), .None]] }
+            if i == 2 {
+                assert table.rows.len() == 50 && table.total_rows == 10003 && table.cached_rows == 10003
+                assert cached_page(path, 1, 10002, 1)? == [[.Some("10002")]]
+                retained = path.clone()
+            }
+            if i == 3 { assert table.rows.len() == PAGE_ROWS && table.cached_rows == 9 }
+        } else { assert result.output.contains("42") }
         if p.name == "bash" {
             let changes = record_tree(mut store, "cell $i", 1)?
             mark_declared(mut changes, cwd, mode, claims)
@@ -71,6 +83,9 @@ priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std
             assert changes[0].status == (if i == 0 { "A" } else { "M" })
         }
     }
+    if p.name == "sql" { assert std.sys.Fs.exists(retained)? }
+    release_rows(std.mem.replace(mut files, RowFiles {}))
+    if p.name == "sql" { assert !std.sys.Fs.exists(retained)? }
 }
 
 priv fn archive_case(id: str) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads,

@@ -11,16 +11,21 @@ priv fn grid_fit(text: str, width: u64, right: bool) -> str {
     if right { "$padding$value" } else { "$value$padding" }
 }
 
-/// Never allocate based on total_rows or on an untrusted width hint.
-priv fn table_lines(t: Table, width: u64, mut rows: Vec<str>) {
-    let n = std.num.min(6u64, t.rows.len())
+/// Use one layout for the worksheet and the bounded inline preview. Hit
+/// rows are indexed in the same logical line space as the table, before
+/// clipping. Only worksheet actions can enqueue sidecar I/O.
+priv fn grid_lines(t: Table, page: GridPage, visible: [Vec<Option<str>>], width: u64, cell: u64, inline: bool, mut rows: Vec<str>, mut hits: Vec<GridHit>) {
+    let count = if inline { t.rows.len() } else { available_rows(t) }
+    let cap = if inline && page.expanded { count } else { std.num.min(PAGE_ROWS, count) }
+    let n = std.num.min(cap, visible.len())
     let start = rows.len()
     for _ in 0..n+2 { rows.push("  ") }
     let left = width
-    let end = 0u64
-    for j in 0..t.columns.len() {
+    let end = page.column
+    for j in page.column..t.columns.len() {
         if left == 0 { break }
         let label = grid_plain(t.columns[j])
+        if page.sort == .Some(j) { label.push(if page.descending { "↓" } else { "↑" }) }
         let natural = std.num.max(3u64, std.text.str_width(label))
         if j < t.widths.len() { natural = std.num.max(natural, t.widths[j]) }
         else {
@@ -29,24 +34,57 @@ priv fn table_lines(t: Table, width: u64, mut rows: Vec<str>) {
                 natural = std.num.max(natural, size)
             }
         }
-        if j != 0 {
+        if j != page.column {
             if left < 3 + std.num.min(natural, 8u64) { break }
             for k in 0..n+2 { rows[start+k].push(if k == 1 { "─┼─" } else { " │ " }) }
             left -= 3
         }
         let size = std.num.min(left, natural)
         let numeric = j < t.numeric.len() && t.numeric[j]
+        let x = 2 + width - left
+        hits.push(GridHit { cell, line: start, left: x, right: x+size, action: .Sort(j) })
         rows[start].push(grid_fit(label, size, false))
         rows[start+1].push("─".repeat(size))
         for i in 0..n {
-            let value = if t.rows[i][j] is .Some(text) { grid_plain(text) } else { "NULL" }
+            let value = if visible[i][j] is .Some(text) { grid_plain(text) } else { "NULL" }
             rows[start+i+2].push(grid_fit(value, size, numeric))
         }
         left -= size
         end = j + 1
     }
-    let range = if n == 0 { "0 rows" } else { "1–$n/${t.total_rows} rows" }
-    rows.push("  $range   1–$end/${t.total_columns} cols")
+    for _ in n..cap { rows.push("") }
+    let last = page.row+n
+    let range = if n == 0 { "0 rows" } else { "${page.row+1}–$last/${t.total_rows} rows" }
+    let cut = count < t.total_rows || t.columns.len() < t.total_columns
+    let note = if cut && inline { " · preview · /code for full grid" } else if cut { " · $count cached" } else { "" }
+    let pages = if cap < count && cap != 0 { " · p${1+page.row/PAGE_ROWS}/${(count+cap-1)/cap}" } else { "" }
+    rows.push("  $range$pages$note")
+    let line = rows.len()
+    let strip = "  "
+    let enabled = [page.column > 0, end < t.columns.len(), page.row > 0, last < count]
+    if enabled[0] || enabled[1] || enabled[2] || enabled[3] {
+        let actions = [GridAction.Left, GridAction.Right, GridAction.Up, GridAction.Down]
+        let step = if width < 17 { 1u64 } else { 3u64 }
+        for i in 0..4 {
+            let symbol = ["◀", "▶", "▲", "▼"][i]
+            let x = 2 + i*step
+            if enabled[i] { hits.push(GridHit { cell, line, left: x, right: x+step, action: actions[i] }) }
+            strip.push(if step == 1 { symbol } else { " $symbol " })
+        }
+    }
+    let x = std.text.str_width(strip)
+    if !inline || count > PAGE_ROWS {
+        let label = if !inline { if cut { " CSV preview " } else { " CSV " } }
+            else if page.expanded { if width+2 >= x+12 { " ▴ Show less" } else { " Less" } }
+            else { if width+2 >= x+12 { " ▸ Show more" } else { " More" } }
+        let right = x + std.text.str_width(label)
+        if right <= width + 2 {
+            strip.push(label)
+            hits.push(GridHit { cell, line, left: x, right, action: if inline { .Expand } else { .Export } })
+        }
+    }
+    if end > page.column && (!inline || page.column > 0 || end < t.total_columns) { strip.push(" ${page.column+1}–$end/${t.total_columns} cols") }
+    if strip.len() > 2 { rows.push(strip) }
 }
 
 priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, active: u64, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
@@ -57,6 +95,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     let h = std.num.clamp(b.editor.line_count(), 1, std.num.clamp(b.rows / 3, 1, 8))
     b.page = b.rows.saturating_sub(h + if tabs.is_empty() { 5 } else { 6 })
     let width = std.num.max(1u64, b.cols.saturating_sub(env + 2))
+    b.grid_hits.clear()
     let lines: Vec<str> = []
     let offline = b.cells.len() == 0 && b.saved.count > 0
     if offline {
@@ -79,14 +118,17 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         }
     }
     for i in 0..b.cells.len() {
-        let c = b.cells.get(i) ?? continue
+        let c = b.cells[i]
         lines.push("  ${c.label}")
         let cursor = 0u64
         while cursor <= c.code.len() {
             let line = ui.tokens.next_wrapped_line(c.code, std.num.max(1u64, width.saturating_sub(2)), mut cursor)
             lines.push("  › ${c.code[line.start..line.end]}")
         }
-        if c.table is .Some(table) { table_lines(table, width, mut lines) }
+        if c.table is .Some(table) {
+            let visible = if c.grid_rows.is_empty() { table.rows.view_of() } else { c.grid_rows.view_of() }
+            grid_lines(table, c.grid, visible, width, i, false, mut lines, mut b.grid_hits)
+        }
         else {
             let start = lines.len()
             chat_tail(c.output, width, mut lines)
@@ -96,6 +138,11 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     }
     b.offset = std.num.min(b.offset, lines.len().saturating_sub(b.page))
     let last = if offline { std.num.min(b.page, lines.len()) } else { lines.len() - b.offset }
+    let first = last.saturating_sub(b.page)
+    b.grid_hits.retain(|hit| hit.line >= first && hit.line < last)
+    for i in 0..b.grid_hits.len() {
+        b.grid_hits[i].line = b.grid_hits[i].line - first + if tabs.is_empty() { 1u64 } else { 2u64 }
+    }
     let status = if !p.capabilities.persistent { "Stateless" }
         else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
         else if offline { "Saved · offline" } else { "Ready" }

@@ -373,6 +373,14 @@ requires confirmation and restores bindings only, not files or subprocesses.
 Reopening a session shows the last saved command and output per provider,
 without replaying the commands or recreating any bindings.
 
+Click a SQL column header to sort ascending, descending, then return to the
+original order. Inline chat only pages through the wire preview. In the live
+worksheet, use ◀ ▶ ▲ ▼ to page through the private result cache and **CSV**
+to save the sorted rows under Downloads (or the user home directory). **CSV
+preview** means the result exceeded the worker’s row, column or byte budget.
+The cache isn't part of the transcript or a fork. It is removed on worksheet
+eviction and session close.
+
 [Chat](../docs/images/blood/chat.png) · [Starlark](../docs/images/blood/worksheet.png) ·
 [DuckDB](../docs/images/blood/sql.png) · [Desktop journal](../docs/images/blood/desktop.png).
 These Linux captures use a scripted local Responses exchange and real workers.

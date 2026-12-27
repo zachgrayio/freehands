@@ -51,7 +51,7 @@ test "completed replies enforce binding, launch and depth contracts" {
     }
 }
 
-test "table preview rejects inconsistent widths, truncation, unrequested cache and oversized UTF-8" {
+test "table preview rejects inconsistent widths, truncation and oversized UTF-8" {
     let msg = """
         {"type":"completed","status":0,"table":{"columns":["a","b"],"rows":[["42",null]],
         "numeric":[true,false],"widths":[2,4],"total_rows":1,"total_columns":2,"cached_rows":0}}
@@ -61,7 +61,7 @@ test "table preview rejects inconsistent widths, truncation, unrequested cache a
     assert t.rows[0][1] is .None && t.total_columns == 2
     for bad in [msg.replace(",null", ""), msg.replace("42", "界".repeat(21845)), msg.replace(",false", ""),
         msg.replace(",4", ""), msg.replace("total_rows\":1", "total_rows\":0"), msg.replace("columns\":2", "columns\":1"),
-        msg.replace("cached_rows\":0", "cached_rows\":1")] {
+        msg.replace("cached_rows\":0", "cached_rows\":2")] {
         assert (try completed(caps, parse_reply(bad)?)) is .Err(WireError.Invalid)
     }
 }

@@ -1746,6 +1746,52 @@ async fn queued_prompts_expand_once_and_interrupt_restores_the_draft() -> anyhow
 }
 
 #[tokio::test]
+async fn worksheet_pages_and_exports_the_full_sorted_sql_result() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let downloads = home.path().join("Downloads");
+    std::fs::create_dir(&downloads)?;
+    let user = home.path().as_os_str();
+    let (_server, mut term) = super::pty::launch_terminal_env(
+        dir.path(),
+        home.path(),
+        &["--tool", "sql"],
+        &[("HOME", user), ("USERPROFILE", user)],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    // Uppercase in the source, lowercase in the generated DuckDB column name.
+    term.type_keys("FROM RANGE(10003) ORDER BY 1");
+    term.until("ORDER BY 1").await;
+    term.click_label("Run cell");
+    term.until_visible("CSV").await;
+    term.until_gone("Running…").await;
+    term.click_label("▼");
+    term.until_visible("7–12/10003 rows").await;
+    term.click_label("range");
+    term.until_visible("1–6/10003 rows").await;
+    term.click_label("range");
+    term.until_visible("10002").await;
+    term.click_label("CSV");
+    term.until_visible("Saved 10003 of 10003 rows").await;
+    let entries = std::fs::read_dir(downloads)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(entries.len(), 1);
+    let csv = std::fs::read_to_string(entries[0].path())?;
+    let mut expected = String::from("\"range\"\r\n");
+    for n in (0..10003).rev() {
+        expected.push_str(&format!("\"{n}\"\r\n"));
+    }
+    assert_eq!(csv.len(), expected.len());
+    assert!(
+        csv == expected,
+        "expected the entire sorted result in CSV order"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call()
 -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

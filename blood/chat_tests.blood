@@ -170,10 +170,13 @@ test "Auto settings reject duplicate, missing and recursive selections but start
 }
 
 test "Auto reorder moves open drafts by provider, not index, and retires removed slots" {
-    provide { std.sys.SystemProcess } {
+    provide { std.sys.SystemProcess, std.sys.MemFs } {
         let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
         let books = notebooks()
         defer close_books(move books)
+        std.sys.write_text("/retired", "[]")?
+        std.sys.write_text("/live", "[]")?
+        books.rows.files = [("bash", "/retired"), ("sql", "/live")]
         for name in ["sql", "bash", "cpp"] {
             let sheet = Sheet {}
             sheet.editor.set_text(name.clone())
@@ -183,6 +186,8 @@ test "Auto reorder moves open drafts by provider, not index, and retires removed
         s.worksheet = .Some(2)
         s.selected_sheet = .Some(2)
         reorder_books(mut books, mut s, ["sql", "bash", "cpp"], ["cpp", "sql", "ocaml"])
+        assert books.rows.files == [("sql", "/live")]
+        assert (try std.sys.Fs.stat("/retired")) is .Err && (try std.sys.Fs.stat("/live")) is .Ok
         assert s.worksheet == .Some(0) && s.selected_sheet == .Some(0)
         assert s.sheets[0].editor.text() == "cpp" && s.sheets[1].editor.text() == "sql" && s.sheets[2].editor.is_empty()
         assert books.slots.len_linear() == 3 && books.notes.len() == 1 && books.notes[0].contains("providers: bash.")

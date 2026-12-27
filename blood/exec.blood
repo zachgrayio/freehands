@@ -64,7 +64,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
-                let outcome = try { invoke_cell(mut jobs, mut books.slots, index, p, cell, seconds, r, path)? } catch {
+                let outcome = try { invoke_cell(mut jobs, mut books, index, p, cell, seconds, r, path)? } catch {
                     ModelError.Interrupted => {
                         if p.capabilities.persistent && cell.action != .Inspect { books.notes.push(reset_note(p)) }
                         let data = """
@@ -78,6 +78,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 TimedOutcome { result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
             }
             let outcome = timed.result
+            remember_rows(mut books.rows, p.name, outcome.table_file)
             let elapsed = std.text.fmt_f64_fixed_ties_even(timed.elapsed.to_f64() / 1e9, 1)
             if outcome.reset {
                 notes.push(reset_note(p))
@@ -101,7 +102,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             }
             if jobs.editor is .Some(u) {
                 if u.console {
-                    let display = CellDisplay { index, checkpoints: p.capabilities.stack || p.capabilities.pop, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
+                    let display = CellDisplay { index, table_file: outcome.table_file.clone(), checkpoints: p.capabilities.stack || p.capabilities.pop, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
                     emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
                 } else {
                     let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }
