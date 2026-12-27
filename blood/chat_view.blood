@@ -44,6 +44,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Preview { text } => s.preview = text
         .Foreground { sample } => observe_foreground(mut s.processes, move sample)
         .Page { id, page } => show_page(mut s, id, move page)
+        .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
         .Compared { id, result } => {
             if s.comparing != .Some(id) { return .None }
             s.comparing = .None
@@ -68,10 +69,11 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             record_sheet(mut s.sheets[i], move cell, output)
         }
         .Usage { used, size } => s.context = "$used / $size context"
-        .Finished { error, stopped, final_text, patch } => {
+        .Finished { error, stopped, final_text, updates, patch } => {
             if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
+            for update in updates { feed_git(mut s.feed, update) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000

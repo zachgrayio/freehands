@@ -7,6 +7,8 @@ priv struct Interval {
     priv before: str
     priv after: str
     priv paths: Map<str, bool> = Map.new()
+    @std.Json(omit_empty: true)
+    priv git: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -41,6 +43,7 @@ priv struct SnapshotTurn {
     priv repo: Snapshots
     priv path: str
     priv row: Checkpoint
+    priv tracker: GitTracker
     priv expected: Option<[u8; 32]> = .None
 }
 
@@ -79,25 +82,28 @@ priv fn begin_snapshot(move repo: Snapshots, dir: str, id: str, prompt: str) -> 
     refresh_ignores(repo)?
     let commit = snapshot_commit(repo, "before: $label")?
     let _ = scan_peers(repo, id, .None)?
+    let tracker = GitTracker { head: project_head(repo.root), last: commit.clone(), base: commit.clone() }
     let row = Checkpoint { commit, label, time: std.sys.Clock.wall().ns.to_f64() / 1e9, owner: id.clone() }
-    let turn = SnapshotTurn { repo: move repo, path: std.path.join(dir, "snapshots.json"), row }
+    let turn = SnapshotTurn { repo: move repo, path: std.path.join(dir, "snapshots.json"), row, tracker }
     save_checkpoint(mut turn)?
     turn
 }
 
-priv struct FinishedCheckpoint { priv external: Vec<str>, priv patch: InlineDiff }
+priv struct FinishedCheckpoint { priv external: Vec<str>, priv patch: InlineDiff, priv updates: Vec<GitUpdate> }
 
 priv fn finish_checkpoint(move turn: SnapshotTurn) -> FinishedCheckpoint needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let lock = snapshot_lock(turn.repo)?
     defer release(move lock)
     let end = snapshot_commit(turn.repo, "now")?
+    let _ = advance_git(mut turn.tracker, turn.repo, end, true) ?? fail provider_error("Cannot verify Git transition")
+    if turn.tracker.base != turn.row.commit { turn.row.evidence.git_base = .Some(turn.tracker.base.clone()) }
     turn.row.end = .Some(end.clone())
     turn.row.end_time = .Some(std.sys.Clock.wall().ns.to_f64() / 1e9)
     let peers = scan_peers(turn.repo, turn.row.owner, .Some(turn.row.time))?
     let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
     let patch = turn_diff(mut turn.row, turn.repo, end, peers)
     save_checkpoint(mut turn)?
-    FinishedCheckpoint { external, patch }
+    FinishedCheckpoint { external, patch, updates: turn.tracker.updates }
 }
 
 /// ui/chat/turn.rs starts the snapshot alongside inference, not before it.

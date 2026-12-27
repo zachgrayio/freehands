@@ -84,13 +84,14 @@ priv fn attribute(mut e: Evidence, mut db: git.object.Store, start: str, end: st
 }
 
 priv fn attribute_turn(mut row: Checkpoint, dir: str, end: str, peers: Competition) -> Vec<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
-    let start = git.Oid.parse(row.commit)?
+    let baseline = row.evidence.git_base ?? row.commit
+    let start = git.Oid.parse(baseline)?
     let db = git.object.Store.open_dir(std.path.join(dir, "objects"), start.format())?
     let before = db.read_commit(start)?.tree
     let after = db.read_commit(git.Oid.parse(end)?)?.tree
     let external: Vec<str> = []
     for delta in git.diff.diff_trees(mut db, .Some(before), .Some(after), git.diff.TreeDiffOptions {})? {
-        if attribute(mut row.evidence, mut db, row.commit, end, delta.path, peers) == .External { external.push(delta.path.clone()) }
+        if attribute(mut row.evidence, mut db, baseline, end, delta.path, peers) == .External { external.push(delta.path.clone()) }
     }
     external.sort_by(|a,b| a.cmp(b))
     external

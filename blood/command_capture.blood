@@ -8,7 +8,6 @@ priv enum Stamp { Missing, File { bytes: u64, modified: i64 } }
 priv struct Boundary {
     priv before: str
     priv targets: Map<str, Stamp> = Map.new()
-    priv project: Option<git.Oid>
 }
 
 /// src/session/undo/ignored.rs. Observe only explicit, non-aliased leaves.
@@ -23,15 +22,23 @@ priv fn stamp(root: str, name: str) -> Option<Stamp> needs { std.sys.Fs } {
     .Some(.File { bytes: m.len, modified: m.modified.ns })
 }
 
-priv fn project_head(root: str) -> Option<git.Oid> needs { std.sys.Fs } {
-    let repo = git.discover(root) ?? return .None
-    git.refs.resolve_head(repo) ?? .None
+priv fn before_interval(mut jobs: Jobs, declared: Vec<str>) -> Option<Boundary> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
+} {
+    let turn = jobs.checkpoint.take() ?? return .None
+    let captured = (try command_boundary(mut turn, declared)).ok()
+    jobs.checkpoint = .Some(turn)
+    captured
 }
 
-priv fn command_boundary(s: Snapshots, declared: Vec<str>) -> Boundary needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let s = turn.repo
     let lock = snapshot_lock(s)?
     defer release(move lock)
-    let boundary = Boundary { before: snapshot_commit(s, "before command")?, project: project_head(s.root) }
+    let boundary = Boundary { before: snapshot_commit(s, "before command")? }
+    let _ = advance_git(mut turn.tracker, s, boundary.before, true) ?? fail provider_error("Cannot verify external Git transition")
     for i in 0..std.num.min(EDIT_PATHS, declared.len()) {
         let name = declared[i].trim().replace("\\", "/")
         while name.starts_with("./") { name = name[2..name.len()].clone() }
@@ -65,7 +72,7 @@ priv struct PatchPart {
     priv text: str
 }
 
-priv fn render_command(mut diff: InlineDiff, mut edits: CommandEdits, parts: Vec<PatchPart>, interval: Interval, start: str, dir: str, peers: Competition) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+priv fn render_command(mut diff: InlineDiff, mut edits: CommandEdits, parts: Vec<PatchPart>, interval: Interval, mixed: std.Set<str>, start: str, dir: str, peers: Competition) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let id = git.Oid.parse(edits.before)?
     let db = git.object.Store.open_dir(std.path.join(dir, "objects"), id.format())?
     // The inline comparison has only one interval, unlike turn attribution.
@@ -75,7 +82,7 @@ priv fn render_command(mut diff: InlineDiff, mut edits: CommandEdits, parts: Vec
         let name = part.path
         let owner = attribute(mut command, mut db, edits.before, edits.after, name, peers)
         if owner is .Peer { id: peer } { diff.text.push("Peer $peer edited $name\n"); continue }
-        if !claimed_path(command, name) { continue }
+        if !claimed_path(command, name) && !mixed.contains_str(name) { continue }
         match owner {
             .Local => {
                 add_edit(mut edits, name, .None)
@@ -146,41 +153,46 @@ priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") ->
     command_patch(snapshot_git(s, args)?)?
 }
 
-priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let s = turn.repo
     let lock = snapshot_lock(s)?
     defer release(move lock)
     let after = snapshot_commit(s, "after command")?
-    // Until Git movement can be factored out, don't attribute a checkout
-    // or mixed branch transition to this tool call.
-    if project_head(s.root) != b.project { return CommandDiff {} }
-    let parts = snapshot_parts(s, b.before, after)?
+    let movement = advance_git(mut turn.tracker, s, after, false) ?? fail provider_error("Cannot verify Git transition")
+    let parts: Vec<PatchPart> = if movement.git_only { [] } else { snapshot_parts(s, b.before, after)? }
     let patch = InlineDiff {}
     let edits = CommandEdits { before: b.before.clone(), after }
     let interval = Interval { before: b.before.clone(), after: edits.after.clone() }
     let claims = (try freehands.peer.paths(s.root, s.mode, declared, .Observation)).ok()
     for part in parts {
         let path = part.path
+        if movement.mixed.contains_str(path) {
+            interval.paths.put(path.clone(), false)
+            if movement.reported { interval.git.push(path.clone()) }
+            continue
+        }
+        if movement.affected.contains_str(path) { continue }
         let observed = (try freehands.peer.paths(s.root, s.mode, [path.clone()], .Observation)).ok()
         let owned = claims is .Some(c) && observed is .Some(p) && freehands.peer.overlaps(c, p)
         interval.paths.put(path.clone(), owned)
     }
-    let observed: Vec<str> = []
+    let observed: Vec<str> = if movement.git_only { movement.affected.items() } else { [] }
+    if movement.git_only { observed.sort_by(|a,b| a.cmp(b)) }
     let claimed: Vec<str> = []
     for part in parts {
         observed.push(part.path.clone())
         if interval.paths.get_cloned_str(part.path) == .Some(true) { claimed.push(part.path.clone()) }
     }
-    let recorded = !interval.paths.is_empty()
+    let recorded = movement.git_only || !parts.is_empty()
     if recorded {
         turn.row.evidence.intervals.push(interval.clone())
         let peers = scan_peers(s, turn.row.owner, .Some(turn.row.time))?
-        render_command(mut patch, mut edits, parts, interval, turn.row.commit, s.dir, peers) ?? fail std.sys.io(.Invalid, s.dir)
+        render_command(mut patch, mut edits, parts, interval, movement.mixed, turn.row.commit, s.dir, peers) ?? fail std.sys.io(.Invalid, s.dir)
     }
     let targets = b.targets.entries()
     targets.sort_by(|a, b| a.0.cmp(b.0))
     for (name, old) in targets {
-        if interval.paths.contains_str(name) { continue }
+        if interval.paths.contains_str(name) || movement.affected.contains_str(name) { continue }
         let new = stamp(s.root, name) ?? continue
         if old == new { continue }
         claimed.push(name.clone())
@@ -198,7 +210,7 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
 }
 
 priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>) -> CommandDiff needs {
-    std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc,
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } {
     let capture = CommandDiff {}
     if before is .Some(b) && jobs.checkpoint.take() is .Some(turn) {

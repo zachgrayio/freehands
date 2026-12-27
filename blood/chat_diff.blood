@@ -14,6 +14,9 @@ priv struct FileFold {
 
 priv struct FeedDiff {
     priv title: str
+    priv update: Option<GitUpdate> = .None
+    priv loading: Option<u64> = .None
+    priv git: bool = false
     priv peer: bool
     priv inline: bool
     priv turn: str = ""
@@ -130,12 +133,12 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
         let count = if n == 1 { "1 file" } else { "$n files" }
         let stats = "$count · +${diff.plus} −${diff.minus}"
         let title = diff.title.clone()
-        if n > 3 {
+        if n > 3 || diff.git {
             hits.push(FeedHit { row: rows.len(), index, action: .Patch })
             let arrow = if diff.expanded { "▾" } else { "▸" }
             title = "$arrow $title"
         }
-        if std.text.str_width(title) + std.text.str_width(stats) + 8 <= width { title.push(" · $stats") }
+        if diff.update is .None && std.text.str_width(title) + std.text.str_width(stats) + 8 <= width { title.push(" · $stats") }
         rows.push(" ╭─ $title")
     }
     if diff.expanded {

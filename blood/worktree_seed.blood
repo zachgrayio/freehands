@@ -17,6 +17,16 @@ priv fn migration_roots(dir: str, rows: Vec<PeerCheckpoint>) -> Vec<git.Oid> nee
             for i in ev.intervals { add_root(mut roots, i.before)?; add_root(mut roots, i.after)? }
         }
     }
+    // Mixed Git disclosures and intermediate pulls may name overlay commits
+    // other than the final restore base. Preserve them for read-only replay.
+    let updates: Vec<GitUpdate> = []
+    replay(dir, |entry, _| {
+        if entry.role == "git_update" && (try std.json.decode<GitUpdate>(entry.text)).ok() is .Some(update) {
+            updates.push(update)
+        }
+        true
+    })?
+    for update in updates { add_root(mut roots, update.before)?; add_root(mut roots, update.after)? }
     let output = child_path(dir, "outputs")
     if std.sys.Fs.exists(output)? {
         if std.sys.Fs.lstat(output)?.kind != .Dir { fail provider_error("Invalid outputs directory") }

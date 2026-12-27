@@ -60,7 +60,7 @@ test "interrupted publication preserves verified display but grants no ownership
         let diff = InlineDiff {}
         let edits = CommandEdits { before: start.clone(), after: end.clone() }
         let parts: Vec<PatchPart> = [PatchPart { path: "same", status: "A", text: "+identical" }]
-        render_command(mut diff, mut edits, parts, interval, start, "/batch", peers)?
+        render_command(mut diff, mut edits, parts, interval, std.Set.new(), start, "/batch", peers)?
         assert diff.text == "+identical" && edits.paths == ["same"] && diff.actions.is_empty()
     }
 }
@@ -93,7 +93,7 @@ test "unobserved writes cause gaps and waits never become local additions" {
         let edits = CommandEdits { before: start.clone(), after: middle.clone() }
         let diff = InlineDiff {}
         let parts: Vec<PatchPart> = [PatchPart { path: "file", status: "A", text: "+editor" }]
-        render_command(mut diff, mut edits, parts, wait, start, "/batch", Competition {})?
+        render_command(mut diff, mut edits, parts, wait, std.Set.new(), start, "/batch", Competition {})?
         assert diff.text.is_empty() && diff.actions.is_empty() && edits.paths.is_empty()
     }
 }

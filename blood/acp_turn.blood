@@ -96,7 +96,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
             else if request.pop { "Could not pop cell" }
             else { "Evaluation failed · draft retained" }
         let _ = done.send(())
-        let _ = output.send(.Finished { error, stopped, final_text: "", patch: InlineDiff {} })
+        let _ = output.send(.Finished { error, stopped, final_text: "", updates: [], patch: InlineDiff {} })
         return lane
     }
     if console { arm_snapshot(mut jobs, lane.record, prompt.text) }
@@ -125,9 +125,19 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     return_peer(mut lane, mut jobs)
     close_jobs(move jobs)
     let patch = InlineDiff {}
+    let updates: Vec<GitUpdate> = []
     if checkpoint is .Some(turn) {
         match try finish_checkpoint(move turn) {
             .Ok(result) => {
+                if console {
+                    for update in result.updates {
+                        let row = DisplayRow { role: "git_update", text: std.json.encode(update), ts: now_ms() / 1000 }
+                        if (try append_row(lane.record, row)) is .Err(_) {
+                            let _ = output.send(.Line { text: "Snapshots: could not save Git changes" })
+                        }
+                    }
+                    updates = result.updates
+                }
                 if console && !result.patch.text.is_empty() {
                     if (try save_diff(lane.record, result.patch, "Turn edits", false, "diff")) is .Ok(_) { patch = result.patch }
                     else { let _ = output.send(.Line { text: "Snapshots: could not save turn edits" }) }
@@ -152,7 +162,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     let _ = done.send(())
     if console {
         let error = match reply { .Err(e) => e.reason.clone(), .Ok(_) => "" }
-        let _ = output.send(.Finished { error, stopped, final_text, patch })
+        let _ = output.send(.Finished { error, stopped, final_text, updates, patch })
     } else { let _ = output.send(.Frame { line: rpc_reply(id, reply) }) }
     lane
 }

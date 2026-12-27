@@ -20,10 +20,11 @@ priv enum TurnEvent {
     Foreground { sample: Running },
     ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
     Page { id: u64, page: ContextView },
+    GitPatch { id: u64, index: u64, text: str },
     Compared { id: u64, result: Result<str, std.sys.IoError> },
     Checked { id: u64, status: str },
     Usage { used: u64, size: u64 },
-    Finished { error: str, stopped: bool, final_text: str, patch: InlineDiff },
+    Finished { error: str, stopped: bool, final_text: str, updates: Vec<GitUpdate>, patch: InlineDiff },
 }
 
 priv fn emit_live(u: Updates, move event: TurnEvent) fails { ModelError } {

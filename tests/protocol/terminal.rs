@@ -2171,3 +2171,72 @@ async fn diff_compares_current_files_to_last_or_first_turn_and_git_without_editi
     assert_eq!(fs::read_to_string(file)?, "working-copy\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn incoming_git_patch_is_read_only_and_replays_without_the_branch() -> anyhow::Result<()> {
+    use freehands::session::{self, undo::GitUpdate};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    init_worktree_repo(cwd)?;
+    git(cwd, &["checkout", "-qb", "delivery"])?;
+    fs::write(cwd.join("keep.txt"), "from-upstream\n")?;
+    git(cwd, &["add", "."])?;
+    git(cwd, &["commit", "-qm", "deliver"])?;
+    git(cwd, &["checkout", "-q", "trunk"])?;
+    let (server, mut term) = launch(cwd, home.path()).await?;
+    term.type_keys("update and edit\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        "git merge --ff-only delivery && printf ours > added.txt",
+    )
+    .await;
+    recv(&mut ws).await;
+    assert_eq!(fs::read_to_string(cwd.join("added.txt"))?, "ours");
+    send(&mut ws, done("changed", say("Changes ready"))).await;
+    term.until_visible("Worked for").await;
+    term.until_visible("Git · trunk").await;
+    term.type_keys("/undo\r");
+    term.until("Undo these changes?").await;
+    term.type_keys("\x1b[B\r");
+    term.until("Undone:").await;
+    assert!(!cwd.join("added.txt").exists());
+    assert_eq!(
+        fs::read_to_string(cwd.join("keep.txt"))?.trim(),
+        "from-upstream"
+    );
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let meta = session::browse(home.path(), None)?.remove(0);
+    let dir = home.path().join("sessions").join(&meta.id);
+    let journal = fs::read_to_string(dir.join("journal.jsonl"))?;
+    let rows = journal
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let updates: Vec<_> = rows.iter().filter(|r| r["role"] == "git_update").collect();
+    assert_eq!(updates.len(), 1);
+    let update: GitUpdate = serde_json::from_str(updates[0]["text"].as_str().expect("update"))?;
+    git(cwd, &["branch", "-D", "delivery"])?;
+    fs::write(cwd.join("keep.txt"), "unrelated-new-save\n")?;
+    let shown = update.patch(&dir).await?;
+    assert!(
+        shown.contains("+from-upstream")
+            && !shown.contains("ours")
+            && !shown.contains("unrelated-new-save")
+    );
+    let (_server, mut term) =
+        super::pty::launch_terminal(cwd, home.path(), &["--resume", &meta.id]).await?;
+    term.until_visible("Resumed").await;
+    term.until_visible("Git · trunk").await;
+    term.click_label("Git · trunk");
+    term.until_visible("keep.txt").await;
+    term.click_label("keep.txt");
+    term.until_visible("+from-upstream").await;
+    assert!(!term.screen().contains("unrelated-new-save"));
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await
+}

@@ -1,0 +1,330 @@
+/// src/session/undo/tests/transitions.rs. Real Git creates the branches,
+/// staged merges, conflicts and working files. Undo runs against saved rows.
+namespace freehands
+
+priv fn project_command(p: UndoFixture, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let _ = snapshot_git(p.repo, args, false)?
+}
+
+priv fn transition_fixture(n: u64, sha256: bool = false) -> UndoFixture needs {
+    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process,
+} fails { std.sys.IoError, std.os.Errno } {
+    let p = undo_fixture()?
+    errdefer cleanup_fixture(p)
+    let format = if sha256 { "sha256" } else { "sha1" }
+    project_command(p, ["init", "-q", "-b", "start", "--object-format=$format"])?
+    project_command(p, ["config", "core.autocrlf", "false"])?
+    std.sys.write_text(child_path(p.repo.root, "tracked"), "old\n")?
+    project_command(p, ["add", "."])?
+    project_command(p, ["commit", "-qm", "initial"])?
+    project_command(p, ["branch", "base"])?
+    for i in 1..n { std.sys.write_text(child_path(p.repo.root, "added-$i"), "upstream\n")? }
+    std.sys.write_text(child_path(p.repo.root, "tracked"), "incoming\n")?
+    project_command(p, ["add", "."])?
+    project_command(p, ["commit", "-qm", "incoming"])?
+    project_command(p, ["branch", "incoming"])?
+    project_command(p, ["checkout", "-q", "base"])?
+    p
+}
+
+priv fn transition_undo(p: UndoFixture) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random,
+} fails { std.sys.IoError } {
+    let plan = preview_undo(p.repo, p.dir, FIRST)?
+    let _ = undo_turn(p.repo, p.dir, FIRST, plan, false)?
+}
+
+test "Git transition: fast forward then edit and commit keeps upstream on undo" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(48)?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, "dirty"), "existing\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let from = command_boundary(mut turn, ["tracked"])?
+        project_command(p, ["merge", "--ff-only", "incoming"])?
+        let obs = verify_command(mut turn, from, ["tracked"])?
+        assert obs.observed.len() == 48 && obs.declared.is_empty() && obs.patch.text.is_empty() && obs.edits is .None
+        assert turn.row.evidence.intervals[0].paths.is_empty()
+        let _ = capture_version(p, mut turn, "tracked", "mine\n")?
+        project_command(p, ["commit", "-qam", "own edit"])?
+        let summary = finish_checkpoint(move turn)?
+        assert summary.updates.len() == 1 && summary.updates[0].title.starts_with("Git · base")
+        assert snapshot_parts(p.repo, summary.updates[0].before, summary.updates[0].after)?.len() == 48
+        assert summary.patch.text.contains("-incoming\n+mine") && summary.patch.actions.len() == 1
+        transition_undo(p)?
+        assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "incoming\n" && std.sys.Fs.read_text(child_path(p.repo.root, "dirty"))? == "existing\n" && std.sys.Fs.read_text(child_path(p.repo.root, "added-47"))? == "upstream\n"
+    }
+}
+
+test "Git transition: external fast forward then selective undo" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(45)?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        project_command(p, ["merge", "--ff-only", "incoming"])?
+        let edit = capture_version(p, mut turn, "tracked", "mine\n")?
+        assert edit.actions.len() == 1
+        let summary = finish_checkpoint(move turn)?
+        assert summary.updates.len() == 1 && summary.updates[0].title.starts_with("External Git update · base")
+        assert summary.external.is_empty() && !summary.patch.text.contains("added-")
+        assert snapshot_changes(p.repo, p.dir, FIRST, false, "")? == summary.patch.text
+        let _ = restore_file(p.repo, p.dir, FIRST, action_for(summary.patch, "M tracked")?)?
+        assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "incoming\n" && snapshot_changes(p.repo, p.dir, FIRST, false, "")?.is_empty()
+    }
+}
+
+test "Git transition: ignored IDE files exposed by checkout never enter a review patch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(76)?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), ".idea/\n")?
+        project_command(p, ["add", ".gitignore"])?
+        project_command(p, ["commit", "-qm", "ignore IDE"])?
+        std.sys.Fs.create_dir(child_path(p.repo.root, ".idea"))?
+        for i in 0..5 { std.sys.write_text(child_path(p.repo.root, ".idea/$i.xml"), "private\n")? }
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let from = command_boundary(mut turn, [])?
+        project_command(p, ["checkout", "-q", "incoming"])?
+        let obs = verify_command(mut turn, from, [])?
+        assert obs.observed.len() == 82 && obs.declared.is_empty() && obs.patch.text.is_empty()
+        let summary = finish_checkpoint(move turn)?
+        assert summary.external.is_empty() && summary.patch.text.is_empty() && summary.patch.actions.is_empty()
+        let update = summary.updates[0]
+        assert update.title.contains("base") && update.title.contains("incoming")
+        let patch = git_patch(p.repo, update)?
+        assert !patch.contains(".xml") && !patch.contains("private")
+        assert snapshot_parts(p.repo, update.before, update.after)?.len() == 77
+    }
+}
+
+test "Git transition: compound fast forward with independent edits and overlap" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(5)?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let _ = capture_version(p, mut turn, "earlier", "mine\n")?
+        let from = command_boundary(mut turn, ["tracked", "separate"])?
+        project_command(p, ["merge", "--ff-only", "incoming"])?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "ambiguous\n")?
+        std.sys.write_text(child_path(p.repo.root, "separate"), "also mine\n")?
+        let inline = verify_command(mut turn, from, ["tracked", "separate"])?
+        assert inline.declared == ["separate"] && inline.patch.text.contains("Unknown: tracked") && inline.patch.text.contains("+ambiguous")
+        assert !inline.patch.actions.contains_str("M tracked")
+        let summary = finish_checkpoint(move turn)?
+        assert summary.patch.actions.len() == 2 && !summary.patch.text.contains("added-") && !summary.patch.text.contains("tracked")
+        let patch = git_patch(p.repo, summary.updates[0])?
+        assert patch.contains("+ambiguous") && patch.contains("added-1") && !patch.contains("earlier") && !patch.contains("separate")
+        let row = DisplayRow { role: "git_update", ts: 0, text: std.json.encode(summary.updates[0]) }
+        std.sys.write_text(child_path(p.dir, "journal.jsonl"), "${std.json.encode(row)}\n")?
+        let roots = migration_roots(p.dir, session_history(p.dir)?)?
+        assert roots.contains(git.Oid.parse(summary.updates[0].after)?)
+        transition_undo(p)?
+        assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "ambiguous\n" && std.sys.Fs.read_text(child_path(p.repo.root, "added-1"))? == "upstream\n"
+        assert !std.sys.Fs.exists(child_path(p.repo.root, "earlier"))? && !std.sys.Fs.exists(child_path(p.repo.root, "separate"))?
+    }
+}
+
+test "Git transition: staged merge plus an overlapping edit is read only" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(3)?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let from = command_boundary(mut turn, ["tracked"])?
+        project_command(p, ["merge", "--no-ff", "--no-commit", "incoming"])?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "extra\n")?
+        let obs = verify_command(mut turn, from, ["tracked"])?
+        assert obs.patch.text.contains("Unknown: tracked") && obs.patch.text.contains("+extra")
+        assert obs.patch.actions.is_empty() && obs.declared.is_empty()
+    }
+}
+
+test "Git transition: staged merge survives checks and only rebases incoming paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(31)?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let from = command_boundary(mut turn, [])?
+        project_command(p, ["merge", "--no-ff", "--no-commit", "incoming"])?
+        let obs = verify_command(mut turn, from, [])?
+        assert obs.observed.len() == 31 && obs.declared.is_empty() && obs.patch.text.is_empty()
+        assert turn.row.evidence.intervals[0].paths.is_empty()
+        let check = command_boundary(mut turn, [])?
+        let _ = verify_command(mut turn, check, [])?
+        let edit = command_boundary(mut turn, ["local"])?
+        std.sys.write_text(child_path(p.repo.root, "local"), "independent\n")?
+        project_command(p, ["add", "local"])?
+        let _ = verify_command(mut turn, edit, ["local"])?
+        let commit = command_boundary(mut turn, [])?
+        project_command(p, ["commit", "-qm", "merge"])?
+        let _ = verify_command(mut turn, commit, [])?
+        let summary = finish_checkpoint(move turn)?
+        assert summary.updates.len() == 1
+        let update = summary.updates[0]
+        assert snapshot_parts(p.repo, update.before, update.after)?.len() == 31
+        assert !git_patch(p.repo, update)?.contains("independent")
+        assert !summary.patch.text.contains("Unknown:") && summary.patch.text.contains("independent")
+        assert summary.patch.actions.len() == 1
+        transition_undo(p)?
+        assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "incoming\n" && !std.sys.Fs.exists(child_path(p.repo.root, "local"))?
+    }
+}
+
+test "Git transition: clean content merged from both parents for SHA1 and SHA256" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        for sha256 in [false, true] {
+            let p = transition_fixture(3, sha256)?
+            defer cleanup_fixture(p)
+            std.sys.write_text(child_path(p.repo.root, "tracked"), "old\n2\n3\n4\n5\n6\nours\n")?
+            project_command(p, ["commit", "-qam", "common"])?
+            project_command(p, ["checkout", "-qb", "other"])?
+            std.sys.write_text(child_path(p.repo.root, "tracked"), "theirs\n2\n3\n4\n5\n6\nours\n")?
+            project_command(p, ["commit", "-qam", "other"])?
+            project_command(p, ["checkout", "-q", "base"])?
+            std.sys.write_text(child_path(p.repo.root, "tracked"), "old\n2\n3\n4\n5\n6\nnew bottom\n")?
+            project_command(p, ["commit", "-qam", "ours"])?
+            let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+            let from = command_boundary(mut turn, ["tracked"])?
+            project_command(p, ["merge", "--no-commit", "other"])?
+            let obs = verify_command(mut turn, from, ["tracked"])?
+            assert obs.declared.is_empty() && std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "theirs\n2\n3\n4\n5\n6\nnew bottom\n"
+            project_command(p, ["commit", "-qm", "merge"])?
+            let summary = finish_checkpoint(move turn)?
+            assert summary.updates.len() == 1 && summary.patch.text.is_empty() && summary.patch.actions.is_empty()
+            let next = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+            let _ = capture_version(p, mut next, "tracked", "post-merge edit\n")?
+            let _ = finish_checkpoint(move next)?
+            transition_undo(p)?
+            assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "theirs\n2\n3\n4\n5\n6\nnew bottom\n"
+        }
+    }
+}
+
+test "Git transition: conflict resolution and revised incoming files are not clean" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(4)?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "ours\n")?
+        project_command(p, ["commit", "-qam", "ours"])?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let from = command_boundary(mut turn, [])?
+        assert (try project_command(p, ["merge", "--no-commit", "incoming"])) is .Err(_)
+        let obs = verify_command(mut turn, from, [])?
+        assert obs.declared.is_empty()
+        let resolve = command_boundary(mut turn, ["tracked", "added-1"])?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "resolved\n")?
+        std.sys.write_text(child_path(p.repo.root, "added-1"), "revised\n")?
+        project_command(p, ["add", "tracked", "added-1"])?
+        let _ = verify_command(mut turn, resolve, ["tracked", "added-1"])?
+        let commit = command_boundary(mut turn, [])?
+        project_command(p, ["commit", "-qm", "resolve"])?
+        let _ = verify_command(mut turn, commit, [])?
+        let summary = finish_checkpoint(move turn)?
+        assert summary.updates.len() == 1
+        let patch = git_patch(p.repo, summary.updates[0])?
+        assert !patch.contains("tracked") && !patch.contains("added-1") && patch.contains("added-2") && patch.contains("added-3")
+        assert summary.patch.text.contains("resolved") && summary.patch.text.contains("revised") && summary.patch.actions.is_empty()
+    }
+}
+
+test "Git transition: abort and quit do not create stale claims or Git reports" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        for abort in [true, false] {
+            let p = transition_fixture(4)?
+            defer cleanup_fixture(p)
+            let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+            let from = command_boundary(mut turn, [])?
+            project_command(p, ["merge", "--no-ff", "--no-commit", "incoming"])?
+            let _ = verify_command(mut turn, from, [])?
+            let stop = command_boundary(mut turn, ["tracked"])?
+            if abort { project_command(p, ["merge", "--abort"])? }
+            else {
+                project_command(p, ["merge", "--quit"])?
+                project_command(p, ["commit", "-qm", "ordinary commit"])?
+            }
+            let obs = verify_command(mut turn, stop, ["tracked"])?
+            assert obs.declared.is_empty() && obs.patch.text.is_empty()
+            if abort { let _ = capture_version(p, mut turn, "tracked", "mine\n")? }
+            let summary = finish_checkpoint(move turn)?
+            assert summary.updates.is_empty()
+            if abort {
+                assert summary.patch.actions.len() == 1
+                transition_undo(p)?
+                assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))? == "old\n"
+            } else { assert summary.patch.text.contains("tracked") && summary.patch.actions.is_empty() }
+        }
+    }
+}
+
+test "Git transition: rebase conflict and formatting preserve only verified command patches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        for i in 0..10 { std.sys.write_text(child_path(p.repo.root, "file $i"), "top\n2\n3\n4\n5\n6\nbottom\n")? }
+        project_command(p, ["add", "."])?
+        project_command(p, ["commit", "-qm", "fork point"])?
+        project_command(p, ["branch", "topic"])?
+        for i in 0..10 { std.sys.write_text(child_path(p.repo.root, "file $i"), "upstream\n2\n3\n4\n5\n6\nbottom\n")? }
+        std.sys.write_text(child_path(p.repo.root, "incoming"), "only upstream\n")?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "theirs\n")?
+        project_command(p, ["add", "."])?
+        project_command(p, ["commit", "-qm", "theirs"])?
+        project_command(p, ["checkout", "-q", "topic"])?
+        let names: Vec<str> = ["incoming", "tracked"]
+        for i in 0..10 { std.sys.write_text(child_path(p.repo.root, "file $i"), "top\n2\n3\n4\n5\n6\nlocal\n")?; names.push("file $i") }
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "ours\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let commit = command_boundary(mut turn, names)?
+        project_command(p, ["commit", "-qam", "topic"])?
+        let _ = verify_command(mut turn, commit, names)?
+        let before = command_boundary(mut turn, names)?
+        assert (try project_command(p, ["rebase", "base"])) is .Err(_)
+        assert std.sys.Fs.read_text(child_path(p.repo.root, "tracked"))?.contains("<<<<<<<")
+        let obs = verify_command(mut turn, before, names)?
+        assert obs.declared.is_empty() && obs.patch.actions.is_empty()
+        let resolve = command_boundary(mut turn, names)?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "resolved\n")?
+        project_command(p, ["add", "tracked"])?
+        let _ = verify_command(mut turn, resolve, names)?
+        let advance = command_boundary(mut turn, names)?
+        project_command(p, ["-c", "core.editor=:", "rebase", "--continue"])?
+        let _ = verify_command(mut turn, advance, names)?
+        let _ = capture_version(p, mut turn, "file 9", "upstream\n2\n3\n4\n5\n6\nformatted\n")?
+        let summary = finish_checkpoint(move turn)?
+        assert summary.updates.len() == 1
+        let update = std.json.decode<GitUpdate>(std.json.encode(summary.updates[0]))?
+        let patch = git_patch(p.repo, update)?
+        assert snapshot_parts(p.repo, update.before, update.after)?.len() == 12
+        assert patch.contains("+<<<<<<<") && patch.contains("+upstream") && !patch.contains("+resolved") && !patch.contains("+formatted")
+        let ev = session_history(p.dir)?[0].evidence ?? fail std.NotFound {}
+        assert ev.ownership.len() == 11
+        for (_, value) in ev.ownership.entries() { assert value.as_str() == .Some("Unknown") }
+        assert summary.patch.actions.is_empty() && preview_undo(p.repo, p.dir, FIRST)?.steps.is_empty()
+        let text = summary.patch.text
+        assert !text.contains("Unknown:") && !text.contains("file 0") && text.contains("+resolved") && text.contains("+formatted")
+        assert snapshot_changes(p.repo, p.dir, FIRST, false, "")? == text
+        std.sys.write_text(child_path(p.repo.root, "file 0"), "external\n")?
+        assert snapshot_changes(p.repo, p.dir, FIRST, false, "file 0")?.trim() == "Unknown: file 0"
+    }
+}
+
+test "Git transition: overlap never relabels a peer or an unclaimed write" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(2)?
+        defer cleanup_fixture(p)
+        let dir = child_path(p.repo.sessions, SECOND)
+        std.sys.Fs.create_dir(dir)?
+        std.sys.write_text(child_path(dir, "session.json"), "{\"cwd\":${std.json.encode(p.repo.root)}}")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let before = command_boundary(mut turn, [])?
+        project_command(p, ["merge", "--ff-only", "incoming"])?
+        std.sys.write_text(child_path(p.repo.root, "tracked"), "mixed\n")?
+        std.sys.write_text(child_path(p.repo.root, "unclaimed"), "unknown\n")?
+        let _ = verify_command(mut turn, before, [])?
+        let peer = begin_snapshot(p.repo.clone(), dir, SECOND, "edit")?
+        let _ = capture_version(p, mut peer, "theirs", "peer\n")?
+        let _ = finish_checkpoint(move peer)?
+        let summary = finish_checkpoint(move turn)?
+        assert !summary.patch.text.contains("tracked") && summary.patch.text.contains("Unknown: unclaimed")
+        assert summary.patch.text.contains("Peer ${SECOND[0..8]} edited theirs") && summary.patch.actions.is_empty()
+    }
+}

@@ -25,6 +25,7 @@ priv enum Disclosure { Patch, Restore { file: u64, col: u64, length: u64 }, File
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
+    priv load: Option<u64> = .None
     priv patch_rows: Vec<(u64, u64, bool)> = []
     priv styles: Vec<StyledRow> = []
     priv dirty_answers: Vec<u64> = []
@@ -279,7 +280,10 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
             let i = hit.index
             match hit.action {
                 .Restore { .. } => continue
-                .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
+                .Patch => {
+                    f.diffs[i].expanded = !f.diffs[i].expanded
+                    if f.diffs[i].expanded && f.diffs[i].update is .Some(_) && f.diffs[i].loading is .None { f.load = .Some(i) }
+                }
                 .File { file } => f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
                 .Tasks => f.groups[i].open = !f.groups[i].open
                 .Cell => { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }

@@ -177,9 +177,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
                 if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
             }
-            let before: Option<Boundary> = if jobs.checkpoint is .Some(turn) && read is .None {
-                (try command_boundary(turn.repo, cell.editing)).ok()
-            } else { .None }
+            let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
                 let outcome = try { invoke_cell(mut jobs, mut books.slots, index, p, cell, seconds, r, path)? } catch {

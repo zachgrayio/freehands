@@ -85,7 +85,7 @@ priv fn run_inspections(pending: Vec<Dispatch>, first: u64, end: u64, commands: 
     if pending[first] is .Run { cell, .. } {
         if reserve_cell(mut jobs, r, cell, false, commands)? is .Some(text) { return (.Some(text), InlineDiff {}) }
     } else { fail ModelError.Worker }
-    let before: Option<Boundary> = if jobs.checkpoint is .Some(t) { (try command_boundary(t.repo, [])).ok() } else { .None }
+    let before: Option<Boundary> = before_interval(mut jobs, [])
     let outcome = try inspect_wave(pending, first, end, limit, modes, r, turn, jobs, mut results)
     let capture = verify_interval(mut jobs, before, [])
     finish_cell(mut jobs.peering, capture, false)?

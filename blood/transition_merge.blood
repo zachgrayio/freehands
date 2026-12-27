@@ -1,0 +1,60 @@
+/// A pending merge is a hypothesis. Only a matching two-parent commit may
+/// move the baseline, and only for paths verified at *both* boundaries.
+namespace freehands
+
+/// Recompute the clean merge independently of the user's index. If both
+/// sides touched a regular file, reuse the same isolated three-way merge as
+/// undo. A conflict or unsupported type cannot qualify as a clean deletion.
+priv fn expected_merge(repo: Snapshots, mut db: git.object.Store, mut project: git.object.Store,
+    ours: Option<(git.Oid, u32)>, ancestor: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    if ours == theirs || ancestor == theirs { return ours }
+    if ours == ancestor { return theirs }
+    let conflict = provider_error("Unresolved Git merge")
+    let a = ours ?? fail conflict
+    let b = ancestor ?? fail conflict
+    let c = theirs ?? fail conflict
+    for version in [a, b, c] {
+        if version.1 != 0x81A4 && version.1 != 0x81ED { fail conflict }
+        let blob = project.read_blob(version.0)?
+        if db.write_blob(blob.view_of())? != version.0 { fail conflict }
+    }
+    let merged = reverse_merge(repo.dir, mut db, ours, ancestor, theirs)? ?? fail conflict
+    .Some((merged.0, if a.1 == b.1 { c.1 } else { a.1 }))
+}
+
+priv fn capture_merge(mut change: Movement, repo: Snapshots, ours: git.Oid, other: git.Oid, from: str, end: str, external: bool) -> PendingMerge needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    let project = git.discover(repo.root)?
+    let gitdb = git.object.Store.open(project)?
+    let db = transfer_db(repo, from)?
+    let before = db.read_commit(git.Oid.parse(from)?)?.tree
+    let staged = db.read_commit(git.Oid.parse(end)?)?.tree
+    let merge = PendingMerge { staged, external }
+    let bases = git.rev.merge_bases(mut gitdb, ours, other)?
+    if bases.len() != 1 { fail provider_error("Ambiguous merge base") }
+    let base = gitdb.read_commit(bases[0])?.tree
+    let left = gitdb.read_commit(ours)?.tree
+    let right = gitdb.read_commit(other)?.tree
+    let index = git.index.read_with(project.git_dir, git.index.Options.all_with_oids()) ?? fail provider_error("Missing Git merge index")
+    let cache = TreeCache {}
+    let delta = git.diff.diff_trees(mut db, .Some(before), .Some(staged), git.diff.TreeDiffOptions {})?
+    for d in delta {
+        let full = "${project.prefix}${d.path}"
+        let original = tree_item(mut cache, mut gitdb, left, full)?
+        let ancestor = tree_item(mut cache, mut gitdb, base, full)?
+        let incoming = tree_item(mut cache, mut gitdb, right, full)?
+        let expected: Option<Option<(git.Oid, u32)>> = try expected_merge(repo, mut db, mut gitdb, original, ancestor, incoming)
+        let actual = try index_version(index, full)
+        if expected is .Some(value) && actual is .Ok(_) && original == value { continue }
+        let _ = change.affected.insert(d.path.clone())
+        if expected is .Some(merged) && actual is .Ok(indexed) {
+            if delta_old(d) == original && delta_new(d) == merged && indexed == merged { merge.paths.push(d.path.clone()) }
+            else if delta_new(d) != merged { let _ = change.mixed.insert(d.path.clone()) }
+        }
+    }
+    change.git_only = !merge.paths.is_empty() && merge.paths.len() == delta.len()
+    merge
+}

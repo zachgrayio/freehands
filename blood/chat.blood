@@ -108,6 +108,9 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
             match entry.role {
                 "user" => feed_prompt(mut feed, entry.text)
                 "assistant" => feed_answer(mut feed, entry.text)
+                "git_update" => {
+                    if (try std.json.decode<GitUpdate>(entry.text)).ok() is .Some(update) { feed_git(mut feed, update) }
+                }
                 "peer_diff" | "inline_diff" | "diff" => {
                     let peer = entry.role == "peer_diff"
                     if saved_patch(saved.record.dir, entry.text, !peer) is .Some((summary, diff)) {
@@ -370,7 +373,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         let local = below_drawer(s.drawer, ev)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
         if select_undo(mut s, local) { return .Redraw }
-        if feed_input(mut s.feed, local) { return .Redraw }
+        if feed_input(mut s.feed, local) {
+            if s.feed.load.take() is .Some(index) { request_git_patch(mut e, mut s, index) }
+            return .Redraw
+        }
     }
     if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {
         let at = span.off.to_u64()

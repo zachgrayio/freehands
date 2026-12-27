@@ -35,7 +35,7 @@ priv fn UndoFixture.start(f: UndoFixture) -> SnapshotTurn needs { std.sys.Fs, st
 }
 priv fn finish_edit(move turn: SnapshotTurn, names: Vec<str>) -> str needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let id = turn.row.commit.clone()
-    let before = Boundary { before: id.clone(), project: project_head(turn.repo.root) }
+    let before = Boundary { before: id.clone() }
     let _ = verify_command(mut turn, before, names)?
     let _ = finish_checkpoint(move turn)?
     id
@@ -253,9 +253,9 @@ test "an external symlink parent is never followed even if the replacement bytes
 /// src/session/undo/tests/{restore,attribution}.rs. Exercise the same private
 /// commit graph and journal handles as the terminal, including replay.
 priv fn capture_version(p: UndoFixture, mut turn: SnapshotTurn, path: str, text: str) -> InlineDiff needs {
-    std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc,
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
-    let start = command_boundary(p.repo, [path.clone()])?
+    let start = command_boundary(mut turn, [path.clone()])?
     p.write(path, text)?
     verify_command(mut turn, start, [path.clone()])?.patch
 }
@@ -301,7 +301,7 @@ test "successive inline undos reach zero and leave other file actions valid" {
         defer cleanup_fixture(p)
         let turn = p.start()?
         let add = capture_version(p, mut turn, "a", "created\n")?
-        let from = command_boundary(p.repo, ["a", "b"])?
+        let from = command_boundary(mut turn, ["a", "b"])?
         p.write("a", "created\nupdated\n")?
         p.write("b", "other")?
         let edit = verify_command(mut turn, from, ["a", "b"])?.patch
@@ -326,7 +326,7 @@ test "selective undo preserves unclaimed and later edits" {
             p.write("file", "base\n2\n3\n4\n5\n6\n7\n")?
             let turn = p.start()?
             let _ = capture_version(p, mut turn, "file", "ours\n2\n3\n4\n5\n6\n7\n")?
-            let gap = command_boundary(p.repo, [])?
+            let gap = command_boundary(mut turn, [])?
             p.write("file", "ours\n2\n3\n4\n5\n6\nexternal\n")?
             if undeclared { let _ = verify_command(mut turn, gap, [])? }
             p.write("other", "unrelated\n")?
