@@ -166,6 +166,83 @@ priv fn draw_input_menu(c: CellComposer, r: Route, t: tui.Theme, mut v: tui.View
     }
 }
 
+/// Follow-up actions refer to the index painted, not a search for the
+/// truncated preview. Reserved steering requests are not user-removable.
+priv struct QueuedRow { priv text: str, priv index: Option<u64> = .None }
+priv struct QueueHit { priv row: u64, priv index: u64, priv right: u64 }
+
+priv fn queue_preview(line: str) -> str from {} {
+    let short = preview_chars(line,160)
+    let end = short.find("\n") ?? short.len()
+    short[0..end].clone()
+}
+
+priv fn queue_rows(followups: std.VecDeque<str>, q: Priority) -> Vec<QueuedRow> {
+    let visible = std.num.min(3u64,q.queue.len().saturating_sub(q.reserved))
+    let result: Vec<QueuedRow> = []
+    for i in followups.len().saturating_sub(3-visible)..followups.len() {
+        let line = followups.get(i) ?? continue
+        result.push(QueuedRow { index: .Some(i), text: queue_preview(line.to_owned()) })
+    }
+    for i in q.queue.len()-visible..q.queue.len() {
+        let line = q.queue.get(i) ?? continue
+        result.push(QueuedRow { text: queue_preview(line.to_owned()) })
+    }
+    result
+}
+
+priv fn draw_followups(mut s: Chat, entries: Vec<QueuedRow>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    s.queue_hits.clear()
+    if entries.is_empty() { return }
+    v.text("")
+    let f = s.frame
+    for i in 0..entries.len() {
+        let item = entries[i]
+        let buttons = item.index is .Some(_) && f.width >= 24
+        let room = if buttons { f.width-8 } else { f.width }
+        let label = if room < 24 { "" } else if buttons { "queued" } else if s.live { "steer" } else { "next step" }
+        if room >= 48 && i+1 == entries.len() { label.push(" · Alt+↑ recall") }
+        let size = room.saturating_sub(std.text.str_width(label))
+        v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
+            v.text("   ↳ ",foreground: t.accent.foreground)
+            v.text_untrusted(cell_prefix(item.text,size.saturating_sub(6)),width: .Fixed { cells: size.saturating_sub(5).to_u16() },foreground: t.text.foreground)
+            v.text(label,foreground: t.quiet.foreground)
+            if buttons && item.index is .Some(index) {
+                s.queue_hits.push(QueueHit { row: f.y+f.body+1+i,index,right: f.x+f.width })
+                v.text(" ")
+                v.text(" ↗ ",foreground: t.accent.foreground,background: t.raised,bold: true)
+                v.text(" ")
+                v.text(" × ",foreground: t.quiet.foreground,background: t.raised)
+            }
+        }
+    }
+}
+
+priv fn take_followup(mut items: std.VecDeque<str>, i: u64) -> Option<str> {
+    // Only the final three are visible. Preserve hidden items and multiline
+    // expansion verbatim; promotion must not evaluate a slash prompt twice.
+    if i >= items.len() || items.len()-i > 3 { return .None }
+    let saved: Vec<str> = []
+    while items.len() > i+1 { saved.push(items.pop_back() ?? break) }
+    let value = items.pop_back()
+    while (try saved.pop()) is .Ok(text) { items.push_back(text) }
+    value
+}
+
+priv fn queue_action(mut e: Dispatcher,mut s: Chat,x: u64,y: u64) -> bool {
+    for hit in s.queue_hits {
+        if y != hit.row || x >= hit.right || x+7 < hit.right || x+4 == hit.right { continue }
+        let promote = x+4 < hit.right
+        let index = hit.index
+        s.queue_hits.clear()
+        if take_followup(mut s.followups,index) is .Some(text) && promote {
+            e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(text.clone()) })
+        }
+        return true
+    }
+    false
+}
+
 priv fn draw_controls(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let width = s.frame.width
     let busy = s.started is .Some(_)
@@ -196,6 +273,62 @@ priv fn draw_controls(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnE
     }
 }
 
+/// ui/chat/view::DrawRate. The declarative view may be evaluated more
+/// than once per frame. Sample only the completed grid, in both hosts.
+priv fn completed_draw(mut paints: std.VecDeque<u64>, now: u64) {
+    if paints.len() >= 4096 { let _ = paints.pop_front() }
+    paints.push_back(now)
+}
+
+priv fn draw_rate(mut paints: std.VecDeque<u64>, now: u64) -> Option<u64> {
+    while paints.front() is .Some(old) && now.saturating_sub(old) > 1_000_000_000 { let _ = paints.pop_front() }
+    if paints.len() < 3 { return .None }
+    let span = (paints.back() ?? return .None).saturating_sub(paints.front() ?? return .None)
+    if span < 250_000_000 { return .None }
+    .Some(((paints.len()-1)*1_000_000_000 + span/2)/span)
+}
+
+priv struct ResponseTiming { priv duration: u64, priv ttft: Option<u64>, priv bytes: u64 }
+
+priv fn response_lines(s: Chat, host: str) -> Vec<str> {
+    let lines: Vec<str> = [host.clone()]
+    let label = if s.http { "HTTP headers" } else { "First WS event" }
+    if s.latency is .Some(ms) {
+        lines.push("$label  ${ms}ms")
+        if s.timing is .Some(info) {
+            let text = if info.ttft is .Some(ttft) { "${ttft}ms" } else { "—" }
+            lines.push("TTFT  $text")
+            lines.push("Response  ${info.duration}ms")
+            lines.push("Request  ${info.bytes} bytes")
+        } else { lines.push(if s.started is .None { "Response interrupted" } else { "Receiving response…" }) }
+    } else { lines.push("No response yet") }
+    lines
+}
+
+priv fn connection_info(s: Chat, endpoint: ApiEndpoint, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let host = if (try http.parse_url(endpoint.base)).ok() is .Some(url) { terminal.sanitize(url.host) } else { "" }
+    let lines = response_lines(s,host)
+    let width = 0u64
+    for line in lines { width = std.num.max(width,std.text.str_width(line)+4) }
+    width = std.num.min(s.width,width)
+    let height = std.num.min(s.height.saturating_sub(2),lines.len()+2)
+    if width < 4 || height < 3 { return }
+    let bottom = if s.frame.input >= height { s.frame.input } else { s.height-2 }
+    v.request_redraw_at(s.show_connection)
+    v.overlay("connection",anchor: .Absolute,offset_x: (s.width-width).to_i16(),offset_y: (bottom-height).to_i16(),
+        width: .Fixed { cells: width.to_u16() },height: .Fixed { cells: height.to_u16() },background: t.raised,backdrop: false) { mut v =>
+        v.text("┌${"─".repeat(width-2)}┐",foreground: t.border)
+        for i in 0..height-2 {
+            v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
+                v.text("│",foreground: t.border)
+                v.text_untrusted(lines[i],width: .Fill,foreground: if i == 0 { t.accent.foreground } else { t.text.foreground },bold: i == 0)
+                v.text("│",foreground: t.border)
+            }
+        }
+        v.text("└${"─".repeat(width-2)}┘",foreground: t.border)
+    }
+}
+
 priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let f = s.frame
     let label = if s.feed.search is .Some(_) { "/" } else if !s.notebook { "▸" } else if s.composer.active is .Some(i) { "${provider_label(r.modes[i])} ▾" }
@@ -213,11 +346,28 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
         else if !s.composer.diagnostic.is_empty() { " Ctrl+Enter force · ${single(s.composer.diagnostic)} " }
         else if s.composer.waiting { " Checking before run… " }
         else if s.composer.check is .Some(_) { " ▸ Run cell · Checking… " } else { " ▸ Run cell " }
-    } else if s.started is .Some(start) { " • ${single(s.activity)}  ${v.now().saturating_sub(start)/1_000_000_000}s · Esc stop " } else { "" }
+    } else { "" }
     let protocol = if s.http { "http2" } else { "ws" }
     let latency = if s.latency is .Some(ms) { "$ms" } else { "—" }
     let badge = if f.width >= 24 { " • $protocol ${latency}ms " } else { "" }
+    if draw_rate(mut s.paints, v.now()) is .Some(rate) {
+        let detail = "· $rate fps "
+        if std.text.str_width(badge)+std.text.str_width(detail)+20 <= f.width {
+            badge.push(detail)
+            v.request_redraw_at(v.now().saturating_add(1_000_000_000))
+        }
+    }
+    if !badge.is_empty() { s.frame.badge = f.x + f.width.saturating_sub(std.text.str_width(badge)+2) }
     let room = f.width.saturating_sub(std.text.str_width(badge)+4)
+    if hint.is_empty() && s.started is .Some(start) {
+        hint = " • ${single(s.activity)}"
+        let stop = if s.feed.search is .Some(_) { "Ctrl+C stop" } else { "Esc stop" }
+        for part in ["  ${v.now().saturating_sub(start)/1_000_000_000}s", " · ↓ ~${s.output_bytes/4} tokens", " · $stop"] {
+            if std.text.str_width(hint)+std.text.str_width(part) >= room { break }
+            hint.push(part)
+        }
+        hint.push(" ")
+    }
     let status = ui.tokens.fit(hint, room, .Right)
     let edge = tui.Style { foreground: t.border }
     v.rich(width: .Fill) { mut v =>

@@ -23,6 +23,9 @@ priv struct Chat {
     priv limits: Option<LimitsEditor> = .None
     priv http: bool = false
     priv latency: Option<u64> = .None
+    priv timing: Option<ResponseTiming> = .None
+    priv paints: std.VecDeque<u64> = std.VecDeque.new()
+    priv show_connection: u64 = 0
     priv api: bool = false
     priv width: u64 = 80
     priv height: u64 = 24
@@ -61,6 +64,7 @@ priv struct Chat {
     priv files: Vec<Candidate> = []
     priv menu: PromptMenu = PromptMenu {}
     priv commands: Map<str, str> = Map.new()
+    priv queue_hits: Vec<QueueHit> = []
     priv followups: std.VecDeque<str> = std.VecDeque.new()
     priv copy: Option<str> = .None
     priv notice: str = ""
@@ -79,7 +83,7 @@ priv struct Chat {
     priv live: bool = false
     priv preview: str = ""
     priv activity: str = ""
-    priv streaming: Option<bool> = .None
+    priv output_bytes: u64 = 0
 }
 
 priv fn decide(home: str, root: str, trusted: bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -303,9 +307,9 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
     let prompt = EditorPrompt { text: text.clone(), images: [] }
     launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
     feed_prompt(mut s.feed, text)
-    s.latency = .None
     s.started = .Some(std.sys.Clock.now())
     s.activity = "Thinking"
+    s.output_bytes = 0
     s.notice = ""
     true
 }
@@ -347,8 +351,8 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         show_inspector(mut e, mut s, page) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/help" {
         s.notice = ""
+        end_stream(mut s.feed)
         s.feed.lines.push(.Help)
-        s.streaming = .None
         s.feed.scroll = 0
     } else if text == "/usage" && s.started is .Some(_) {
         let m = metadata(child_path(e.defaults.home, "sessions"), s.sid) ?? { s.notice = "Session unavailable"; return .Redraw }
@@ -393,6 +397,11 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.show_connection != 0 && ev is .Key { code, kind: terminal.KEY_PRESS, .. } && code == terminal.KEY_ESCAPE {
+        let showing = std.sys.Clock.now() < s.show_connection
+        s.show_connection = 0
+        if showing { return .Redraw }
+    }
     if s.limits is .Some(_) { limits_key(mut e,mut s,ev); return .Redraw }
     let click = s.drag is .Some(_) && ev is .Mouse { kind: terminal.MOUSE_RELEASE, button: 0, .. }
     if drag_event(mut s, ev) { return .Redraw }
@@ -445,6 +454,16 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
     if s.processes.open && process_mouse(mut s.processes,ev) { return .Redraw }
     if s.transcript is .Some(_) || s.processes.open {
+        if s.transcript is .Some(page) && page.back is .Some(i) {
+            if tab_event(s.tabs,i,s.sheets.len(),ev) is .Some(next) && next < s.sheets.len() {
+                if next != i { code_history(mut e,mut s,next,true) catch { std.sys.IoError { path,.. } => s.notice = path } }
+                return .Redraw
+            }
+            if ev is .Mouse { kind: terminal.MOUSE_PRESS,button: 0,col,row,.. } && col < 16 && row == (if page.history_tabs { 2 } else { 1 }) {
+                context_key(mut e,mut s,terminal.KEY_ESCAPE)
+                return .Redraw
+            }
+        }
         if s.transcript.take() is .Some(doc) {
             let pane = doc
             let handled = inspector_mouse(mut pane,ev)
@@ -495,6 +514,11 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             let f = s.frame
             let x = col.to_u64()
             let y = row.to_u64()
+            if s.started is .Some(_) && queue_action(mut e,mut s,x,y) { return .Redraw }
+            if y == f.input && f.badge > 0 && x >= f.badge && x+2 < f.x+f.width {
+                s.show_connection = std.sys.Clock.now().saturating_add(6_000_000_000)
+                return .Redraw
+            }
             let bottom = f.input + 1 + f.lines + 2*f.inset
             if y == bottom && f.send > 0 {
                 if x >= f.x+3 && x < f.x+3+f.mode && s.started is .None {
@@ -730,6 +754,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
                 action
             },
             { mut state, mut grid =>
+                completed_draw(mut state.chat.paints, std.sys.Clock.now())
                 paint_drag(mut state.chat, mut grid, depth)
                 if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text); true } else { false }
             },

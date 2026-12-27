@@ -143,21 +143,21 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
     let gap = " ".repeat(width.saturating_sub(head.len()+std.text.str_width(stats)+1))
     let headings = ProcessLine { name: "Session / Command / PID",state: "State",elapsed: "Elapsed",cpu: "CPU",ram: "RAM",task: "" }
     v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
-        v.row(width: .Fill,height: .Fixed { cells: 1 },background: t.raised) { mut v =>
-            v.text(" Processes  ",foreground: t.title.foreground,bold: true)
-            v.text(" All ",foreground: if page.active { t.quiet.foreground } else { t.accent.foreground },underline: !page.active)
-            v.text(" Active ",foreground: if page.active { t.accent.foreground } else { t.quiet.foreground },underline: page.active)
+        v.row(width: .Fill,height: .Fixed { cells: 1 },background: t.base) { mut v =>
+            v.text(" Processes  ",foreground: t.quiet.foreground,bold: true)
+            v.text(" All ",foreground: t.quiet.foreground,background: if page.active { t.base } else { t.accent.foreground },bold: true,underline: page.active)
+            v.text(" Active ",foreground: t.quiet.foreground,background: if page.active { t.accent.foreground } else { t.base },bold: true,underline: !page.active)
             if width >= 78 {
                 v.text("  ")
                 let labels = [" Recent "," CPU "," RAM"]
                 for i in 0..3 {
                     let name = labels[i]
-                    v.text(name,foreground: if order == i { t.accent.foreground } else { t.quiet.foreground },underline: i == order)
+                    v.text(name,foreground: t.quiet.foreground,background: if order == i { t.accent.foreground } else { t.base },bold: true,underline: order != i)
                 }
             }
-            v.text("$gap$stats",foreground: t.quiet.foreground)
+            v.text("$gap$stats",foreground: t.quiet.foreground,bold: true)
         }
-        v.text(process_table(headings,width.saturating_sub(1)),foreground: t.quiet.foreground)
+        v.text(process_table(headings,width.saturating_sub(1)),width: .Fill,foreground: t.quiet.foreground,background: t.raised)
         v.col(width: .Fill,height: .Fill,clip: true) { mut v =>
             if lines.is_empty() {
                 let empty = if page.active { "No active commands in this instance" } else { "No recorded commands" }

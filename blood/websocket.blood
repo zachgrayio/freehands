@@ -206,6 +206,7 @@ priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: Ap
 priv fn receive_update(mut state: StreamState, frame: std.json.Value, plan: bool, jobs: Jobs,
     mut socket_state: SocketState, quiet: bool, mut deadline: u64) -> Update needs { std.sys.Clock } fails { ModelError } {
     let initial = state.first
+    first_response(mut socket_state,jobs,quiet,false)?
     socket_state.received = true
     let kind = field(frame, "type")
     if initial && plan && socket_state.steer is .None && !socket_state.steered &&

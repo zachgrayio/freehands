@@ -2,6 +2,7 @@
 
 import argparse
 import codecs
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -13,8 +14,11 @@ import struct
 import subprocess
 import tempfile
 import termios
+from threading import Event, Thread
+from time import monotonic
 
 import pyte
+from wcwidth import wcswidth
 
 
 # Blood uses DECSTBM with SU/SD to move already drawn rows. Ignoring SU
@@ -62,7 +66,7 @@ CASES = {
     "themes": ["/theme\r"],
     "diff": ["/diff\r"],
     "copy": ["/copy\r"],
-    "history": ["\x1b[17~"],
+    "limits": ["\x1b[17~"],
     "peers": ["\x1bOQ"],
     "warnings": ["\x1b[15~"],
     "search": ["\x1bOS", "median"],
@@ -75,8 +79,13 @@ CASES = {
     "sheet_sql": ["/code\r", "\x1b2"],
     "context_json": ["/context\r", "\x1bOQ"],
     "processes_active": ["/subprocesses\r", "a"],
+    "recorded_processes": ["/subprocesses\r"],
+    "recorded_children": [
+        ("Collect samples", "Processes (2)"),
+        ("Processes (2)", "aggregate"),
+    ],
     "classic": ["/notebook\r"],
-    "files": ["@"],
+    "files": ["@lat"],
     "multiline": ["\x1b[200~line one\nline two\x1b[201~"],
     "effort": ["/effort\r"],
     "quit": ["\x03"],
@@ -89,12 +98,116 @@ CASES = {
     "usage": ["/usage\r"],
     "skills": ["/skills\r"],
     "mcp": ["/mcp\r"],
+    "settings_text": ["/settings\r", DOWN * 2 + "\r", "4"],
+    "settings_discard": ["/settings\r", DOWN * 2 + "\r", "4\r", "\x1b"],
+    "settings_map": ["/settings\r", DOWN * 9 + "\r"],
+    "context_delete": ["/context\r", "\x1b[3~"],
+    "context_instructions": ["/context\r", "\x1b[H"],
+    "worktree_create": ["/worktree\r", "\r", "experiment"],
+    "worktree_invalid": ["/worktree\r", "\r", "bad..branch\r"],
+    "sheet_draft": ["/code\r", "latency_ms = 42"],
+    "sheet_error": ["/code\r", "value = 42 // 0", ("Run cell", "draft retained")],
+    "sheet_table": [
+        "/code\r",
+        "\x1b2",
+        "select 'east' as region, 39 as p50 union all select 'west', 45",
+        ("Run cell", "1–2/2 rows"),
+    ],
 }
+# Actions after a successful cell use the same worker, not fabricated output.
+CELL = ["/code\r", "latency_ms = 6 * 7", ("Run cell", "int = 42")]
+CASES.update(
+    {
+        "sheet_binding": CELL,
+        "sheet_fold": [*CELL, ("You  ", "▸ [1]")],
+        "sheet_pop": [*CELL, ("Pop", "Pop last cell?")],
+        "sheet_history": [*CELL, "next_value = 7", "\x1b[17~"],
+        "dock_binding": [*CELL, "\x1b"],
+        "dock_cells": [*CELL, "\x1b", ("Cells", "")],
+    }
+)
+LIVE = {
+    "waiting": [],
+    "streaming": [],
+    "queued": ["compare by hour\r", "keep this draft"],
+    "busy_context": ["/context\r"],
+    "timings": [("ws ", "First WS event")],
+    "tool_tree": [],
+    "tool_expanded": [("Calculate latency", "")],
+    "tool_group": ["/notebook\r"],
+}
+CASES.update({key: ["Recheck the numbers\r", *steps] for key, steps in LIVE.items()})
 
 
-def seed(home, cwd, trust):
+@contextmanager
+def fixture(name):
+    if name not in LIVE:
+        yield "http://127.0.0.1:1/v1"
+        return
+    from websockets.sync.server import serve
+
+    stop = Event()
+
+    def handle(ws):
+        def emit(kind, **data):
+            ws.send(json.dumps(dict(type=kind, **data)))
+
+        def complete(key, item):
+            emit(
+                "response.completed",
+                response=dict(
+                    id=key,
+                    output=[item],
+                    usage=dict(input_tokens=1600, output_tokens=12),
+                ),
+            )
+
+        ws.recv()
+        if name.startswith("tool_"):
+            args = dict(
+                action="eval",
+                description="Calculate latency",
+                code="latency_ms = 6 * 7\nprint(latency_ms)",
+            )
+            complete(
+                "cell",
+                dict(
+                    type="function_call",
+                    name="starlark",
+                    call_id="c1",
+                    arguments=json.dumps(args),
+                ),
+            )
+            ws.recv()
+        if name != "waiting":
+            text = "The median remains 42 ms.\n\nMore detail follows.\n"
+            emit("response.created", response=dict(id="result", output=[]))
+            emit("response.output_text.delta", delta=text)
+            if name == "timings" or name.startswith("tool_"):
+                complete(
+                    "result",
+                    dict(
+                        type="message",
+                        role="assistant",
+                        content=[dict(type="output_text", text=text)],
+                    ),
+                )
+        stop.wait()
+
+    with serve(handle, "127.0.0.1", 0, compression=None, close_timeout=1) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.socket.getsockname()[1]}/v1"
+        finally:
+            stop.set()
+            server.shutdown()
+            thread.join()
+
+
+def seed(home, cwd, name):
     config = {"theme": "midnight"}
-    if trust:
+    if name != "trust":
         config["projects"] = {str(cwd): "trusted"}
     (home / "config.json").write_text(json.dumps(config))
     sid = "e1e434db-b2d2-4434-8ac3-b36a2b5b058e"
@@ -130,10 +243,57 @@ def seed(home, cwd, trust):
             )
     for file in ["last_good.json", "transcript.json"]:
         (session / file).write_text(json.dumps(dict(items=items)))
-    (session / "events.jsonl").write_text("")
+    events = []
+    if name.startswith("recorded_"):
+        # Same resource join as replay_joins_reversed_samples_by_output_file.
+        # No processes or commands are started to create these fixtures.
+        call = dict(
+            command="echo samples",
+            output_file="sample.txt",
+            exit_code=0,
+            duration_s=0.3,
+        )
+        members = [
+            dict(
+                pid=pid,
+                created=pid,
+                parent=parent,
+                image=image,
+                bytes=512,
+                command="not-for-display",
+                running=False,
+            )
+            for pid, parent, image in [(77, None, "collect"), (78, 77, "aggregate")]
+        ]
+        events = [
+            dict(
+                ts=timestamp,
+                kind="resources",
+                data=dict(**call, cpu=0.5, ram=2, members=members),
+            ),
+            dict(ts=timestamp, kind="tool_call", data=call),
+        ]
+        with (session / "journal.jsonl").open("a") as file:
+            print(
+                json.dumps(
+                    dict(
+                        role="tool",
+                        ts=timestamp,
+                        tool="bash",
+                        command=call["command"],
+                        output="samples\n[eval 0]",
+                        exit=0,
+                        text="Collect samples · exit 0 · 0.3s",
+                    )
+                ),
+                file=file,
+            )
+    (session / "events.jsonl").write_text(
+        "".join(json.dumps(event) + "\n" for event in events)
+    )
 
 
-def capture(binary, home, cwd, name, width, height, out):
+def capture(binary, home, cwd, name, width, height, out, endpoint):
     args = [
         binary,
         "--auth",
@@ -142,7 +302,7 @@ def capture(binary, home, cwd, name, width, height, out):
         "gpt-5.4",
         "tui",
         "--auto-providers",
-        "starlark,sql",
+        "starlark,sql,bash" if name.startswith("recorded_") else "starlark,sql",
     ]
     if name == "resume":
         args += ["--resume"]
@@ -157,7 +317,7 @@ def capture(binary, home, cwd, name, width, height, out):
         FREEHANDS_HOME=str(home),
         FREEHANDS_IMAGES="blocks",
         OPENAI_API_KEY="fixture",
-        OPENAI_BASE_URL="http://127.0.0.1:1/v1",
+        OPENAI_BASE_URL=endpoint,
     )
     master, slave = pty.openpty()
 
@@ -171,11 +331,21 @@ def capture(binary, home, cwd, name, width, height, out):
     decode = codecs.getincrementaldecoder("utf8")()
     raw = bytearray()
 
-    def record():
+    def record(expected=""):
         # A quiet period samples the view; the CI test, not this recorder,
         # synchronizes on specific rendered cells.
         start = len(raw)
-        while select.select([master], [], [], 0.15 if len(raw) > start else 2)[0]:
+        # A busy spinner may never become quiet. Stop once a complete
+        # frame with the requested marker has settled, or fail explicitly.
+        deadline = monotonic() + 8
+        first = None
+        while monotonic() < deadline:
+            if first is not None and monotonic() - first > 0.3:
+                break
+            if not select.select([master], [], [], 0.15 if first else 2)[0]:
+                if expected and first is None:
+                    continue
+                break
             try:
                 chunk = os.read(master, 65536)
             except OSError:
@@ -184,8 +354,25 @@ def capture(binary, home, cwd, name, width, height, out):
                 break
             raw.extend(chunk)
             stream.feed(decode.decode(chunk))
+            if first is None and (
+                not expected or expected in "\n".join(screen.display)
+            ):
+                first = monotonic()
             if len(raw) - start > 2**20:
                 break
+        if expected and expected not in "\n".join(screen.display):
+            raise RuntimeError(
+                f"{binary} {name} missing {expected!r}:\n" + "\n".join(screen.display)
+            )
+
+    def click(label):
+        for y, row in enumerate(screen.display, 1):
+            if label in row:
+                x = wcswidth(row[: row.index(label)]) + 1
+                return f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"
+        raise RuntimeError(
+            f"{binary} {name} cannot click {label!r}:\n" + "\n".join(screen.display)
+        )
 
     proc = subprocess.Popen(
         args,
@@ -202,9 +389,28 @@ def capture(binary, home, cwd, name, width, height, out):
         if b"\x1b[c" in raw:
             os.write(master, b"\x1b[?1;2c")
             record()
-        for key in CASES[name]:
+        for i, key in enumerate(CASES[name]):
+            expected = ""
+            if i == 0 and key == "/settings\r":
+                expected = "Fields ·"
+            if i == 0 and key == "/code\r":
+                expected = "Run cell"
+            if isinstance(key, tuple):
+                label, expected = key
+                key = click(label)
+            if name in LIVE and i == 0:
+                if name.startswith("tool_") or name == "timings":
+                    expected = "Worked for"
+                elif name != "waiting":
+                    expected = "median remains"
             os.write(master, key.encode())
-            record()
+            record(expected)
+        if name.startswith("recorded_") and "not-for-display" in "\n".join(
+            screen.display
+        ):
+            raise RuntimeError(
+                "recorded command arguments leaked into the session frame"
+            )
         if proc.poll() is not None or not any(row.strip() for row in screen.display):
             raise RuntimeError(
                 f"{binary} exited or failed to paint {name}: {raw[-300:]!r}"
@@ -243,6 +449,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fh-ui-") as root:
         cwd = Path(root) / "air_quality"
         cwd.mkdir()
+        (cwd / "latency.csv").write_text("region,p50\neast,39\nwest,45\n")
         subprocess.run(["git", "init", "-qb", "main"], cwd=cwd, check=True)
         for size in opts.sizes.split(","):
             w, h = map(int, size.split("x"))
@@ -254,18 +461,20 @@ def main():
                     home = Path(root) / "profile"
                     home.mkdir()
                     try:
-                        seed(home, cwd, name != "trust")
-                        frames.append(
-                            capture(
-                                getattr(opts, host).absolute(),
-                                home,
-                                cwd,
-                                name,
-                                w,
-                                h,
-                                opts.output / host / size,
+                        seed(home, cwd, name)
+                        with fixture(name) as endpoint:
+                            frames.append(
+                                capture(
+                                    getattr(opts, host).absolute(),
+                                    home,
+                                    cwd,
+                                    name,
+                                    w,
+                                    h,
+                                    opts.output / host / size,
+                                    endpoint,
+                                )
                             )
-                        )
                     finally:
                         shutil.rmtree(home)
                 pairs = [(a, b) for lines in zip(*frames) for a, b in zip(*lines)]

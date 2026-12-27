@@ -18,6 +18,7 @@ priv struct ChatFrame {
     priv priority: u64 = 0
     priv mode: u64 = 0
     priv context: u64 = 0
+    priv badge: u64 = 0
 }
 
 priv fn chat_bounds(cols: u64, height: u64, lines: u64, queue: u64, help: bool) -> ChatFrame {

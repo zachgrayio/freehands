@@ -2,7 +2,7 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Help, Command { text: str }, Resume { caption: str }, Notice { text: str }, Answer { text: str, body: Body }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Worked { duration: str }, Command { text: str }, Resume { caption: str }, Notice { text: str }, Answer { text: str, body: Body, starts: Vec<u64> }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv resources: Option<ProcessReport> = .None
@@ -28,6 +28,7 @@ priv struct FeedCell {
 priv enum Disclosure { Processes, Grid(GridHit), Patch, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
+    priv stream: MarkdownStream = MarkdownStream {}
     priv reflow: bool = true
     priv cache: FeedCache = FeedCache {}
     priv gallery: Gallery = Gallery {}
@@ -79,16 +80,69 @@ priv fn feed_push(mut f: ChatFeed, text: str) {
 priv fn feed_answer(mut f: ChatFeed, text: str) {
     feed_finish(mut f)
     f.dirty_messages.push(f.lines.len())
-    f.lines.push(.Answer { text: text.clone(), body: Body {} })
+    f.lines.push(.Answer { text: text.clone(), body: Body {}, starts: [] })
 }
 
-priv fn feed_append(mut f: ChatFeed, delta: str) {
+/// chat/feed/mod.rs::delta. A partial table or fence must not churn the
+/// viewport or become an interactive image. Keep one raw answer for copy
+/// and search; each complete block starts a new rail in its display.
+priv struct MarkdownStream {
+    priv partial: str = ""
+    priv block: str = ""
+    priv fence: u64 = 0
+    priv marker: u8 = 0
+    priv active: bool = false
+}
+
+priv fn flush_stream(mut f: ChatFeed) {
+    let block = std.mem.replace(mut f.stream.block, "")
+    if !f.stream.active {
+        if block.trim_view().is_empty() { return }
+        feed_answer(mut f,terminal.sanitize(block))
+        f.stream.active = true
+    } else { feed_append(mut f, terminal.sanitize(block), !block.trim_view().is_empty()) }
+}
+
+priv fn end_stream(mut f: ChatFeed) {
+    let rest = std.mem.replace(mut f.stream.partial, "")
+    f.stream.block.push(rest)
+    if !f.stream.block.is_empty() { flush_stream(mut f) }
+    f.stream = MarkdownStream {}
+}
+
+priv fn feed_delta(mut f: ChatFeed, delta: str) {
+    let start = 0u64
+    for i in 0..delta.len() {
+        if delta.byte(i) != 10 { continue }
+        f.stream.partial.push(delta[start..i+1])
+        start = i+1
+        let line = std.mem.replace(mut f.stream.partial, "")
+        f.stream.block.push(line)
+        let text = line.trim_view()
+        if f.stream.fence > 0 {
+            if text.len() < f.stream.fence { continue }
+            let count = 0u64
+            while count < text.len() && text.byte(count) == f.stream.marker { count += 1 }
+            if count != text.len() { continue }
+            f.stream.fence = 0
+            flush_stream(mut f)
+        } else if text.is_empty() { flush_stream(mut f) }
+        else if text.starts_with("~~~") || text.starts_with("```") {
+            f.stream.marker = text.byte(0)
+            while f.stream.fence < text.len() && text.byte(f.stream.fence) == f.stream.marker { f.stream.fence += 1 }
+        }
+    }
+    if start < delta.len() { f.stream.partial.push(delta[start..delta.len()]) }
+}
+
+priv fn feed_append(mut f: ChatFeed, delta: str, section: bool = false) {
     let last = f.lines.pop() ?? return
     match move last {
-        .Answer { text, .. } => {
+        .Answer { text, starts, .. } => {
+            if section { starts.push(text.len()) }
             text.push(delta)
             if f.dirty_messages.is_empty() || f.dirty_messages[f.dirty_messages.len()-1] != f.lines.len() { f.dirty_messages.push(f.lines.len()) }
-            f.lines.push(.Answer { text, body: Body {} })
+            f.lines.push(.Answer { text, body: Body {}, starts })
         }
         other => f.lines.push(other)
     }
@@ -146,7 +200,7 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
         f.reflow = true
         let _ = (try f.running.swap_remove(j)).ok()
         let (body, isolated) = cell_body(output)
-        f.cells[index].body = body
+        f.cells[index].body = body.trim_end().clone()
         f.cells[index].isolated = isolated
         f.cells[index].title = single(summary)
         if f.cells[index].group is .Some(_) { f.cells[index].label = feed_label(summary) }
@@ -248,11 +302,11 @@ priv fn prepare_messages(mut f: ChatFeed, from: u64 = 0) {
         let index = f.dirty_messages[i]
         let old = std.mem.replace(mut f.lines[index], .Help)
         f.lines[index] = match move old {
-            .Answer { text, .. } => {
-                let body = markdown_body(text)
+            .Answer { text, starts, .. } => {
+                let body = markdown_body(text,starts)
                 mark_files(mut body, f.project)
                 bind_media(mut f.gallery, mut body, index)
-                .Answer { text, body }
+                .Answer { text, body, starts }
             }
             .Prompt { text, .. } => .Prompt { text, body: literal_body(text, f.project) }
             .Text { text, .. } => .Text { text, body: literal_body(text, f.project) }
@@ -300,6 +354,10 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
                 rows.push("")
                 rows.push("$label${"─".repeat(width.saturating_sub(std.text.str_width(label)))}")
                 rows.push("")
+            }
+            .Worked { duration } => {
+                rows.push(" │")
+                rows.push(" ╰─ ✓ Worked for $duration")
             }
             .Notice { text } => {
                 let at = rows.len()

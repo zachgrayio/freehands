@@ -200,7 +200,7 @@ priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<str>)
         let mark = if i == menu.selected { "›" } else { " " }
         let line = " $mark ${menu.choices[i]}"
         if width >= 40 && i < menu.descriptions.len() {
-            line.push(" ".repeat(19u64.saturating_sub(std.text.str_width(line))))
+            line.push(" ".repeat(std.num.max(1u64, 19u64.saturating_sub(std.text.str_width(line)))))
             line.push(menu.descriptions[i])
         }
         rows.push(line)

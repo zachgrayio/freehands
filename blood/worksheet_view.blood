@@ -117,6 +117,90 @@ priv fn sheet_hit(b: SheetButtons, y: u64, x: u64) -> SheetButton {
     .Other
 }
 
+/// Cache by cell identity (the preview itself), width and table page. Actions
+/// stay block-relative until paint: a pop, eviction or fold can shift every row.
+priv struct SheetBlock {
+    priv width: u64 = 0
+    priv page: GridPage = GridPage {}
+    priv lines: Vec<str> = []
+    priv hits: Vec<GridHit> = []
+}
+
+priv fn measure_cell(mut c: CellPreview, width: u64) -> bool {
+    if c.folded || c.rendered.width == width && c.rendered.page == c.grid { return false }
+    let n = std.num.max(1u64,width.saturating_sub(4))
+    let block = SheetBlock { width, page: c.grid }
+    chat_tail(c.code,n,mut block.lines)
+    if n >= 12 && c.table is .Some(table) {
+        let visible = if c.grid_rows.is_empty() { table.rows.view_of() } else { c.grid_rows.view_of() }
+        let base = block.lines.len()
+        grid_lines(table,c.grid,visible,n,0,false,mut block.lines,mut block.hits)
+        for j in base..block.lines.len() { block.lines[j] = "   ${block.lines[j]}" }
+        for j in 0..base { block.lines[j] = "     ${block.lines[j]}" }
+    } else {
+        if !c.output.is_empty() { block.lines.push(""); chat_tail(c.output,n,mut block.lines) }
+        for j in 0..block.lines.len() { block.lines[j] = "     ${block.lines[j]}" }
+    }
+    block.lines.push("")
+    c.rendered = move block
+    true
+}
+
+priv fn fold_sheet(mut b: Sheet, y: u64, x: u64) -> bool {
+    if x < b.buttons.left || x >= b.buttons.right.saturating_sub(b.buttons.env) { return false }
+    for (row,i) in b.headers {
+        if row == y && i < b.cells.len() {
+            b.cells[i].folded = !b.cells[i].folded
+            b.headers.clear()
+            b.grid_hits.clear()
+            return true
+        }
+    }
+    false
+}
+
+/// Match notebook/panes.rs: measure backwards through one viewport of
+/// overscan. Never produce strings or hit regions for offscreen history.
+priv fn sheet_window(mut b: Sheet, width: u64, y: u64, persistent: bool, mut lines: Vec<str>) {
+    b.measured = 0
+    b.grid_hits.clear()
+    b.headers.clear()
+    let start = b.cells.len()
+    let height = 0u64
+    let goal = b.offset.saturating_add(b.page + std.num.max(b.page,3u64))
+    while start > 0 && height <= goal {
+        start -= 1
+        if measure_cell(mut b.cells[start],width) { b.measured += 1 }
+        height += 1 + if b.cells[start].folded { 0u64 } else { b.cells[start].rendered.lines.len() }
+    }
+    b.offset = std.num.min(b.offset,height.saturating_sub(b.page))
+    let first = height.saturating_sub(b.offset+b.page)
+    let last = height-b.offset
+    let top = 0u64
+    for i in start..b.cells.len() {
+        if top >= last { break }
+        let c = b.cells[i]
+        if top >= first {
+            b.headers.push((y+top-first,i))
+            let mark = if c.folded { "▸" } else { "▾" }
+            let label = if !persistent && !c.failed { "Latest command" } else { c.label.clone() }
+            lines.push("  $mark $label  ${c.who}  ${c.elapsed_ms} ms")
+        }
+        top += 1
+        if c.folded { continue }
+        let end = std.num.min(c.rendered.lines.len(),last-top)
+        let skip = first.saturating_sub(top)
+        if skip < end {
+            for j in skip..end { lines.push(c.rendered.lines[j].clone()) }
+            for hit in c.rendered.hits {
+                if hit.line < skip || hit.line >= end { continue }
+                b.grid_hits.push(GridHit { cell: i, line: y+top+hit.line-first, left: hit.left+3, right: hit.right+3, action: hit.action })
+            }
+        }
+        top += c.rendered.lines.len()
+    }
+}
+
 priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, active: u64, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
     b.cols = v.width().to_u64()
@@ -156,32 +240,9 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
             lines.push("  F6 opens saved commands and output.")
         }
     }
-    for i in 0..b.cells.len() {
-        let c = b.cells[i]
-        lines.push("  ${c.label}")
-        let cursor = 0u64
-        while cursor <= c.code.len() {
-            let line = ui.tokens.next_wrapped_line(c.code, std.num.max(1u64, width.saturating_sub(2)), mut cursor)
-            lines.push("  › ${c.code[line.start..line.end]}")
-        }
-        if c.table is .Some(table) {
-            let visible = if c.grid_rows.is_empty() { table.rows.view_of() } else { c.grid_rows.view_of() }
-            grid_lines(table, c.grid, visible, width, i, false, mut lines, mut b.grid_hits)
-        }
-        else {
-            let start = lines.len()
-            chat_tail(c.output, width, mut lines)
-            for j in start..lines.len() { lines[j] = "  ${lines[j]}" }
-        }
-        lines.push("")
-    }
-    b.offset = std.num.min(b.offset, lines.len().saturating_sub(b.page))
-    let last = if offline { std.num.min(b.page, lines.len()) } else { lines.len() - b.offset }
-    let first = last.saturating_sub(b.page)
-    b.grid_hits.retain(|hit| hit.line >= first && hit.line < last)
-    for i in 0..b.grid_hits.len() {
-        b.grid_hits[i].line = b.grid_hits[i].line - first + if tabs.is_empty() { 2u64 } else { 3u64 }
-    }
+    if !b.cells.is_empty() { sheet_window(mut b,width,if tabs.is_empty() { 2u64 } else { 3u64 },p.capabilities.persistent,mut lines) }
+    let first = 0u64
+    let last = std.num.min(b.page,lines.len())
     let status = if !p.capabilities.persistent { "Stateless" }
         else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
         else if offline { "Saved · offline" } else { "Ready" }
@@ -230,6 +291,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
                 let filter = if b.filtering { "$query█" } else if query.is_empty() { "Filter bindings…" } else { query }
                 let rows: Vec<str> = []
                 binding_rows(b.bindings,query.lower(),mut rows)
+                for j in 0..rows.len() { if rows[j].starts_with(" ") { rows[j] = rows[j][1..rows[j].len()].clone() } }
                 if rows.is_empty() {
                     if offline { rows.push("  Saved results only.");rows.push("  Bindings do not survive");rows.push("  a restart.") }
                     else if query.is_empty() { rows.push(" No bindings yet") } else { rows.push("  No matches") }
@@ -244,7 +306,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
                 }
             }
         }
-        v.text_untrusted(hint,foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
+        v.text_untrusted(if hint.starts_with(" ") { hint } else { "$space$hint" },foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
         v.text("${space}╭$rule╮",foreground: t.border)
         if inset > 0 { v.text("${space}│$filler│",foreground: t.border) }
         v.row(width: .Fill,height: .Fixed { cells: h.to_u16() }) { mut v =>

@@ -24,10 +24,9 @@ priv fn receive_cell(mut s: Chat, move result: SheetResult) {
 priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
-    if s.latency is .None && s.started is .Some(start) && (msg is .Text { .. } || msg is .Tool { .. } || msg is .Usage { .. }) {
-        s.latency = .Some(std.sys.Clock.now().saturating_sub(start)/1_000_000)
-    }
     match move msg {
+        .FirstResponse { ms, http } => { s.latency = .Some(ms); s.timing = .None; s.http = http }
+        .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
         .Frame { .. } => return .None
         .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
         .Verified { stage, error, result } => return finish_check(mut e, mut s, stage, error, move result)
@@ -59,23 +58,23 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             for item in move patches { s.deferred.push(move item) }
             if s.started is .None { flush_peer_changes(e, mut s) }
         }
-        .Line { text } => { feed_push(mut s.feed, text); s.streaming = .None }
+        .Line { text } => { end_stream(mut s.feed); feed_push(mut s.feed, text) }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
-        .Steered { text } => { feed_prompt(mut s.feed, text); s.streaming = .None; s.notice = "" }
+        .Steered { text } => { end_stream(mut s.feed); feed_prompt(mut s.feed, text); s.notice = "" }
         .Text { text, thought } => {
             if thought {
                 if !s.thinking { return .None }
                 s.activity = preview_chars(single(text), 100)
                 return .Redraw
             }
+            s.output_bytes += text.len()
             s.activity = "Writing"
-            if s.streaming != .Some(false) { feed_answer(mut s.feed, ""); s.streaming = .Some(false) }
-            feed_append(mut s.feed, text)
+            feed_delta(mut s.feed,text)
         }
         .Tool { id, mode, title, code } => {
+            end_stream(mut s.feed)
             feed_start(mut s.feed, id, mode, title, code)
             s.activity = title
-            s.streaming = .None
         }
         .Preview { text } => s.preview = text
         .Foreground { sample } => {
@@ -125,13 +124,14 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
             let direct = s.direct.take()
             if direct is .Some(request) && request.result is .Some(result) { publish_cell(mut s, result.clone()) }
+            end_stream(mut s.feed)
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             for update in updates { feed_git(mut s.feed, update) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
             let failed = stopped || !error.is_empty()
             s.outcome = if stopped { .Idle } else if failed { .Error } else { .Done }
-            let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
+            let tenths = (std.sys.Clock.now().saturating_sub(s.started ?? 0)+50_000_000) / 100_000_000
             if direct is .Some(request) {
                 if request.in_chat {
                     if failed {
@@ -140,12 +140,12 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
                     } else { s.sheets[request.index].chat_code.clear() }
                 } else { finish_user_cell(mut s.sheets[request.index], request.pop, error, stopped) }
             } else {
-                feed_push(mut s.feed, if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
+                if stopped || !error.is_empty() { feed_push(mut s.feed, if stopped { "Interrupted" } else { error }) }
+                else { s.feed.lines.push(.Worked { duration: "${tenths/10}.${tenths%10}s" }) }
             }
             s.started = .None
             s.stopping = false
             s.preview = ""
-            s.streaming = .None
             s.activity = ""
             s.live = false
             s.notice = ""
@@ -238,7 +238,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         s.undo = .Some(move page)
         return
     }
-    if s.worktree is .Some(picker) && picker.page != .Actions && s.worktree.take() is .Some(menu) {
+    if s.worktree is .Some(picker) && picker.page != .Actions && (picker.page != .Create || s.width < 48 || s.frame.input < 7) && s.worktree.take() is .Some(menu) {
         let p = menu
         draw_checkout(mut p, s.theme, mut v)
         s.worktree = .Some(p)
@@ -249,7 +249,14 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     if s.processes.open { draw_processes(mut s.processes, s.started is .Some(_), t, mut v); return }
     if s.transcript.take() is .Some(page) {
         let active = page
-        draw_context(mut active, s.started is .Some(_), t, mut v)
+        if active.back is .Some(i) && i < s.sheets.len() && s.sheets.len() == e.defaults.modes.modes.len() {
+            s.tabs = visible_tabs(s,e.defaults.modes,i,s.width,s.height)
+            active.history_tabs = !s.tabs.is_empty()
+            v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
+                draw_tabs(s.tabs,s.sheets.len(),i,t,mut v)
+                draw_context(mut active,s.started is .Some(_),t,mut v)
+            }
+        } else { draw_context(mut active, s.started is .Some(_), t, mut v) }
         s.transcript = .Some(active)
         return
     }
@@ -271,26 +278,15 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         }
         return
     }
-    let queue: Vec<str> = []
-    for i in s.followups.len().saturating_sub(3)..s.followups.len() {
-        let line = s.followups.get(i) ?? continue
-        let end = line.find("\n") ?? line.len()
-        queue.push("queued · ↳ ${line[0..end]}")
-    }
-    if s.started is .Some(_) {
-        e.priority.with_mutex(|mut q: Priority| {
-            for i in std.num.max(q.reserved, q.queue.len().saturating_sub(3))..q.queue.len() {
-                let line = q.queue.get(i) ?? continue
-                let end = line.find("\n") ?? line.len()
-                queue.push("next step · ↳ ${line[0..end]}")
-            }
-        })
-    }
-    if !queue.is_empty() { queue.push("") }
     let searching = s.feed.search is .Some(_)
+    let queue: Vec<QueuedRow> = []
+    if !searching && s.feed.selected is .None && s.started is .Some(_) && s.composer.active is .None {
+        e.priority.with_mutex(|mut q: Priority| { queue = queue_rows(s.followups,q) })
+    }
+    let reserved = if queue.is_empty() { 0u64 } else { queue.len()+1 }
     let lines = if searching { 1u64 } else if s.composer.active is .Some(i) { s.sheets[i].chat_code.line_count() } else { s.draft.line_count() }
     let help = !s.feed.lines.is_empty() && s.feed.lines[s.feed.lines.len()-1] is .Help
-    let frame = chat_bounds(s.width, s.height, lines, queue.len(), help)
+    let frame = chat_bounds(s.width, s.height, lines, reserved, help)
     let tray: Vec<str> = []
     if !searching && s.composer.active is .None {
         menu_rows(s.menu, frame.width, frame.available, mut tray)
@@ -362,6 +358,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                         else if marker < patches.len() && patches[marker].0 <= i {
                             if patches[marker].2 { t.ok.foreground } else { t.warn.foreground }
                         }
+                        else if text == " │" { t.border }
                         else if text.starts_with("› ") { t.link.foreground }
                         else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
                         else { t.text.foreground }
@@ -399,15 +396,16 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
             if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
         }
         v.col(width: .Fixed { cells: frame.width.to_u16() }, height: .Fill, clip: true) { mut v =>
-        for text in queue { v.text_untrusted(text, foreground: t.quiet.foreground) }
+        draw_followups(mut s,queue,t,mut v)
         for _ in 0..frame.gap { v.text("") }
         draw_input(mut s, e.defaults.modes, t, mut v)
         for line in tray {
             let selected = line.starts_with(" › ") || line.starts_with("› ")
             let bg = if selected { t.raised } else { t.base }
+            let instruction = line.ends_with("Esc close")
             let split = if frame.width >= 40 && line.len() >= 19 && (selected || line.starts_with("   /")) && boundary(line, 19) { 19u64 } else { line.len() }
             v.rich(width: .Fill, background: t.base) { mut v =>
-                v.span(line[0..split], tui.Style { foreground: if selected { t.accent.foreground } else { t.text.foreground }, bold: selected, background: bg })
+                v.span(line[0..split], tui.Style { foreground: if selected { t.accent.foreground } else if instruction { t.quiet.foreground } else { t.text.foreground }, bold: selected, background: bg })
                 if split < line.len() { v.span(line[split..line.len()], tui.Style { foreground: t.quiet.foreground, bold: selected, background: bg }) }
             }
         }
@@ -424,4 +422,5 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     if s.limits is .Some(page) { draw_limits(page,s.used,t,mut v); return }
     draw_ghost(s, e.defaults.modes, t, mut v)
     draw_input_menu(s.composer, e.defaults.modes, t, mut v)
+    if v.now() < s.show_connection { connection_info(s,e.defaults.endpoint,t,mut v) }
 }

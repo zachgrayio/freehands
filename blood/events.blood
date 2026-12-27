@@ -28,11 +28,23 @@ priv struct SocketState {
     priv parent: Option<Parent> = .None
     priv progress: bool = false
     priv received: bool = false
+    priv timing_started: bool = false
     priv completed: std.Set<str> = std.Set.new()
     priv opened: u64 = 0
     priv last: u64 = 0
     priv started: u64 = 0
     priv first: Option<u64> = .None
+}
+
+/// First transport event and first text delta are different clocks. The
+/// editor never receives console telemetry; a quiet summary doesn't replace
+/// the last user-visible timing either.
+priv fn first_response(mut state: SocketState, jobs: Jobs, quiet: bool, http: bool) needs { std.sys.Clock } fails { ModelError } {
+    if state.timing_started || quiet { return }
+    state.timing_started = true
+    if jobs.editor is .Some(u) && u.console {
+        emit_live(u, .FirstResponse { ms: std.sys.Clock.now().saturating_sub(state.started)/1_000_000, http })?
+    }
 }
 
 priv fn api_call(pool: PlanPool, mut conn: ResponseSocket, mut socket_state: SocketState, jobs: Jobs, r: Recording, body: str, parent: str, quiet: bool = false) -> Vec<Segment> needs { rustls.Native, std.sys.Dns,
@@ -42,6 +54,7 @@ priv fn api_call(pool: PlanPool, mut conn: ResponseSocket, mut socket_state: Soc
     socket_state.steered = socket_state.steer is .Some(_)
     socket_state.progress = false
     socket_state.received = false
+    socket_state.timing_started = false
     socket_state.started = now
     socket_state.first = .None
     let reused = socket_state.last != 0

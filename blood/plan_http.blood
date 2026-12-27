@@ -153,7 +153,11 @@ priv fn post_response(pool: PlanPool, url: http.Url, session: str, token: str, b
         }
         // Parsing and delivering a delta to an editor never holds the pool lock.
         let done = match move event {
-            .Headers { headers, end_stream, .. } => { post_headers(mut s, headers)?; end_stream }
+            .Headers { headers, end_stream, .. } => {
+                post_headers(mut s, headers)?
+                first_response(mut state,jobs,quiet,true)?
+                end_stream
+            }
             .Data { bytes, end_stream, .. } => {
                 if post_chunk(mut s, bytes.view_of(), jobs, mut state, quiet)? is .Some(segment) { return [segment] }
                 end_stream

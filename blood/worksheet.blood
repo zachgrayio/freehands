@@ -11,6 +11,9 @@ priv struct PendingCell {
 }
 priv struct SheetResult { priv id: str, priv title: str, priv output: str, priv cell: CellDisplay }
 priv struct CellDisplay {
+    priv user: bool = false
+    priv title: str = ""
+    priv elapsed_ms: u64 = 0
     priv table_file: Option<str> = .None
     priv checkpoints: bool = true
     priv index: u64
@@ -20,6 +23,11 @@ priv struct CellDisplay {
     priv completed: Option<Completed>
 }
 priv struct CellPreview {
+    priv failed: bool = false
+    priv who: str = "Agent"
+    priv elapsed_ms: u64 = 0
+    priv folded: bool = false
+    priv rendered: SheetBlock = SheetBlock {}
     priv grid: GridPage = GridPage {}
     priv grid_rows: Vec<Vec<Option<str>>> = []
     priv loading: Option<u64> = .None
@@ -44,6 +52,8 @@ priv struct Sheet {
     priv reset: bool = false
     priv cells: Vec<CellPreview> = []
     priv grid_hits: Vec<GridHit> = []
+    priv headers: Vec<(u64,u64)> = []
+    priv measured: u64 = 0
     priv check: Option<u64> = .None
     priv diagnostic: str = ""
     priv offset: u64 = 0
@@ -80,7 +90,10 @@ priv fn clipped(text: str, limit: u64) -> str {
 
 priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
     let isolated = cell.action == .Inspect
-    let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(output, 8192), label: "" }
+    let (body, _) = cell_body(output.trim_end().clone())
+    let who = if cell.user { "You" } else if cell.title.is_empty() { "Agent" } else { "Agent · ${single(cell.title)}" }
+    let failed = cell.reset || cell.completed is .None || cell.completed is .Some(done) && done.status != 0
+    let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(body.trim_end().clone(), 8192), label: "", who, failed, elapsed_ms: cell.elapsed_ms }
     if isolated { b.reads += 1 }
     else { b.evaluated = true; b.failed = cell.reset }
     if !isolated { b.reset = cell.reset }
@@ -100,13 +113,14 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
         preview.table_file = cell.table_file.clone()
     }
     preview.label = match cell.action {
-        .Inspect => "Inspect · isolated"
+        .Inspect => if failed { "Inspect · error" } else { "Inspect · isolated" }
         .Stack => "Stack"
         .Pop => "Pop"
-        .Eval => "Cell ${b.depth}"
+        .Eval => if failed { "Error" } else { "[${b.depth}]" }
     }
     if b.cells.len() >= SHEET_CELLS { let _ = b.cells.try_remove(0) }
     b.grid_hits.clear()
+    b.headers.clear()
     b.cells.push(move preview)
     b.offset = 0
     b.confirm = false
@@ -291,6 +305,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
         }
     } else if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+        if fold_sheet(mut s.sheets[i],row.to_u64(),col.to_u64()) { return .Redraw }
         if grid_click(mut e, mut s.sheets[i], row.to_u64(), col.to_u64()) { return .Redraw }
         match sheet_hit(targets,row.to_u64(),col.to_u64()) {
             .Environment => { s.sheets[i].hide = !s.sheets[i].hide; s.sheets[i].filtering = false }

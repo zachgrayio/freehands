@@ -756,14 +756,19 @@ async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::
     term.until("Trust this folder").await;
     term.type_keys("n");
     term.until("Resumed").await;
+    term.until_visible("Undo").await;
     term.click_label("Undo");
     term.until("Undo command change?").await;
     term.type_keys("\r");
     term.until_gone("Undo command change?").await;
+    // The dialog can disappear partway through a fragmented repaint.
+    // Wait for its replacement, not just for the old label to vanish.
+    term.until_visible("Resumed").await;
     assert_eq!(
         fs::read_to_string(&file)?.replace('\r', ""),
         "last\nextra\n"
     );
+    term.until_visible("Undo").await;
     term.click_label("Undo");
     term.until("Undo command change?").await;
     term.type_keys("\x1b[C\r");
@@ -783,6 +788,7 @@ async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::
     assert_eq!(actions["M a file.txt"].path, "a file.txt");
     let (_server, mut term) = super::pty::launch_terminal(root.path(), home.path(), &args).await?;
     term.until("Resumed").await;
+    term.until_visible("Undo").await;
     term.click_label("Undo");
     term.until("Undo turn change?").await;
     term.type_keys("\x1b[C\r");

@@ -208,7 +208,17 @@ priv fn draw_dock(d: ChatDock, rows: Vec<str>, t: tui.Theme, mut v: tui.View<Tur
         let limit = d.height.saturating_sub(if d.outline { 2 } else { 3 })
         for i in start..std.num.min(rows.len(), start + limit) {
             let title = !rows[i].starts_with(" ")
-            v.text_untrusted(" ${rows[i]}", foreground: t.text.foreground, bold: title)
+            if !d.outline && (rows[i].starts_with("▸ ") || rows[i].starts_with("▾ ")) {
+                let line = terminal.sanitize(rows[i])
+                let start = "▸ ".len
+                let end = start + (line[start..line.len()].find(" ") ?? (line.len()-start))
+                v.rich(width: .Fill) { mut v =>
+                    v.span(" ", tui.Style {})
+                    v.span(line[0..start], tui.Style { foreground: t.quiet.foreground })
+                    v.span(line[start..end], tui.Style { foreground: t.text.foreground,bold: true })
+                    v.span(line[end..line.len()], tui.Style { foreground: t.quiet.foreground })
+                }
+            } else { v.text_untrusted(" ${rows[i]}", foreground: t.text.foreground, bold: title) }
         }
     }
 }

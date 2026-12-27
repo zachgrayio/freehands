@@ -22,6 +22,7 @@ priv struct ContextView {
     priv split: u64 = 0
     priv col: u64 = 0
     priv top: u64 = 0
+    priv history_tabs: bool = false
     priv confirm: bool = false
     priv raw: bool = false
     priv back: Option<u64> = .None
@@ -158,12 +159,13 @@ priv fn inspector_width(width: u64, preferred: u64) -> u64 {
 
 priv fn draw_splitter(height: u64, dragging: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     v.col(width: .Fixed { cells: 1 }, height: .Fill) { mut v =>
-        for i in 0..height { v.text(if i == height/2 { "↔" } else { "│" }, foreground: if i == height/2 || dragging { t.accent.foreground } else { t.border }) }
+        for i in 0..height { v.text(if i == height/2 { "↔" } else { "│" }, foreground: if dragging { t.accent.foreground } else { t.border }) }
     }
 }
 
 priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let height = v.height().to_u64().saturating_sub(3)
+    let head = if page.back is .Some(_) { if page.history_tabs { 3u64 } else { 2u64 } } else { 1u64 }
+    let height = v.height().to_u64().saturating_sub(2+head)
     let width = v.width().to_u64()
     let list = inspector_width(width,page.split)
     page.col = list
@@ -184,9 +186,10 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
         else { "Delete from transcript.json? Esc cancels. Chat history stays." }
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         v.text_untrusted(page.title, foreground: t.title.foreground, bold: true)
+        if page.back is .Some(_) { v.text("Back to live  F6",foreground: t.accent.foreground) }
         v.row(width: .Fill, height: .Fixed { cells: height.to_u16() }) { mut v =>
             if list > 0 {
-                v.col(width: .Fixed { cells: (list-1).to_u16() }, clip: true, height: .Fill, background: t.base) { mut v =>
+                v.col(width: .Fixed { cells: (list-1).to_u16() }, clip: true, height: .Fill, background: t.raised) { mut v =>
                     for i in start..std.num.min(start + height, page.rows.len()) {
                         v.text_untrusted(cell_prefix(page.rows[i].label,list-1), selection(t, i == page.selected))
                     }
@@ -194,7 +197,7 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
                 draw_splitter(height,page.dragging,t,mut v)
             }
             v.col(width: .Fill, clip: true, height: .Fill) { mut v =>
-                for i in page.scroll..std.num.min(page.scroll + height, body.len()) { v.text_untrusted(body[i], foreground: t.text.foreground) }
+                for i in page.scroll..std.num.min(page.scroll + height, body.len()) { v.text_untrusted(body[i], foreground: if page.rows.is_empty() { t.quiet.foreground } else { t.text.foreground }) }
             }
         }
         v.text_untrusted(note, foreground: t.warn.foreground)
@@ -203,19 +206,28 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
             else if !busy && !page.rows.is_empty() && page.rows[page.selected].turn != 0 { "Enter Show turn in chat" }
             else if !page.rows.is_empty() && page.rows[page.selected].raw is .Some(_) { "F2 raw" } else { "" }
         let back = if page.back is .Some(_) { "F6 live" } else { "Esc chat" }
-        let controls = if page.tab == .Context && page.revision is .Some(_) {
+        let controls = if page.back is .Some(_) { "  ↑↓ history · Ctrl+C copy · Drag ↔ · F5 refresh · Esc live" }
+            else if page.tab == .Context && page.revision is .Some(_) && page.selected != 0 {
             let next = if page.raw { "detail" } else { "JSON" }
-            " $action     F2 $next · Ctrl+C copy · Drag ↔ · F5 refresh · $back"
+            let gap = if page.confirm { "   " } else { "     " }
+            " $action${gap}F2 $next · Ctrl+C copy · Drag ↔ · F5 refresh · $back"
         } else if action.is_empty() { "  ↑↓ select · PgUp/Dn read · Drag ↔ · F5 refresh · $back" }
         else { "$action  ↑/↓ item · PgUp/Dn read · $back" }
-        v.text(controls, foreground: t.quiet.foreground)
+        if page.tab == .Context && page.revision is .Some(_) && !action.is_empty() {
+            let cut = action.len()+4
+            v.rich(width: .Fill) { mut v =>
+                v.span(controls[0..cut],tui.Style { foreground: t.base, background: t.accent.foreground, bold: true })
+                v.span(controls[cut..controls.len()],tui.Style { foreground: t.quiet.foreground })
+            }
+        } else { v.text(controls, foreground: t.quiet.foreground) }
     }
 }
 
 priv fn inspector_mouse(mut page: ContextView, ev: terminal.Event) -> bool {
     if ev is .Mouse { kind,button,col,row,.. } && !page.confirm {
         let x = col.to_u64()
-        let y = row.to_u64()
+        let skip = if page.back is .None { 0u64 } else if page.history_tabs { 2u64 } else { 1u64 }
+        let y = row.to_u64().saturating_sub(skip)
         if kind == terminal.MOUSE_SCROLL_DOWN { page.scroll += 3; return true }
         if kind == terminal.MOUSE_SCROLL_UP { page.scroll = page.scroll.saturating_sub(3); return true }
         if button != 0 || page.col == 0 { return false }

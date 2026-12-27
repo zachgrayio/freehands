@@ -1,5 +1,38 @@
 namespace freehands
 
+test "worksheet window: warm frames skip wrapping, folds and tables keep their painted coordinates" {
+    let b = Sheet { page: 12, buttons: SheetButtons { left: 2, right: 98, env: 32 } }
+    for i in 0..63 {
+        b.cells.push(CellPreview { code: "test", output: "one\ntwo", label: "[$i]" })
+    }
+    let table = Table { columns: ["region"], rows: [[.Some("east")]], total_rows: 1, total_columns: 1 }
+    record_sheet(mut b,CellDisplay { index: 0, action: .Eval, code: "select region", user: true, elapsed_ms: 13,
+        completed: .Some(Completed { status: 0, depth: .Some(64), table: .Some(table) }), reset: false },"\n[new notebook 0]")
+    let rows: Vec<str> = []
+    sheet_window(mut b,64,3,true,mut rows)
+    assert b.measured > 0 && b.measured < 8 && rows.len() == b.page && b.cells[63].output.is_empty()
+    let header = b.headers[b.headers.len()-1].0
+    assert rows[header-3] == "  ▾ [64]  You  13 ms"
+    assert b.grid_hits[0].cell == 63 && b.grid_hits[0].line == header+2 && b.grid_hits[0].left == 5
+    for _ in 0..160 {
+        rows.clear()
+        sheet_window(mut b,64,3,true,mut rows)
+        assert b.measured == 0 && b.grid_hits[0].line == header+2
+    }
+    assert !fold_sheet(mut b,header,70) && fold_sheet(mut b,header,2)
+    rows.clear()
+    sheet_window(mut b,64,3,true,mut rows)
+    assert rows[11] == "  ▸ [64]  You  13 ms" && b.grid_hits.is_empty()
+    assert fold_sheet(mut b,14,3)
+    rows.clear()
+    sheet_window(mut b,52,3,true,mut rows)
+    assert b.measured > 0 && b.measured < 8 && b.grid_hits[0].line == header+2
+    b.offset = 20
+    rows.clear()
+    sheet_window(mut b,52,3,true,mut rows)
+    assert b.grid_hits.is_empty() && b.measured < 8
+}
+
 priv fn editor_plugin(ext: str, words: str) -> Plugin {
     Plugin { name: ext.clone(), protocol: 1, command: "", editor: Editor { extension: ext.clone(), keywords: words.clone() } }
 }

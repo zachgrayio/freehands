@@ -145,8 +145,8 @@ priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64
     let detail = p.tree.cursor is .Some(_) || p.tree.text is .Some(_)
     if event is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
-        if ctrl && code == 100 || p.discard && (code == 121 || code == 89) { return .Close }
-        if p.discard { p.discard = false }
+        if ctrl && code == 100 || p.discard && code == terminal.KEY_ENTER { return .Close }
+        if p.discard { if code == terminal.KEY_ESCAPE { p.discard = false } }
         else if detail && !ctrl { advance_field(mut p,code,mods,kind) }
         else if code == terminal.KEY_ESCAPE {
             if p.json.text() == std.json.encode_pretty(p.original) { return .Close }
@@ -214,10 +214,13 @@ priv fn preferences_action(mut p: Preferences, ev: terminal.Event, width: u64) -
         if kind == terminal.MOUSE_SCROLL_UP { return settings_key(terminal.KEY_UP) }
         if kind != terminal.MOUSE_PRESS || button != 0 { return ev }
         if y == 2 {
-            if x+16 >= width { return settings_key(115,true) }
-            if x+32 >= width { return settings_key(100,true) }
-            if x < 10 { return settings_key(terminal.KEY_TAB) }
-            if x < 22 && !p.focus { return settings_key(terminal.KEY_DELETE) }
+            for b in field_buttons(width,p.focus) {
+                if x >= b.x && x < b.end { return settings_key(b.code,b.ctrl) }
+            }
+        }
+        if y == p.tree.capacity+6 && p.tree.text is .Some(_) && width >= 24 {
+            if x >= width-8 { return settings_key(terminal.KEY_ESCAPE) }
+            if x >= width-17 { return settings_key(terminal.KEY_ENTER) }
         }
         if y == p.tree.capacity+6 && p.tree.cursor is .Some(_) {
             if x < 8 { return settings_key(terminal.KEY_ENTER) }

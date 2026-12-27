@@ -1,5 +1,19 @@
 namespace freehands
 
+test "queue rows: reserve, promote and remove by displayed index, never by abbreviated text" {
+    let q = Priority {}
+    q.queue.push_back("already sent")
+    q.queue.push_back("steer")
+    q.reserved = 1
+    let items: std.VecDeque<str> = std.VecDeque.new()
+    for s in ["hidden","same\noriginal","same\nnew"] { items.push_back(s.clone()) }
+    let rows = queue_rows(items,q)
+    assert rows.len() == 3 && rows[0].text == "same" && rows[0].index == .Some(1)
+    assert rows[1].index == .Some(2) && rows[2].index is .None && rows[2].text == "steer"
+    assert take_followup(mut items,1) == .Some("same\noriginal")
+    assert items.pop_front() == .Some("hidden") && items.pop_front() == .Some("same\nnew")
+}
+
 test "inline: only the matching successful draft check consumes a deferred Enter once" {
     let c = CellComposer { active: .Some(1), check: .Some(5), waiting: true }
     assert checked_cell(mut c, 4, "") is .None && c.waiting
@@ -63,4 +77,36 @@ test "Ratatui 100x30 and 80x24: the slash tray displaces the composer, never the
         assert frame.input == top-10 && frame.body == body-10
         assert frame.input + 5 + rows.len() == height - 3
     }
+}
+
+// ui/chat/view/tests/interaction.rs::badge_measures_completed_draw_intervals_and_forgets_idle_samples
+test "badge measures completed draws only and forgets idle samples" {
+    let samples = std.VecDeque.new<u64>()
+    for i in 0..11u64 {
+        completed_draw(mut samples,i*60_000_000)
+        if i < 5 { assert draw_rate(mut samples,i*60_000_000) is .None }
+    }
+    assert draw_rate(mut samples,600_000_000) == .Some(17)
+    assert draw_rate(mut samples,2_600_000_000) is .None && samples.is_empty()
+}
+
+test "long tray command has a separator before its description" {
+    let rows: Vec<str> = []
+    menu_rows(PromptMenu { choices: ["/theme phosphor-red"], descriptions: ["Ink black"] },80,10,mut rows)
+    assert rows[1] == " › /theme phosphor-red Ink black"
+}
+
+test "connection stats distinguish waiting, receiving, complete and interrupted responses" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", trusted: .Some(false), git: false } }
+    s.http = true
+    s.started = .Some(100)
+    assert response_lines(s,"server")[1] == "No response yet"
+    s.latency = .Some(45)
+    assert response_lines(s,"server")[2] == "Receiving response…"
+    s.timing = .Some(ResponseTiming { ttft: .Some(125), duration: 1420, bytes: 1234 })
+    s.started = .None
+    assert response_lines(s,"server") == ["server","HTTP headers  45ms","TTFT  125ms","Response  1420ms","Request  1234 bytes"]
+    s.timing = .None
+    s.http = false
+    assert response_lines(s,"server")[2] == "Response interrupted"
 }

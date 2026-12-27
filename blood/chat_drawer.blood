@@ -136,10 +136,10 @@ priv fn draw_pane(rows: Vec<str>, width: u64, height: u64, t: tui.Theme, mut v: 
     let title = if !rows.is_empty() { ui.tokens.fit(rows[0], width.saturating_sub(3), .Right) } else { "" }
     let rule = "─".repeat(width.saturating_sub(std.text.str_width(title)+3))
     let inside = width.saturating_sub(2)
-    v.col(width: .Fixed { cells: width.to_u16() }, height: .Fill, background: t.base, clip: true) { mut v =>
+    v.col(width: .Fixed { cells: width.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
         v.rich(width: .Fill) { mut v =>
             v.span("╭", tui.Style { foreground: t.border })
-            v.span(terminal.sanitize(title), tui.Style { foreground: t.accent.foreground, bold: true })
+            v.span(terminal.sanitize(title), tui.Style { foreground: t.border })
             v.span(" $rule╮", tui.Style { foreground: t.border })
         }
         for i in 1..height.saturating_sub(1) {
@@ -169,5 +169,5 @@ priv fn draw_drawer(mut d: Drawer, t: tui.Theme, mut v: tui.View<TurnEvent>) {
         if d.peer { draw_pane(b, w, d.grip, t, mut v) }
     }
     let edge = "─".repeat(d.width.saturating_sub(14) / 2)
-    v.text("${edge}═══ ↕ drag ═══$edge", foreground: if d.drag { t.accent.foreground } else { t.quiet.foreground })
+    v.text("${edge}═══ ↕ drag ═══$edge", foreground: if d.drag { t.accent.foreground } else { t.border })
 }

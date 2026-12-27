@@ -246,15 +246,48 @@ priv fn checkout_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u
     .Redraw
 }
 
+priv fn draw_branch(mut p: CheckoutPicker, w: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let caption = "╭ ${p.title} "
+    v.text("$caption${"─".repeat(w-1-std.text.str_width(caption))}╮",foreground: t.border)
+    let fresh = p.action == .Fresh
+    let labels = ["Move my edits · ask about existing work", "Copy and keep originals", "Start clean · leave all edits here", "Move all eligible work, including existing edits"]
+    let policy = if fresh { "New chat · leave edits here" } else { labels[p.changes].clone() }
+    let footer = if fresh { "Tab fields · Enter create · Esc cancel" } else { "Tab fields · ←→ changes · Enter create · Esc cancel" }
+    for i in 0..5 {
+        v.row(width: .Fill,height: .Fixed { cells: 1 },clip: true) { mut v =>
+            v.text("│",foreground: t.border)
+            v.text(" ")
+            if i < 3 {
+                let color = if p.selected == i { t.accent.foreground } else { t.text.foreground }
+                v.text(["Branch","Base","Changes"][i],width: .Fixed { cells: 10 },foreground: color,bold: true)
+                if i < 2 {
+                    let prompt = if i == 0 { " e.g. feat/parser" } else { " HEAD" }
+                    let input = (w-14).to_u16()
+                    if p.selected == i {
+                        p.fields[i].sync_scroll(input,1)
+                        tui.text_input(mut v,"branch-entry",mut p.fields[i],prompt,tui.TextInputOptions { width: .Fixed { cells: input },height: .Fixed { cells: 1 },foreground: t.text.foreground,placeholder_color: t.quiet.foreground,background: t.raised })
+                    } else {
+                        let text = p.fields[i].text()
+                        v.text_untrusted(if text.is_empty() { prompt } else { text },width: .Fill,foreground: if text.is_empty() { t.quiet.foreground } else { t.text.foreground })
+                    }
+                } else { v.text(policy,width: .Fill,foreground: color) }
+            } else { v.text_untrusted(if i == 3 { p.error.clone() } else { footer },width: .Fill,foreground: if i == 3 { t.warn.foreground } else { t.quiet.foreground }) }
+            v.text(" │",foreground: t.border)
+        }
+    }
+    v.text("╰${"─".repeat(w-2)}╯",foreground: t.border)
+}
+
 priv fn draw_actions(mut p: CheckoutPicker, f: ChatFrame, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let width = std.num.min(68u64, f.width)
-    let height = p.options.len() + 3
+    let height = if p.page == .Create { 7u64 } else { p.options.len() + 3 }
     let x = f.x + (f.width - width)/2
     let y = f.input.saturating_sub(height)
     p.popup = .Some((x,y,width))
     p.top = 0
     v.overlay("worktrees", anchor: .Absolute, offset_x: x.to_i16(), offset_y: y.to_i16(), width: .Fixed { cells: width.to_u16() },
         height: .Fixed { cells: height.to_u16() }, background: t.raised, backdrop: false) { mut v =>
+        if p.page == .Create { draw_branch(mut p,width,t,mut v); return }
         v.text("╭ Worktree ${"─".repeat(width.saturating_sub(12))}╮", foreground: t.accent.foreground)
         for i in 0..p.options.len()+1 {
             let mark = if i == p.selected { "›" } else { " " }

@@ -29,6 +29,8 @@ priv enum TurnEvent {
     GitPatch { id: u64, index: u64, text: str },
     Compared { id: u64, result: Result<str, std.sys.IoError> },
     Checked { id: u64, status: str },
+    FirstResponse { ms: u64, http: bool },
+    ResponseTiming { duration: u64, ttft: Option<u64>, bytes: u64 },
     Usage { used: u64, size: u64 },
     Finished { error: str, stopped: bool, final_text: str, updates: Vec<GitUpdate>, patch: InlineDiff },
 }

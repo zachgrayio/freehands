@@ -66,6 +66,10 @@ priv fn record_segments(r: Recording, mut prefix: SavedPrefix, mut usage: UsageT
         account(mut usage, policy, response)
         log_response(r, response, reply, usage, state, if i == 0 { bytes } else { 0 }, i == 0 && incremental)?
         if jobs.editor is .Some(u) {
+            if i == 0 && u.console && state.timing_started {
+                let ttft: Option<u64> = if state.first is .Some(time) { .Some((time.saturating_sub(state.started)+500_000)/1_000_000) } else { .None }
+                emit_live(u,.ResponseTiming { duration: state.last.saturating_sub(state.started)/1_000_000, ttft, bytes })?
+            }
             // The terminal paints a non-streamed final answer with Finished,
             // when the session is ready for the next local command. Streamed
             // text, intermediate replies, and ACP updates remain immediate.

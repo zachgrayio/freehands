@@ -51,3 +51,44 @@ test "context limits: reset preserves unrelated model settings and rejects inver
         assert count(overrides.get("other") ?? .Null,"context_window") == .Some(65536u64) && field(saved,"theme") == "light"
     }
 }
+
+test "settings: integer entry actions follow the painted width" {
+    let p = Preferences { original: .Null }
+    rebuild_fields(mut p.tree,.Null)
+    p.tree.selected = 2
+    begin_field(mut p)
+    assert p.tree.text is .Some(_) && p.tree.rows[2].kind == "integer"
+    p.tree.capacity = 22
+    for w in [24u64,60,100] {
+        for x in w-18..w {
+            let ev = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: x.to_u32(), row: 28, mods: 0 }
+            let key = preferences_action(mut p,ev,w)
+            if x == w-18 { assert key is .Mouse { .. } }
+            else { assert key is .Key { code,.. } && code == (if x < w-8 { terminal.KEY_ENTER } else { terminal.KEY_ESCAPE }) }
+        }
+    }
+}
+
+test "settings: only painted buttons consume a mouse press, including compact actions" {
+    let p = Preferences { original: .Null }
+    rebuild_fields(mut p.tree,.Null)
+    for width in [24u64,40,59,60,80,120] {
+        for raw in [true,false] {
+            p.focus = raw
+            let buttons = field_buttons(width,raw)
+            let left = 0u64
+            for b in buttons {
+                assert b.x >= left && b.end <= width && b.end-b.x == std.text.str_width(b.label)
+                assert !raw || b.code != terminal.KEY_DELETE
+                for i in left..b.end {
+                    let ev = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: i.to_u32(), row: 2, mods: 0 }
+                    let result = preferences_action(mut p,ev,width)
+                    if i < b.x { assert result is .Mouse { .. } }
+                    else { assert result is .Key { code, .. } && code == b.code }
+                }
+                left = b.end
+            }
+            assert left == width
+        }
+    }
+}

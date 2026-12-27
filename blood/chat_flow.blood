@@ -96,7 +96,7 @@ priv fn message_rows(mut f: ChatFeed, body: Body, width: u64, owner: u64, answer
     if !tree { return }
     for i in first..rows.len() {
         let prefix = if answer {
-            if i == first { " │─ " } else if rows[i].is_empty() { " │" } else { " │  " }
+            if i == first || style < f.styles.len() && f.styles[style].row == i && f.styles[style].branch { " │─ " } else if rows[i].is_empty() { " │" } else { " │  " }
         } else if i == first { " ▸ " } else { "   " }
         rows[i] = "$prefix${rows[i]}"
         if style >= f.styles.len() || f.styles[style].row != i { continue }
@@ -105,7 +105,7 @@ priv fn message_rows(mut f: ChatFeed, body: Body, width: u64, owner: u64, answer
         // Image rows already include the four-cell gutter in paint_blocks.
         if !row.spans.is_empty() { for j in 0..row.hits.len() { row.hits[j].left += n; row.hits[j].right += n } }
         row.prompt = !answer
-        let _ = try row.spans.insert(0, InkRange { end: prefix.len(), ink: Ink { gutter: answer, tone: if answer { .Comment } else { .Keyword } } })
+        let _ = try row.spans.insert(0, InkRange { end: prefix.len(), ink: Ink { gutter: answer, tone: if answer { .Comment } else { .Info } } })
         f.styles[style] = move row
         style += 1
     }

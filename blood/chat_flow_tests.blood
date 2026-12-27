@@ -1,5 +1,22 @@
 namespace freehands
 
+test "streamed tree: flushes complete blocks only and keeps one copy source" {
+    let f = ChatFeed {}
+    feed_delta(mut f,"**Hello")
+    assert f.lines.is_empty()
+    feed_delta(mut f,"**\n\n")
+    feed_delta(mut f,"~~~~sql\nselect 1;\n\n~~~\n")
+    assert f.lines.len() == 1 && message_text(f.lines[0]) == .Some("**Hello**\n\n")
+    feed_delta(mut f,"~~")
+    feed_delta(mut f,"~~\n\nlast")
+    assert f.stream.fence == 0 && f.stream.partial == "last"
+    end_stream(mut f)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,70,mut rows)
+    assert rows.contains(" │─ Hello") && rows.contains(" │─ last")
+    assert f.lines.len() == 1 && message_text(f.lines[0]) == .Some("**Hello**\n\n~~~~sql\nselect 1;\n\n~~~\n~~~~\n\nlast")
+}
+
 test "viewport: 1000 pages, resize, warm paint and stream reflow independent of history" {
     let f = ChatFeed {}
     for i in 0..1000 { feed_push(mut f, "page $i\nsecond\nthird\nlast") }

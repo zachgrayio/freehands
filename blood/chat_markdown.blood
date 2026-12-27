@@ -17,9 +17,9 @@ priv struct Ink {
 
 @derive(Copy)
 priv struct InkRange { priv end: u64, priv ink: Ink }
-priv struct Body { priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
+priv struct Body { priv branches: Vec<u64> = [], priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
-priv struct StyledRow { priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
+priv struct StyledRow { priv branch: bool = false, priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
 /// A destination is stored once, not once per wrapped line. Never embed it
 /// in the cell text or hand it to the terminal as a control sequence.
@@ -166,7 +166,8 @@ priv fn markdown_table(mut b: Body, mut parser: md.Inlines, text: [u8], columns:
     table_rule(mut b, widths, "└", "┴", "┘")
 }
 
-priv fn markdown_body(source: str) -> Body {
+priv fn markdown_body(source: str, starts: Vec<u64> = []) -> Body {
+    let section = 0u64
     let b = Body {}
     let lists: Vec<u64> = []
     let prefix = ""
@@ -195,10 +196,17 @@ priv fn markdown_body(source: str) -> Body {
                 _ => ()
             }
             if !b.text.is_empty() { ink_text(mut b, if (list_start || lists.is_empty()) && quote == 0 { "\n\n" } else { "\n" }) }
+            // Stream sections are byte offsets into the sanitized source. Map
+            // them to display offsets before stripping formatting and fences.
+            if section < starts.len() && starts[section] <= batch.sources[idx].start {
+                b.branches.push(b.text.len())
+                while section < starts.len() && starts[section] <= batch.sources[idx].start { section += 1 }
+            }
             list_start = false
             let pad = "  ".repeat(std.num.min(12u64, lists.len().saturating_sub(1)))
             let bar = "│ ".repeat(std.num.min(12u64, quote))
-            ink_text(mut b, "$pad$bar$prefix", Ink { tone: .Info })
+            ink_text(mut b, "$pad$bar", Ink { tone: .Info })
+            ink_text(mut b, prefix)
             prefix = ""
             let before = b.media.len()
             match block {
@@ -259,6 +267,7 @@ priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Style
 }
 
 priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str, owner: u64, mut g: Gallery) {
+    let branch = 0u64
     let diagrams = 0u64
     let media = 0u64
     let marks = mark_matches(b.text, needle)
@@ -290,7 +299,8 @@ priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Styl
                 continue
             }
         }
-        let row = StyledRow { row: rows.len(), owner }
+        while branch < b.branches.len() && b.branches[branch] < line.start { branch += 1 }
+        let row = StyledRow { row: rows.len(), owner, branch: branch < b.branches.len() && b.branches[branch] == line.start }
         let x = 0u64
         let measured = line.start
         let pos = line.start
@@ -340,7 +350,7 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
 }
 
 priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    v.rich(width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
+    v.cached_rich(row.row, width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
         let offset = 0u64
         for part in row.spans {
             let style = ink_style(part.ink,t)

@@ -56,14 +56,42 @@ priv fn tree_line(tree: FieldTree, i: u64, width: u64) -> (str,bool) {
         let mark = if chosen { "›" } else { " " }
         return (" $mark $value$origin",chosen)
     }
-    let index = tree.top+i
-    if index >= tree.rows.len() { return ("",false) }
-    let item = tree.rows[index]
-    let path = item.path
-    let label = "${"  ".repeat(path.len()-1)} ${single(path[path.len()-1])}"
-    let value = field_label(item)
-    let text = if value.is_empty() { label } else { row_label(label,value,width) }
-    (text, tree.selected == index && tree.cursor is .None)
+    ("",false)
+}
+
+/// The same spans define labels and their hit boxes. Don't keep invisible
+/// controls live in the gap or after the JSON editor has displaced Reset.
+priv struct FieldButton { priv x: u64, priv end: u64, priv label: str, priv code: u32, priv ctrl: bool }
+
+priv fn field_buttons(width: u64, raw: bool) -> Vec<FieldButton> {
+    let buttons: Vec<FieldButton> = []
+    let apply = if width >= 60 { " Apply  Ctrl+S " } else { " Apply " }
+    let cancel = if width >= 60 { " Cancel  Ctrl+D " } else { " Cancel " }
+    let save = width.saturating_sub(apply.len())
+    let right = save.saturating_sub(cancel.len()+1)
+    let edit = if raw { " Fields ⇥ " } else { " JSON ⇥ " }
+    let end = std.text.str_width(edit)
+    if end < right {
+        buttons.push(FieldButton { x: 0,end,label: edit,code: terminal.KEY_TAB,ctrl: false })
+        let reset = " Reset  Del "
+        if !raw && end+1+reset.len() < right {
+            buttons.push(FieldButton { x: end+1,end: end+1+reset.len(),label: reset,code: terminal.KEY_DELETE,ctrl: false })
+        }
+    }
+    buttons.push(FieldButton { x: right,end: save.saturating_sub(1),label: cancel,code: 100,ctrl: true })
+    buttons.push(FieldButton { x: save,end: width,label: apply,code: 115,ctrl: true })
+    buttons
+}
+
+priv fn draw_field(item: SettingField, width: u64, chosen: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let group = item.kind == "group" || item.kind == "map"
+    let name = "${"  ".repeat(item.path.len()-1)} ${single(item.path[item.path.len()-1])}"
+    let value = cell_prefix(field_label(item),width/2)
+    let room = width.saturating_sub(std.text.str_width(value))
+    let bg = if chosen { t.accent.foreground } else { t.base }
+    let ink = if chosen { t.base } else if item.current is .Some(_) || group { t.link.foreground } else { t.quiet.foreground }
+    v.text_untrusted(cell_prefix(name,room),width: .Fixed { cells: room.to_u16() },foreground: if chosen { t.base } else { t.text.foreground },background: bg,bold: group)
+    if !value.is_empty() { v.text_untrusted(value,foreground: ink,background: bg) }
 }
 
 priv fn frame_rule(title: str, width: u64) -> str {
@@ -78,22 +106,28 @@ priv fn draw_fields(tree: FieldTree, w: u64, active: bool, t: tui.Theme, mut v: 
     v.col(width: .Fixed { cells: w.to_u16() }, height: .Fill, clip: true) { mut v =>
         v.text(frame_rule(title,w), foreground: edge)
         for i in 0..tree.capacity {
-            let (text,chosen) = tree_line(tree,i,width)
-            let highlight = active && chosen
+            let (top,_,n) = field_popup(tree)
+            let popup = i >= top && i < top+n
+            let offset = if popup { choice_left(tree,width) } else { width }
+            let idx = tree.top+i
             v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
                 v.text("│", foreground: edge)
-                let (y,_,count) = field_popup(tree)
-                let popup = i >= y && i < y+count
-                let offset = if popup { choice_left(tree,width) } else { 0u64 }
                 if offset > 0 {
-                    let name = if tree.top+i < tree.rows.len() {
-                        let path = tree.rows[tree.top+i].path
-                        cell_prefix("${"  ".repeat(path.len()-1)} ${single(path[path.len()-1])}",offset)
-                    } else { "" }
-                    v.text_untrusted(name,width: .Fixed { cells: offset.to_u16() },foreground: t.text.foreground)
+                    if idx >= tree.rows.len() { v.text("",width: .Fixed { cells: offset.to_u16() }) }
+                    else if !popup { draw_field(tree.rows[idx],offset,idx == tree.selected,t,mut v) }
+                    else {
+                        let item = tree.rows[idx]
+                        let name = "${"  ".repeat(item.path.len()-1)} ${single(item.path[item.path.len()-1])}"
+                        v.text_untrusted(cell_prefix(name,offset),width: .Fixed { cells: offset.to_u16() },foreground: t.text.foreground,bold: item.kind == "map" || item.kind == "group")
+                    }
                 }
-                v.text_untrusted(text,width: .Fixed { cells: (width-offset).to_u16() }, foreground: if highlight { t.base } else { t.text.foreground },
-                    background: if highlight { t.accent.foreground } else if popup { t.raised } else { t.base }, bold: highlight && !popup)
+                if popup {
+                    let (text,chosen) = tree_line(tree,i,width)
+                    let tabs = tree.rows[tree.selected].kind == "tabs"
+                    let ink = if chosen { t.base } else if tabs && text.starts_with("   [x]") { t.ok.foreground } else { t.text.foreground }
+                    v.text_untrusted(text,width: .Fixed { cells: (width-offset).to_u16() },foreground: ink,
+                        background: if chosen { t.accent.foreground } else { t.raised },bold: chosen && tabs)
+                }
                 v.text("│", foreground: edge)
             }
         }
@@ -108,16 +142,15 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
     let left = field_split(w,p.focus)
     let right = w-left
     let dirty = p.json.text() != std.json.encode_pretty(p.original)
-    let title = if dirty { " Settings · Modified" } else { " Settings" }
-    let action = if p.focus { " Fields ⇥ " } else { " JSON ⇥   Reset  Del " }
-    let buttons = " Cancel  Ctrl+D   Apply  Ctrl+S "
+    let title = if dirty { " Settings  ● Modified" } else { " Settings" }
+    let buttons = field_buttons(w,p.focus)
     let count = h-8
     p.tree.capacity = count
     p.tree.top = std.num.max(std.num.min(p.tree.top,p.tree.selected),(p.tree.selected+1).saturating_sub(count))
     let item = p.tree.rows[p.tree.selected]
     let choosing = p.tree.cursor is .Some(_)
     let auto = choosing && item.kind == "tabs"
-    let message = if p.discard { "Discard changes?  y / N" } else if !p.message.is_empty() { p.message.clone() }
+    let message = if p.discard { "Enter discard · Esc keep editing" } else if !p.message.is_empty() { p.message.clone() }
         else if p.replace { "All selected" } else if p.focus { "Ctrl+S apply · Ctrl+D cancel" }
         else if p.tree.text is .Some(_) { "Enter done · Esc back" }
         else if auto && p.overridden { "Launch override active · Apply changes defaults only" }
@@ -126,7 +159,15 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
     v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
         v.text(title,foreground: t.accent.foreground,bold: true)
         v.text_untrusted(p.path,foreground: t.quiet.foreground)
-        v.text(row_label(action,buttons,w),foreground: t.text.foreground,bold: true)
+        v.rich(width: .Fill) { mut v =>
+            let x = 0u64
+            for b in buttons {
+                let primary = b.code == 115
+                v.span(" ".repeat(b.x-x),tui.Style {})
+                v.span(b.label,tui.Style { foreground: if primary { t.base } else { t.text.foreground },background: if primary { t.accent.foreground } else { t.raised },bold: primary })
+                x = b.end
+            }
+        }
         v.row(width: .Fill,height: .Fixed { cells: (count+2).to_u16() }) { mut v =>
             if left > 0 { draw_fields(p.tree,left,!p.focus,t,mut v) }
             if right != 0 {
@@ -152,15 +193,29 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
                 }
             }
         }
-        if p.tree.text.take() is .Some(draft) {
+        if p.discard {
+            v.text("Discard changes?", foreground: t.warn.foreground,bold: true,height: .Fixed { cells: 2 })
+        } else if p.tree.text.take() is .Some(draft) {
             let entry = draft
-            v.text_untrusted(std.text.join(item.path," › "),foreground: t.accent.foreground,bold: true)
-            entry.sync_scroll(w.to_u16(),1)
-            tui.text_input(mut v,"settings-entry",mut entry,"Enter value",tui.TextInputOptions { height: .Fixed { cells: 1 },foreground: t.text.foreground,background: t.raised })
+            let what = match item.kind {
+                "map" => "New key", "integer" => "Integer", "number" => "Number", "json" => "JSON", _ => "Text"
+            }
+            v.text_untrusted("$what · ${std.text.join(item.path," › ")}",foreground: t.accent.foreground)
+            let input = (w-17).to_u16()
+            entry.sync_scroll(input,1)
+            v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
+                tui.text_input(mut v,"settings-entry",mut entry,"",tui.TextInputOptions { width: .Fixed { cells: input },height: .Fixed { cells: 1 },foreground: t.text.foreground,background: t.raised })
+                v.text(" [Done]",width: .Fixed { cells: 9 },foreground: t.ok.foreground)
+                v.text("[Back]",width: .Fixed { cells: 8 },foreground: t.quiet.foreground)
+            }
             p.tree.text = .Some(move entry)
         } else if auto {
-            v.text("Only enable workers you trust. Delete restores the bundled providers.",foreground: t.warn.foreground)
-            v.text(" [Done]   [Back]    ${p.tree.tabs.len()} enabled",foreground: t.accent.foreground)
+            v.text("Only enable workers you trust. Delete restores the bundled providers.",foreground: t.quiet.foreground)
+            v.rich(width: .Fill) { mut v =>
+                v.span(" [Done]", tui.Style { foreground: t.ok.foreground })
+                v.span("   [Back]", tui.Style { foreground: t.quiet.foreground })
+                v.span("    ${p.tree.tabs.len()} enabled", tui.Style { foreground: t.accent.foreground })
+            }
         } else {
             let note = if p.focus { "Edit JSON · Tab to return to fields · Ctrl+A select all · Ctrl+U undo" } else { "${std.text.join(item.path," › ")}  ${item.description}" }
             v.text_untrusted(note,foreground: t.quiet.foreground,height: .Fixed { cells: 2 },wrap: true)
