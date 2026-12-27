@@ -3,7 +3,7 @@
 /// sample contains the PID the fixture wrote, independent of command hints.
 namespace freehands
 
-priv fn held_notebook() needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads,
+priv fn held_notebook() needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads,
     std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs,
 } fails { WireError, std.sys.IoError } {
     let exe = std.sys.Env.var_non_empty("FH_TEST_HOST") ?? fail std.sys.io(.Invalid, "host")
@@ -66,7 +66,7 @@ priv fn held_notebook() needs { CensusSys, std.sys.Net, std.sys.Poll, std.sys.Ra
 }
 
 test "notebook foreground tree retains child arguments after exit" {
-    provide { CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
         std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } {
         held_notebook()?
     }

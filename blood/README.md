@@ -230,9 +230,12 @@ source and its tools untouched. See [optional providers](../docs/optional-code-m
 `mcp list`, `mcp add NAME --url URL`, `mcp add NAME -- COMMAND [ARGS]...` and
 `mcp remove NAME` share the reference `config.json` and `config.lock`. Registry
 edits do not start servers. `mcp tools SERVER [TOOL]` and `mcp call SERVER
-TOOL [JSON]` support stdio and loopback HTTP JSON responses. User config
-expands `${NAME}` at connection time. Binary results go to session outputs
-(or the temporary directory). Remote TLS and streaming SSE are not supported.
+TOOL [JSON]` support stdio and Streamable HTTP POSTs (HTTPS or loopback
+HTTP). Responses may be JSON or server-sent events. The client returns on
+the matching result, not stream closure, and never follows redirects or
+replays a broken invocation. Legacy standalone SSE endpoints are not supported.
+User config expands `${NAME}` at connection time. Binary results go to
+session outputs (or the temporary directory).
 
 ### Noninteractive compatibility
 

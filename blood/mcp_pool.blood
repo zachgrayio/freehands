@@ -75,7 +75,7 @@ priv fn reuse_client(move cached: Option<McpClient>) -> McpClient needs { std.sy
     move client
 }
 
-priv fn pooled_call(slots: Vec<McpSlot>, q: McpQuery, cwd: str, env: Vec<(str,str)>, stop: || -> bool) -> std.json.Value needs {
+priv fn pooled_call(slots: Vec<McpSlot>, q: McpQuery, cwd: str, env: Vec<(str,str)>, stop: || -> bool) -> std.json.Value needs { rustls.Native, std.sys.Dns,
     std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock,
 } fails { std.sys.IoError } {
     for slot in slots.view_linear() {

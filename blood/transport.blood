@@ -9,7 +9,7 @@ priv linear struct Transport {
     priv incoming: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-priv fn Transport.abort(move t: Transport) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn abort_transport(move t: Transport) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let Transport { socket, secure, .. } = move t
     if move secure is .Some(client) { client.close() }
     socket.close_before(0)
@@ -51,7 +51,7 @@ priv fn flush_records(mut socket: http.Socket, mut client: rustls.Client, deadli
     }
 }
 
-priv fn Transport.write(mut t: Transport, bytes: [u8], deadline: u64) needs {
+priv fn write_transport(mut t: Transport, bytes: [u8], deadline: u64) needs {
     rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ModelError } {
     let engine = t.secure.take()
@@ -87,7 +87,7 @@ priv fn receive_record(mut socket: http.Socket, mut client: rustls.Client, mut w
     flush_records(mut socket, mut client, deadline) ?? fail ReadError.Broken
 }
 
-priv fn Transport.read(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
+priv fn read_transport(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64) -> u64 needs {
     rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ReadError } {
     let engine = t.secure.take()
@@ -135,7 +135,7 @@ priv linear struct ResponseSocket {
 
 priv fn abort_socket(move conn: ResponseSocket) needs { rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let ResponseSocket { io, .. } = move conn
-    io.abort()
+    abort_transport(move io)
 }
 
 priv fn mask() -> [u8; 4] needs { std.sys.Random } fails { ModelError } {
@@ -150,7 +150,7 @@ priv fn flush_ws(mut c: ResponseSocket, deadline: u64) needs {
     while c.ws.has_pending_reply() { let _ = c.ws.encode_next_reply(mask()?) }
     if c.ws.has_tx() {
         let n = c.ws.tx_view().len()
-        c.io.write(c.ws.tx_view(), deadline)?
+        write_transport(mut c.io, c.ws.tx_view(), deadline)?
         c.ws.consume_tx(n)
     }
 }
@@ -173,7 +173,7 @@ priv fn next_ws_event(mut c: ResponseSocket, deadline: u64) -> Option<http.WsEve
         if c.ws.phase() is .Closed { return .None }
         buf.clear()
         let events: Vec<http.WsEvent> = []
-        if c.io.read(mut buf, deadline)? == 0 { c.ws.on_eof(mut events) }
+        if read_transport(mut c.io, mut buf, deadline)? == 0 { c.ws.on_eof(mut events) }
         else {
             if (try c.ws.receive(buf.view_of(), mut events)) is .Err(_) { c.failed = true }
             let reply_by = std.num.max(deadline, http.read_deadline(std.sys.Clock.now(), 1000))

@@ -79,13 +79,26 @@ priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: 
     }
 }
 
-/// Use the Blood HTTP codec for framing, with no redirect, DNS or TLS
-/// downgrade. Like the model preview, this transport is loopback only.
-priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end: u64, stop: || -> bool) -> std.json.Value needs {
-    std.sys.Clock, std.sys.Net, std.sys.Poll,
+/// Streamable HTTP POST: a JSON-RPC response may be preceded by server
+/// notifications. The matching event terminates this call even if the
+/// server keeps streaming. Never replay a POST on a broken connection.
+priv fn mcp_event(mut parser: http.SseParser, bytes: [u8], id: u64) -> Option<std.json.Value> fails { std.sys.IoError } {
+    let at = 0u64
+    loop {
+        let next = parser.step(bytes, mut at) ?? fail mcp_error()
+        let ev = next ?? return .None
+        if ev.event != "message" || ev.data.is_empty() { continue }
+        let reply = std.json.Value.parse(ev.data) ?? fail mcp_error()
+        if field(reply,"jsonrpc") == "2.0" && reply.get_view("method") is .Some(_) && reply.get_view("id") is .None { continue }
+        return .Some(rpc_result(reply,id)?)
+    }
+}
+
+priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end: u64, stop: || -> bool, roots: Option<[u8]> = .None) -> std.json.Value needs {
+    rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let url = http.parse_url(spec.url) ?? fail mcp_error()
-    if url.scheme != .Http || url.host != "127.0.0.1" && url.host != "localhost" { fail provider_error("Blood MCP currently requires loopback HTTP") }
+    if url.scheme == .Http && url.host != "127.0.0.1" && url.host != "localhost" { fail provider_error("Use HTTPS outside loopback") }
     let headers = "Content-Type: application/json\r\n"
     for (key,value) in spec.headers {
         if key == "mcp-session-id" || key == "mcp-protocol-version" { fail mcp_error() }
@@ -93,22 +106,15 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     }
     if !client.version.is_empty() { headers.push("MCP-Protocol-Version: ${client.version}\r\n") }
     if !client.session_id.is_empty() { headers.push("Mcp-Session-Id: ${client.session_id}\r\n") }
-    let request = http.request_text_accept(.Post,url,"application/json, text/event-stream",headers,text) ?? fail mcp_error()
-    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(url.port),.Some(std.os.Timespec { sec: 15,nsec: 0 })) ?? fail mcp_error()
-    let wire = http.Socket.from_fd(move fd)?
-    defer http.Socket.close(move wire)
-    wire.write_all(request,end) ?? fail mcp_error()
-    let bytes = std.bytes.Bytes.new()
-    while bytes.len() <= MCP_BYTES + http.MAX_REPLY_HEAD {
-        let slice = mcp_step(end,stop)?
-        let until = std.num.min(end,std.sys.Clock.now().saturating_add(slice))
-        let n = try { wire.read(mut bytes,65536,until)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue
-            _ => fail mcp_error()
-        }
-        if n == 0 { break }
-    }
-    let reply = http.parse_reply_bounded(bytes.view_of(),false,MCP_BYTES) ?? fail mcp_error()
+    let request = http.format_request_head(.Post,url,"application/json, text/event-stream",headers,text.len(),false) ?? fail mcp_error()
+    request.push(text)
+    let connect_by = std.num.min(end, http.read_deadline(std.sys.Clock.now(),15_000))
+    let wire = connect_transport(url,connect_by,roots) ?? fail mcp_error()
+    defer abort_transport(move wire)
+    let _ = mcp_step(end,stop)?
+    write_transport(mut wire,request,end) ?? fail mcp_error()
+    let response = read_head(mut wire,end,stop) ?? fail mcp_error()
+    let reply = response.headers
     if reply.status < 200 || reply.status >= 300 { fail mcp_error() }
     if id == 0 { return .Null }
     if client.version.is_empty() {
@@ -116,10 +122,22 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
         for i in 0..sid.len() { if sid.byte(i) < 33 || sid.byte(i) > 126 { fail mcp_error() } }
         client.session_id = sid
     }
-    rpc_result(std.json.Value.parse_bytes(reply.body) ?? fail mcp_error(), id)?
+    let media = (http.reply_header(reply,"content-type") ?? "").split(";")[0].trim().lower()
+    let bytes = std.bytes.Bytes.new()
+    if media == "text/event-stream" {
+        let parser = http.SseParser { max_line: MCP_BYTES, max_data: MCP_BYTES }
+        while read_reply_body(mut response,mut wire,mut bytes,std.u64.MAX,end,stop) ?? fail mcp_error() {
+            if mcp_event(mut parser,bytes.view_of(),id)? is .Some(data) { return data }
+            bytes.clear()
+        }
+        fail mcp_error()
+    }
+    if media != "application/json" { fail mcp_error() }
+    while read_reply_body(mut response,mut wire,mut bytes,MCP_BYTES,end,stop) ?? fail mcp_error() {}
+    rpc_result(std.json.Value.parse_bytes(bytes.view_of()) ?? fail mcp_error(), id)?
 }
 
-priv fn mcp_rpc(mut client: McpClient, spec: McpServer, method: str, params: str, end: u64, stop: || -> bool) -> std.json.Value needs {
+priv fn mcp_rpc(mut client: McpClient, spec: McpServer, method: str, params: str, end: u64, stop: || -> bool) -> std.json.Value needs { rustls.Native, std.sys.Dns,
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
 } fails { std.sys.IoError } {
     let _ = mcp_step(end,stop)?
@@ -134,7 +152,7 @@ priv fn mcp_rpc(mut client: McpClient, spec: McpServer, method: str, params: str
     match move result { .Ok(value) => value, .Err(error) => fail error }
 }
 
-priv fn invoke_mcp(mut client: McpClient, spec: McpServer, cwd: str, env: Vec<(str,str)>, q: McpQuery, stop: || -> bool) -> std.json.Value needs {
+priv fn invoke_mcp(mut client: McpClient, spec: McpServer, cwd: str, env: Vec<(str,str)>, q: McpQuery, stop: || -> bool) -> std.json.Value needs { rustls.Native, std.sys.Dns,
     std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
 } fails { std.sys.IoError } {
     let end = http.read_deadline(std.sys.Clock.now(),110_000)

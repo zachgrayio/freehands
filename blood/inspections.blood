@@ -39,7 +39,7 @@ priv linear struct RunningRead {
     priv thread: std.sys.Thread<Option<TimedOutcome>>
 }
 
-priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { std.sys.Net, std.sys.Poll,
+priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
     CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
     let Inspection { at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
@@ -68,7 +68,7 @@ priv fn cancel_reads(move running: Vec<RunningRead>) {
 }
 
 priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, modes: Route,
-    r: Recording, turn: u64, jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) needs { std.sys.Net, std.sys.Poll,
+    r: Recording, turn: u64, jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
     CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError } {
     let finished = std.sync.Channel.new<u64>(end - first)

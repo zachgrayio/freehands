@@ -124,7 +124,7 @@ priv fn output_path(dir: str, turn: u64, i: u64) -> str {
     child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
 }
 
-priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> (str, i32) needs { CensusSys, std.sys.Net, std.sys.Poll,
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> (str, i32) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let path = if user {

@@ -5,6 +5,7 @@ namespace freehands
 priv linear struct SecureFixture {
     priv listener: std.os.Fd
     priv server: tls.TlsServer
+    priv mcp: bool
 }
 
 priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
@@ -50,8 +51,32 @@ priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys
     } catch { _ => false }
 }
 
+priv fn exchange_mcp(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        if s.read_line_str(4096, std.u64.MAX)? != .Some("POST /v1 HTTP/1.1") { return false }
+        let auth = false
+        let size = 0u64
+        loop {
+            let line = s.read_line_str(4096, std.u64.MAX)? ?? return false
+            if line.is_empty() { break }
+            if line == "authorization: Bearer test-only" { auth = true }
+            if line.lower().starts_with("content-length:") { size = std.num.parse_u64(line[15..line.len()].trim())? }
+        }
+        if !auth || size != 2 { return false }
+        let body = std.bytes.Bytes.new()
+        while body.len() < size { if s.read(mut body, size - body.len(), std.u64.MAX)? == 0 { return false } }
+        if body.view_of() != b"{}" { return false }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: lane-4\r\nTransfer-Encoding: chunked\r\n\r\n")
+        http.encode_chunk(mut bytes,b"data: {\"id\":4,\"jsonrpc\":\"2.0\",")
+        http.encode_chunk(mut bytes,b"\"result\":{\"ok\":true}}\n\n")
+        s.write_all(bytes.view_of(), std.u64.MAX)?
+        true
+    } catch { _ => false }
+}
+
 priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
-    let SecureFixture { server, listener } = move f
+    let SecureFixture { server, listener, mcp } = move f
     defer server.close()
     defer std.sys.Net.close_quiet(move listener)
     let fd = std.sys.Net.accept(listener) ?? return false
@@ -59,53 +84,74 @@ priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sy
     let hs = tls.io.Handshake.server_manual(server, move fd, [5u8; 32])
     let s: http.Socket = try { http.Socket.handshake(move hs, std.u64.MAX)? } catch { _ => return false }
     defer s.close()
-    exchange_frames(mut s)
+    if mcp { exchange_mcp(mut s) } else { exchange_frames(mut s) }
+}
+
+priv fn verified_exchange(mcp: bool) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process } fails { Usage, std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, ReadError, ModelError } {
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
+        not_after: std.time.Timestamp { ns: 4_102_444_800_000_000_000 },
+    }
+    let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "test only", key: [1u8; 32], serial: [1u8; 16], validity })?
+    let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root.view_of(), [1u8; 32], [2u8; 32], [2u8; 16])?
+    let pem = tls.cert_pem(root.view_of())
+    for trust in [false, true] {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let (endpoint, server) = {
+            errdefer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let endpoint = api_endpoint("https://127.0.0.1:$port/v1", "test-only")?
+            let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2u8; 32])?, names: ["localhost"] }
+            let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+            (endpoint, server)
+        }
+        let fixture = SecureFixture { listener, server, mcp }
+        let thread = match std.sys.Thread.spawn(move fixture, std.sys.Thread.Options {}, serve_fixture) {
+            .Ok(t) => t
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                let SecureFixture { listener: fd, server: unused, .. } = move arg
+                std.sys.Net.close_quiet(move fd)
+                unused.close()
+                fail Usage {}
+            }
+        }
+        defer { assert std.sys.Thread.join(move thread) == trust }
+        if mcp {
+            let spec = McpServer { name: "demo", url: endpoint.base.clone(), headers: [("authorization", "Bearer test-only")] }
+            let client = McpClient { child: .None }
+            defer drop_client(move client)
+            let result = try http_rpc(mut client,spec,"{}",4,std.u64.MAX,{ => false },if trust { .Some(pem.view_of()) } else { .None })
+            if trust {
+                assert result is .Ok(value) && std.json.encode(value) == r#"{"ok":true}"#
+                assert client.session_id == "lane-4"
+            } else { assert result is .Err && client.session_id.is_empty() }
+            continue
+        }
+        let result = try connect_responses(endpoint, "test-session", if trust { .Some(pem.view_of()) } else { .None })
+        match move result {
+            .Err(err) => { assert !trust && err is .Connect }
+            .Ok(conn) => {
+                defer abort_socket(move conn)
+                assert trust
+                assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Ping(_))
+                let text = ""
+                for _i in 0..49152 { text.push("x") }
+                send_ws_text(mut conn, text, std.u64.MAX)?
+                assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Message(.Text("done")))
+            }
+        }
+    }
 }
 
 test "WSS verifies the server before upgrade and carries ping and multi-record frames" {
-    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live } {
-        let validity = tls.CertValidity {
-            not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
-            not_after: std.time.Timestamp { ns: 4_102_444_800_000_000_000 },
-        }
-        let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "test only", key: [1u8; 32], serial: [1u8; 16], validity })?
-        let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root.view_of(), [1u8; 32], [2u8; 32], [2u8; 16])?
-        let pem = tls.cert_pem(root.view_of())
-        for trust in [false, true] {
-            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-            let (endpoint, server) = {
-                errdefer std.sys.Net.close_quiet(move listener)
-                let port = std.sys.Net.local_port(listener)?
-                let endpoint = api_endpoint("https://127.0.0.1:$port/v1", "test-only")?
-                let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2u8; 32])?, names: ["localhost"] }
-                let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
-                (endpoint, server)
-            }
-            let fixture = SecureFixture { listener, server }
-            let thread = match std.sys.Thread.spawn(move fixture, std.sys.Thread.Options {}, serve_fixture) {
-                .Ok(t) => t
-                .Err(e) => {
-                    let std.sys.Thread.SpawnError { arg, .. } = move e
-                    let SecureFixture { listener: fd, server: unused } = move arg
-                    std.sys.Net.close_quiet(move fd)
-                    unused.close()
-                    fail Usage {}
-                }
-            }
-            defer { assert std.sys.Thread.join(move thread) == trust }
-            let result = try connect_responses(endpoint, "test-session", if trust { .Some(pem.view_of()) } else { .None })
-            match move result {
-                .Err(err) => { assert !trust && err is .Connect }
-                .Ok(conn) => {
-                    defer abort_socket(move conn)
-                    assert trust
-                    assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Ping(_))
-                    let text = ""
-                    for _i in 0..49152 { text.push("x") }
-                    send_ws_text(mut conn, text, std.u64.MAX)?
-                    assert next_ws_event(mut conn, std.u64.MAX)? is .Some(.Message(.Text("done")))
-                }
-            }
-        }
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(false)?
+    }
+}
+
+test "MCP HTTPS verifies before POST and decodes chunked events and session headers" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(true)?
     }
 }

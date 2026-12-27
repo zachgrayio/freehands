@@ -58,3 +58,13 @@ test "unexpected JSON-RPC IDs and error responses are not accepted as MCP result
         assert (try rpc_result(std.json.Value.parse(bad)?,3)) is .Err
     }
 }
+
+test "MCP streamed replies accept fragmented UTF-8 after notifications but never a different ID" {
+    let parser = http.SseParser { max_line: MCP_BYTES, max_data: MCP_BYTES }
+    let raw: [u8] = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":9,\r\ndata: \"result\":{\"answer\":\"✓\"}}\n\n"
+    for i in 0..raw.len() - 1 { assert mcp_event(mut parser,raw[i..i+1],9)? is .None }
+    let value = mcp_event(mut parser,raw[raw.len()-1..raw.len()],9)? ?? fail Usage {}
+    assert field(value,"answer") == "✓"
+    assert (try mcp_event(mut parser,raw,10)) is .Err
+    assert (try mcp_event(mut parser,b"data: not-json\n\n",9)) is .Err
+}
