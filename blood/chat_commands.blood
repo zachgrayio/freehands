@@ -103,6 +103,11 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
     }
     s.notice = ""
     match name {
+        "worktree" => {
+            s.draft.clear()
+            if arg.is_empty() { s.worktree = .Some(checkout_picker(s.cwd)?) }
+            else { run_checkout(mut e, mut s, parse_checkout(arg, s.sid)?)? }
+        }
         "fork" => {
             if !arg.is_empty() { fail provider_error("Use /fork without arguments") }
             let child = fork_session(home, m)?

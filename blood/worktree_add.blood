@@ -148,26 +148,35 @@ priv fn rollback_checkout(mut runner: ProjectGit, home: str, main: str, dest: Ne
     let _ = project_git(mut runner, main, ["update-ref", "-d", "refs/heads/${dest.branch}", dest.tip.clone()])?
 }
 
-priv fn setup_checkout(home: str, layout: Layout, mut dest: NewCheckout, source: freehands.peer.Leases, target: freehands.peer.Leases, trust: Option<bool>) needs {
-    std.sys.Fs, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Env,
+priv fn create_checkout(layout: Layout, dest: NewCheckout, source: freehands.peer.Leases, target: freehands.peer.Leases) -> ProjectGit needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
 } fails { std.sys.IoError } {
     let writers = freehands.peer.grants(source) ?? fail provider_error("Missing source reservation")
     for g in freehands.peer.grants(target) ?? fail provider_error("Missing target reservation") { writers.push(g) }
     let runner = ProjectGit { writers }
     freehands.peer.fence_root(target, dest.root) ?? fail provider_error("Worktree in use")
     let _ = project_git(mut runner, layout.current, ["worktree", "add", "-b", dest.branch.clone(), "--", dest.root.clone(), dest.tip.clone()])?
+    runner
+}
+
+priv fn unwind_checkout(mut runner: ProjectGit, home: str, main: str, dest: NewCheckout, target: freehands.peer.Leases, error: std.sys.IoError) -> std.sys.IoError needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} {
+    try { rollback_checkout(mut runner, home, main, dest, target)? } catch {
+        std.sys.IoError { path: reason, .. } => return std.sys.io(error.kind, "Source unchanged; kept ${dest.root}: $reason: ${error.path}")
+    }
+    error.clone()
+}
+
+priv fn setup_checkout(home: str, layout: Layout, mut dest: NewCheckout, source: freehands.peer.Leases, target: freehands.peer.Leases, trust: Option<bool>) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let runner = create_checkout(layout, dest, source, target)?
     try {
         freehands.peer.fence_root(target, dest.root) ?? fail provider_error("Worktree in use")
         checkout_includes(mut runner, mut dest, layout.current)?
         if trust is .Some(value) { let _ = decide(home, dest.root, value)? }
-    } catch {
-        std.sys.IoError { kind, path } => {
-            try { rollback_checkout(mut runner, home, layout.main, dest, target)? } catch {
-                std.sys.IoError { path: reason, .. } => fail std.sys.io(kind, "Source unchanged; kept ${dest.root}: $reason: $path")
-            }
-            fail std.sys.io(kind, path)
-        }
-    }
+    } catch { error => fail unwind_checkout(mut runner, home, layout.main, dest, target, error) }
 }
 
 priv fn add_checkout(home: str, cwd: str, branch: str, base: Option<str>) -> str needs {

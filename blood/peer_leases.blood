@@ -92,3 +92,16 @@ pub fn acquire_leases(home: str, roots: Vec<str>) -> Leases needs {
     }
     lease_attempt(profile, dirs)?
 }
+
+/// The lease is a short-lived participant of its own. The editor moving
+/// the workspace is the only other participant that does not count here.
+pub fn other_sessions(set: Leases, root: str, editor: str) -> bool needs { std.sys.Clock } fails { Failure } {
+    for lease in set.held {
+        if lease.root != root { continue }
+        let (seen, state) = prepare(lease.client, true)?
+        if seen.others.len() != state.peers.len() { return true }
+        for peer in state.peers { if peer.id != editor { return true } }
+        return false
+    }
+    fail Failure.Invalid
+}

@@ -5,6 +5,7 @@ namespace freehands
 priv struct Chat {
     priv theme: str = DEFAULT_THEME
     priv width: u64 = 80
+    priv height: u64 = 24
     priv branch: str = ""
     priv cwd: str
     priv folder: Project
@@ -12,6 +13,8 @@ priv struct Chat {
     priv picker: Option<SessionPicker> = .None
     priv pending: Option<Meta> = .None
     priv choices: Option<SettingPicker> = .None
+    priv relocate_failed: bool = false
+    priv worktree: Option<CheckoutPicker> = .None
     priv sid: str = ""
     priv model: str = ""
     priv sheets: Vec<Sheet> = []
@@ -223,6 +226,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 } {
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
+    if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
     if text == "/peers" || text == "/outbox" {
         open_activity(mut s.drawer)
     } else if text == "/processes" || text == "/subprocesses" {
@@ -281,6 +285,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if s.worksheet is .Some(index) { return worksheet_keys(mut e, mut s, index, ev, rx) }
+    if s.worktree is .Some(_) { return checkout_keys(mut e, mut s, ev, rx) }
     if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
     if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
     if s.transcript is .Some(_) || s.processes.open {

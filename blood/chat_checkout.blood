@@ -1,0 +1,241 @@
+/// ui/chat/commands/worktree/menu.rs. Keep names as they were when the
+/// picker opened and revalidate the branch pair on confirmation.
+namespace freehands
+
+@derive(Copy, Eq)
+priv enum CheckoutPage { Actions, Targets, Confirm, Create, Wip }
+@derive(Copy, Eq)
+priv enum CheckoutChoice { Move, Fresh, Merge, Remove }
+
+priv struct CheckoutPicker {
+    priv page: CheckoutPage = .Actions
+    priv layout: Layout
+    priv at_root: bool = false
+    priv main: str = ""
+    priv current: str = ""
+    priv others: Vec<(str, str)> = []
+    priv choices: Vec<CheckoutChoice> = []
+    priv action: CheckoutChoice = .Move
+    priv source: str = ""
+    priv target: str = ""
+    priv title: str = "Worktree"
+    priv options: Vec<str> = []
+    priv selected: u64 = 0
+    priv top: u64 = 0
+    priv pressed: Option<u64> = .None
+    priv fields: Vec<tui.TextInputState> = [tui.TextInputState.single_line(), tui.TextInputState.single_line()]
+    priv replace: bool = false
+    priv changes: u64 = 0
+    priv error: str = ""
+}
+
+priv fn checkout_picker(cwd: str) -> CheckoutPicker needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let layout = checkout_layout(cwd)?
+    let p = CheckoutPicker { layout: layout.clone(), at_root: (std.os.physical_path(cwd) ?? "") == layout.current }
+    for tree in git_checkout(layout.main)?.worktrees()? {
+        let root = std.os.physical_path(tree.root) ?? fail provider_error("Worktree is no longer registered")
+        let name = (git.refs.head_branch(tree) ?? .None) ?? "detached"
+        if root == layout.main { p.main = name.clone() }
+        if root == layout.current { p.current = name.clone() }
+        else if root != layout.main { p.others.push((root, name)) }
+    }
+    if p.main.is_empty() || p.current.is_empty() { fail provider_error("Missing worktree registration") }
+    p.others.sort_by(|a,b| a.0.cmp(b.0))
+    if p.at_root { p.choices.push(.Move); p.options.push("Create and move this session") }
+    p.choices.push(.Fresh)
+    p.options.push("Start an isolated session")
+    if layout.current != layout.main || !p.others.is_empty() {
+        p.choices.push(.Merge)
+        let which = if layout.current == layout.main { "a" } else { "this" }
+        p.options.push("Merge $which worktree into ${p.main}…")
+    }
+    if !p.others.is_empty() { p.choices.push(.Remove); p.options.push("Remove another checkout without merging…") }
+    p
+}
+
+priv fn wip_picker(branch: str, base: Option<str>) -> CheckoutPicker {
+    let p = CheckoutPicker { page: .Wip, layout: Layout { current: "", main: "" }, title: "Pre-session changes",
+        options: ["[1] Move all WIP", "[2] Copy and keep main", "[3] Start clean at HEAD"] }
+    p.fields[0].set_text(branch.clone())
+    p.fields[1].set_text(base.clone() ?? "")
+    p
+}
+
+priv fn checkout_visible(p: CheckoutPicker, width: u64, height: u64) -> bool {
+    if width < 22 || std.text.str_width(p.title) > width || height < (if p.page == .Create { 6u64 } else { 3u64 }) { return false }
+    if p.page == .Confirm { for label in p.options { if std.text.str_width(label) + 2 > width { return false } } }
+    true
+}
+
+priv fn draw_checkout(mut p: CheckoutPicker, theme: str, mut v: tui.View<TurnEvent>) {
+    let t = appearance(theme, v.color_depth())
+    let width = v.width().to_u64()
+    let height = v.height().to_u64()
+    let n = std.num.min(7u64, height.saturating_sub(2))
+    p.top = p.selected.saturating_sub(n.saturating_sub(1))
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        if !checkout_visible(p, width, height) { v.text("Resize · Esc cancel", foreground: t.warn.foreground); return }
+        v.text_untrusted(p.title, foreground: t.title.foreground, bold: true)
+        if p.page == .Create {
+            for i in 0..2 {
+                let value = p.fields[i].text()
+                let label = if i == 0 { "Branch" } else { "Base  " }
+                let prompt = if i == 0 { "e.g. feat/parser" } else { "HEAD" }
+                let text = if value.is_empty() { prompt } else { value }
+                v.text_untrusted("$label    $text", selection(t, p.selected == i))
+            }
+            let labels = ["Move my edits · ask about existing work", "Copy and keep originals", "Start clean · leave all edits here", "Move all eligible work, including existing edits"]
+            let label = if p.action == .Fresh { "New chat · leave edits here" } else { labels[p.changes].clone() }
+            v.text_untrusted("Changes   $label", selection(t, p.selected == 2))
+            v.text_untrusted(p.error, foreground: t.warn.foreground)
+            v.text("Tab fields · ←→ changes · Enter create · Esc cancel", foreground: t.quiet.foreground)
+        } else {
+            for i in p.top..std.num.min(p.top + n, p.options.len()) {
+                let mark = if i == p.selected { "›" } else { " " }
+                v.text_untrusted("$mark ${p.options[i]}", selection(t, p.selected == i))
+            }
+            let hint = if p.page == .Wip { "1–3 choose · Esc cancel" } else { "↑↓ navigate · Enter select · Esc cancel" }
+            v.text(hint, foreground: t.quiet.foreground)
+        }
+    }
+}
+
+priv fn checkout_confirmation(mut p: CheckoutPicker, path: str, branch: str) needs { std.sys.Process, std.sys.Env } {
+    p.page = .Confirm
+    p.source = branch.clone()
+    p.target = path.clone()
+    p.options = ["Cancel"]
+    if p.action == .Remove {
+        let count = git_policy(path, ["rev-list", "--count", "refs/heads/${p.main}..HEAD"])
+        let summary = if count is .Some(n) { "${n.trim()} commit(s) not in ${p.main}" } else { "merge status unknown" }
+        p.title = "Remove $branch? · $summary"
+        p.options.push("Remove checkout and ignored files · keep branch")
+    } else {
+        p.title = "Merge $branch into ${p.main}? · Keep both branches"
+        p.options.push("Merge and keep checkout · stay here")
+        if p.at_root && path == p.layout.current { p.options.push("Merge and return · remove checkout and ignored files") }
+    }
+}
+
+priv enum CheckoutInput { Stay, Close, Run(CheckoutRequest) }
+
+priv fn checkout_submit(mut p: CheckoutPicker) -> CheckoutInput needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let i = p.selected
+    if p.page == .Create || p.page == .Wip {
+        let branch = p.fields[0].text().trim()
+        let rev = p.fields[1].text().trim()
+        let base: Option<str> = if rev.is_empty() { .None } else { .Some(rev) }
+        if p.page == .Create {
+            try { let _ = validate_checkout(p.layout, branch, base)? } catch {
+                std.sys.IoError { path, .. } => { p.error = single(path); return .Stay }
+            }
+        }
+        if p.action == .Fresh { return .Run(.Fresh { branch, base }) }
+        let policy = [TransferPolicy.Auto, .Keep, .Clean, .MoveAll][p.changes]
+        return .Run(.Move { branch, base, policy })
+    }
+    p.selected = 0
+    p.top = 0
+    if p.page == .Confirm {
+        if i == 0 { return .Close }
+        verify_checkout(p.layout.main, p.target)?
+        let dest = checkout_branch(git_checkout(p.layout.main)?) ?? "detached"
+        let source = checkout_branch(git_checkout(p.target)?) ?? "detached"
+        if source != p.source || dest != p.main { fail provider_error("Checkout or destination branch changed. Open /worktree again.") }
+        if p.action == .Remove { return .Run(.Remove { target: .Some(p.target.clone()), delete: false }) }
+        if i == 2 { return .Run(.Finish { delete: false }) }
+        return .Run(.Merge { target: .Some(p.target.clone()) })
+    }
+    if p.page == .Targets {
+        let (path, name) = p.others[i].clone()
+        checkout_confirmation(mut p, path, name)
+        return .Stay
+    }
+    p.action = p.choices[i]
+    p.options.clear()
+    if p.action == .Move || p.action == .Fresh {
+        p.page = .Create
+        p.title = if p.action == .Fresh { "New isolated session" } else { "New worktree · move this session" }
+    } else if p.action == .Remove || p.layout.current == p.layout.main {
+        p.page = .Targets
+        p.title = if p.action == .Remove { "Remove which worktree?" } else { "Merge which worktree?" }
+        for (path, name) in p.others { p.options.push("$name · ${single(path)}") }
+    } else {
+        let path = p.layout.current.clone()
+        let name = p.current.clone()
+        checkout_confirmation(mut p, path, name)
+    }
+    .Stay
+}
+
+priv fn checkout_input(mut p: CheckoutPicker, ev: terminal.Event, rx: [u8], width: u64, height: u64) -> CheckoutInput needs {
+    std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc,
+} fails { std.sys.IoError } {
+    let visible = checkout_visible(p, width, height)
+    if ev is .Paste { span } && p.page == .Create && p.selected < 2 {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            if p.replace { p.fields[p.selected].clear(); p.replace = false }
+            let _ = p.fields[p.selected].paste(single(std.text.from_utf8_lossy(rx[at..at+size])))
+            p.error = ""
+        }
+    }
+    if ev is .Mouse { kind, button, row, .. } && visible && p.page != .Create && p.page != .Wip {
+        let y = row.to_u64()
+        let i = p.top + y.saturating_sub(1)
+        if kind == terminal.MOUSE_SCROLL_UP { p.selected = p.selected.saturating_sub(1) }
+        else if kind == terminal.MOUSE_SCROLL_DOWN { p.selected = std.num.min(p.options.len()-1, p.selected+1) }
+        else if button == 0 {
+            let valid = y > 0 && y <= std.num.min(7u64, height-2) && i < p.options.len()
+            if kind == terminal.MOUSE_PRESS {
+                p.pressed = .None
+                if valid { p.selected = i; p.pressed = .Some(i) }
+            } else if kind == terminal.MOUSE_RELEASE && p.pressed.take() == .Some(i) && valid { return checkout_submit(mut p)? }
+        }
+    }
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        p.pressed = .None
+        let ctrl = mods & terminal.MOD_CTRL != 0
+        if code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 113) { return .Close }
+        if !visible { return .Stay }
+        if p.page == .Wip {
+            if code < 49 || code > 51 || kind != terminal.KEY_PRESS { return .Stay }
+            p.changes = [3u64, 1, 2][code.to_u64()-49]
+            return checkout_submit(mut p)?
+        }
+        if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS { return checkout_submit(mut p)? }
+        let count = if p.page != .Create { p.options.len() } else if p.action == .Fresh { 2u64 } else { 3u64 }
+        let up = code == terminal.KEY_UP || code == terminal.KEY_TAB && mods & terminal.MOD_SHIFT != 0
+        p.error = ""
+        if up || code == terminal.KEY_DOWN || code == terminal.KEY_TAB {
+            p.selected = (p.selected + (if up { count - 1 } else { 1u64 })) % count
+            p.replace = false
+        } else if p.page == .Create {
+            if p.selected == 2 {
+                if code == terminal.KEY_LEFT { p.changes = (p.changes + 3) % 4 }
+                if code == terminal.KEY_RIGHT || code == 32 { p.changes = (p.changes + 1) % 4 }
+            } else if ctrl && code == 97 { p.replace = true }
+            else if code != terminal.KEY_ENTER {
+                if p.replace { p.fields[p.selected].clear(); p.replace = false }
+                let _ = p.fields[p.selected].handle_key(tui.KeyEvent { code, mods, kind })
+            }
+        }
+    }
+    .Stay
+}
+
+priv fn checkout_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+} {
+    let menu = s.worktree.take() ?? return .None
+    try {
+        match checkout_input(mut menu, ev, rx, s.width, s.height)? {
+            .Stay => s.worktree = .Some(menu)
+            .Close => ()
+            .Run(req) => run_checkout(mut e, mut s, req)?
+        }
+    } catch { std.sys.IoError { path, .. } => s.notice = path }
+    .Redraw
+}

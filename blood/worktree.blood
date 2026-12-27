@@ -26,15 +26,19 @@ priv fn clean_crlf(tree: git.Repo, index: git.index.Index, path: str) -> bool ne
     if !text.contains("\r\n") || text.contains("\0") { return false }
     let normalized = text.replace("\r\n", "\n")
     if git.Oid.hash_object(tree.object_format() ?? return false, .Blob, normalized) != expected { return false }
-    let output = git_policy(tree.root, ["check-attr", "-z", "text", "crlf", "eol", "--", path.clone()]) ?? return false
+    converts_crlf(tree.root, path, text)
+}
+
+priv fn converts_crlf(root: str, path: str, text: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let output = git_policy(root, ["check-attr", "-z", "text", "crlf", "eol", "--", path.clone()]) ?? return false
     let fields = output.split("\0")
     if fields.len() < 9 || fields[0] != path || fields[3] != path || fields[6] != path { return false }
     let text_mode = if fields[2] == "unspecified" { fields[5] } else { fields[2] }
     if text_mode == "unset" { return false }
     if text_mode == "set" || text_mode == "input" || fields[8] == "lf" || fields[8] == "crlf" { return true }
-    if normalized.contains("\r") { return false }
+    if text.replace("\r\n", "\n").contains("\r") { return false }
     if text_mode == "auto" { return true }
-    let mode = git_policy(tree.root, ["config", "--get", "core.autocrlf"]) ?? return false
+    let mode = git_policy(root, ["config", "--get", "core.autocrlf"]) ?? return false
     setting_on(mode) || mode.trim().eq_ignore_ascii_case("input")
 }
 

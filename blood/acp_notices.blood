@@ -6,6 +6,7 @@ namespace freehands
 priv linear struct Subscription {
     priv console: bool
     priv sid: str
+    priv cwd: str
     priv repo: Option<Snapshots>
     priv cursor: PeerTurns
     priv input: std.sync.Channel<freehands.peer.PeerView>
@@ -87,7 +88,7 @@ priv fn observe_notices(move s: Subscription) needs { std.sys.Fs, std.sys.Proces
         // queue. Coalesce the status, never the pending patches or archive.
         let full = false
         if s.console {
-            match s.output.try_send(.Peers { sid: s.sid.clone(), view: view.clone(), patches: patches.clone() }) {
+            match s.output.try_send(.Peers { sid: s.sid.clone(), cwd: s.cwd.clone(), view: view.clone(), patches: patches.clone() }) {
                 .Ok => { patches.clear(); view.archive = .None }
                 .Err(.Closed { .. }) => return
                 .Err(.Full { .. }) => full = true
@@ -114,7 +115,7 @@ priv fn attach_notices(mut lane: Lane, out: std.sync.Sink<TurnEvent>, move input
 } {
     let since = std.sys.Clock.wall().ns.to_f64() / 1e9
     let repo = snapshots(lane.record, std.sys.Env.vars())
-    let sub = Subscription { console, sid: lane.record.meta.id.clone(), cursor: PeerTurns { since }, repo, input: move input, output: out.share() }
+    let sub = Subscription { console, cwd: lane.record.meta.cwd.clone(), sid: lane.record.meta.id.clone(), cursor: PeerTurns { since }, repo, input: move input, output: out.share() }
     match std.sys.Thread.spawn(move sub, std.sys.Thread.Options {}, observe_notices) {
         .Ok(thread) => {
             if move std.mem.replace(mut lane.notices, .Some(move thread)) is .Some(old) { std.sys.Thread.join(move old) }

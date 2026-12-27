@@ -1,0 +1,119 @@
+/// src/session/undo/restore/mod.rs. Check the actual on-disk parents, not
+/// just the snapshot's names. A directory is never a replaceable leaf.
+namespace freehands
+
+priv fn restore_path(root: str, path: str, create: bool) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !valid_edit_path(path) || (std.os.physical_path(root) ?? "") != root { fail provider_error("Unsafe restore path: $path") }
+    let parts = path.split("/")
+    let at = root.clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if std.os.target() is .Windows { let _ = branch_slug(part)? }
+        at = child_path(at, part)
+        let leaf = i+1 == parts.len()
+        let stat = try { std.sys.Fs.lstat(at)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => {
+                if leaf || !create { continue }
+                std.sys.Fs.create_dir(at)?
+                std.sys.Fs.lstat(at)?
+            }
+            _ => ?
+        }
+        if leaf {
+            if stat.kind != .File && stat.kind != .Symlink { fail provider_error("Cannot replace directory or special file at $path") }
+            continue
+        }
+        if stat.kind != .Dir || (std.os.physical_path(at) ?? "") != at { fail provider_error("Unsafe parent of $path") }
+        if !((try std.sys.Fs.lstat(child_path(at, ".git"))) is .Err(std.sys.IoError { kind: .NotFound, .. })) {
+            fail provider_error("Cannot restore: nested Git repository at $at")
+        }
+    }
+    at
+}
+
+priv fn require_file(root: str, path: str, version: Option<(git.Oid, u32)>) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let target = restore_path(root, path, false)?
+    let mismatch = provider_error("File changed during migration: $path")
+    let info = try { std.sys.Fs.lstat(target)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { if version is .None { return }; fail mismatch }
+        _ => ?
+    }
+    let (id, mode) = version ?? fail mismatch
+    if mode == 0xA000 && info.kind == .Symlink {
+        if git.Oid.hash_object(id.format(), .Blob, std.sys.Fs.read_link(target)?) == id { return }
+        fail mismatch
+    }
+    if info.kind != .File || (mode != 0x81A4 && mode != 0x81ED) { fail mismatch }
+    if !(std.os.target() is .Windows) && (info.mode & 0x40 != 0) != (mode == 0x81ED) { fail mismatch }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(target, 64 << 20)?
+    if git.Oid.hash_object(id.format(), .Blob, bytes.view_of()) == id { return }
+    let text = bytes.into_str() ?? fail mismatch
+    if text.contains("\0") || !text.contains("\r\n") || git.Oid.hash_object(id.format(), .Blob, text.replace("\r\n", "\n")) != id || !converts_crlf(root, path, text) { fail mismatch }
+}
+
+/// Publish the verified blob by same-directory rename. An absent destination
+/// uses a no-replace link, so a late file creation cannot be overwritten.
+priv fn install_version(root: str, path: str, expected: Option<(git.Oid, u32)>, replacement: Option<(git.Oid, u32)>, mut store: git.object.Store) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    require_file(root, path, expected)?
+    if expected == replacement { return }
+    let target = restore_path(root, path, replacement is .Some(_))?
+    let (id, mode) = replacement ?? { std.sys.Fs.remove(target)?; return }
+    let data = store.read_blob(id) ?? fail provider_error("Missing snapshot contents at $path")
+    let parent = std.path.parent_in(std.path.host_flavor(), target) ?? fail provider_error("Missing parent")
+    let nonce = std.Uuid.v4() ?? fail provider_error("Missing random source")
+    let tmp = child_path(parent, ".restore-${nonce.text()}")
+    if mode == 0xA000 {
+        if std.os.target() is .Windows { fail provider_error("Cannot transfer symlink $path on this platform") }
+        let link = data.into_str() ?? fail provider_error("Invalid symlink at $path")
+        std.os.symlink(link, tmp) ?? fail provider_error("Cannot create symlink at $path")
+    } else {
+        if mode != 0x81A4 && mode != 0x81ED { fail provider_error("Unsupported mode at $path") }
+        let fd = std.sys.Fs.open(tmp, .CreateNew)?
+        errdefer { let _ = try std.sys.Fs.remove(tmp) }
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data.view_of())?
+        if !(std.os.target() is .Windows) { std.sys.set_file_mode(fd, mode & 0x1FF)? }
+    }
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    require_file(root, path, expected)?
+    if expected is .None { std.os.link(tmp, target) ?? fail provider_error("Unexpected file at $path") }
+    else { std.sys.Fs.rename(tmp, target)? }
+}
+
+priv struct FileStep {
+    priv path: str
+    priv before: Option<(git.Oid, u32)>
+    priv after: Option<(git.Oid, u32)>
+}
+
+/// A late edit stops compensation for that file, never for unrelated files.
+priv fn compensate(root: str, steps: Vec<FileStep>, count: u64, mut db: git.object.Store) -> Vec<str> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.os.Libc,
+} {
+    let kept: Vec<str> = []
+    for offset in 0..count {
+        let step = steps[count - offset - 1]
+        if (try install_version(root, step.path, step.after, step.before, mut db)) is .Err(_) { kept.push(step.path.clone()) }
+    }
+    kept
+}
+
+priv fn install_steps(root: str, steps: Vec<FileStep>, mut db: git.object.Store, recovery: str) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    for step in steps { require_file(root, step.path, step.before)? }
+    for i in 0..steps.len() {
+        let step = steps[i]
+        try { install_version(root, step.path, step.before, step.after, mut db)? } catch {
+            std.sys.IoError { kind, path } => {
+                let kept = compensate(root, steps, i, mut db)
+                if kept.is_empty() { fail std.sys.io(kind, path) }
+                fail std.sys.io(kind, "$path; incomplete rollback; recovery snapshot $recovery: ${std.text.join(kept, ", ")}")
+            }
+        }
+    }
+}

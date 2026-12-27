@@ -1,0 +1,101 @@
+/// src/agent/worktree.rs. Mutations run synchronously on an idle lane.
+/// No UI cancellation between grant, metadata publication and release.
+namespace freehands
+
+priv fn stage_transfer(mut lane: Lane, from: Snapshots, p: Transfer, home: str, layout: Layout, mut dest: NewCheckout,
+    source: freehands.peer.Leases, target: freehands.peer.Leases) -> Snapshots needs {
+    std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let runner = create_checkout(layout, dest, source, target)?
+    try {
+        freehands.peer.fence_root(target, dest.root) ?? fail provider_error("Worktree in use")
+        if worktree_dirty(git_checkout(dest.root)?)? { fail provider_error("New worktree is not clean") }
+        checkout_includes(mut runner, mut dest, layout.current)?
+        let db = transfer_db(from, p.now)?
+        let steps = transfer_steps(p, dest, mut db)?
+        install_steps(dest.root, steps, mut db, p.now)?
+        errdefer { let _ = compensate(dest.root, steps, steps.len(), mut db) }
+        handoff(mut lane, from, dest.root, .None)?
+    } catch {
+        error => {
+            fail unwind_checkout(mut runner, home, layout.main, dest, target, error)
+        }
+    }
+}
+
+priv fn migrate_checkout(mut lane: Lane, home: str, name: str, base: Option<str>, policy: TransferPolicy, trusted: bool) -> str needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Threads, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env,
+    std.sys.Clock, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let from = snapshots(lane.record, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
+    let layout = checkout_layout(from.root)?
+    if layout.current != from.root { fail provider_error("Start at the repository root to migrate session-relative Undo paths") }
+    let source = freehands.peer.acquire_leases(home, [from.root.clone()])?
+    let changed: Vec<str> = []
+    let outcome: Result<str, std.sys.IoError> = try {
+        let peers = freehands.peer.other_sessions(source, from.root, lane.record.meta.id) ?? fail provider_error("Cannot verify workspace peers")
+        let plan = transfer(from, lane.record, policy, peers)?
+        let tip = validate_checkout(layout, name, .Some(base.clone() ?? plan.head.clone()))?
+        let root = checkout_destination(layout, home, name)?
+        let dest = NewCheckout { root: root.clone(), branch: name.clone(), tip }
+        std.sys.Fs.create_dir(root)?
+        let target = freehands.peer.acquire_leases(home, [root.clone()]) catch {
+            error => { let _ = try std.os.rmdir(root); fail error }
+        }
+        let staged = try stage_transfer(mut lane, from, plan, home, layout, mut dest, source, target)
+        let report = "Moved workspace to Git worktree $root (branch $name, from ${from.root}); copied ${plan.copy.len()} path(s)"
+        if staged is .Ok(to) {
+            if (try decide(home, root, trusted)) is .Err(_) { report.push("; could not save project trust") }
+            if !plan.skipped.is_empty() { report.push("; review paths preserved in source: ${std.text.join(plan.skipped, ", ")}") }
+            if !plan.clean.is_empty() { changed.push(from.root.clone()) }
+            try { cleanup_transfer(plan, from, to)? } catch {
+                std.sys.IoError { path, .. } => report.push("; source cleanup incomplete: $path")
+            }
+        }
+        let released = try freehands.peer.release_leases(move target)
+        if staged is .Err(error) { let _ = try std.os.rmdir(root); fail error }
+        if released is .Err(_) { report.push("; failed to release target reservation") }
+        report
+    }
+    freehands.peer.release_leases(move source, changed, "Moved to worktree $name") ?? fail provider_error("Releasing source reservation")
+    match outcome { .Ok(report) => report, .Err(error) => fail error }
+}
+
+priv fn finish_checkout(mut lane: Lane, home: str, delete: bool) -> str needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Threads, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env,
+    std.sys.Clock, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let from = snapshots(lane.record, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
+    let layout = checkout_layout(from.root)?
+    let old = layout.current
+    let main = layout.main
+    if old == main || old != from.root { fail provider_error("Run finish from the linked worktree root") }
+    let sid = std.Uuid.parse(lane.record.meta.id) ?? fail provider_error("Invalid session ID")
+    let leases = freehands.peer.acquire_leases(home, [main.clone(), old.clone()])?
+    let changed: Vec<str> = []
+    let notice = ""
+    let result: Result<str, std.sys.IoError> = try {
+        freehands.peer.fence_root(leases, old, .Some(sid)) ?? fail provider_error("Worktree in use by Freehands")
+        for active in active_under(home, old, matching_sessions(home, .None)?) {
+            if active != lane.record.meta.id { fail provider_error("Worktree in use by Freehands") }
+        }
+        verify_checkout(main, old)?
+        let branch = checkout_branch(git_checkout(old)?)?
+        let runner = ProjectGit { writers: freehands.peer.grants(leases) ?? fail provider_error("Missing worktree reservation") }
+        let report = merge_checkout(mut runner, main, old)?
+        changed.push(main.clone())
+        notice = preview_chars("$report: ${checkout_head(git_checkout(main)?)?}", 128)
+        try { let _ = handoff(mut lane, from, main, .Some(branch))? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, "$report, but session remains at $old: $path")
+        }
+        report.push(" and moved session back to $main")
+        try {
+            freehands.peer.fence_root(leases, old) ?? fail provider_error("Worktree in use")
+            if !active_under(home, old, matching_sessions(home, .None)?).is_empty() { fail provider_error("Worktree in use") }
+            remove_checkout(mut runner, home, main, old, delete)?
+        } catch { std.sys.IoError { path, .. } => report.push("; could not remove $old: $path") }
+        report
+    }
+    freehands.peer.release_leases(move leases, changed, notice) ?? fail provider_error("Releasing worktree reservation")
+    match result { .Ok(report) => report, .Err(error) => fail error }
+}

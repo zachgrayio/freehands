@@ -1900,3 +1900,113 @@ async fn worksheet_history_preserves_the_live_draft_and_journal() -> anyhow::Res
     assert_eq!(fs::read(path)?, original);
     Ok(())
 }
+
+// Exercise agent/worktree's migration invariant through the real terminal.
+// Open the result with the reference restore engine, including on the other host.
+#[tokio::test]
+async fn worktree_move_transfers_binary_edits_and_rust_undo() -> anyhow::Result<()> {
+    use freehands::session::{self, Mode, Session, undo::Snapshots};
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let layout = Layout::discover(root.path())?;
+    let main = &layout.main;
+    fs::write(main.join("keep.txt"), "original")?;
+    git(main, &["add", "keep.txt"])?;
+    git(main, &["commit", "-qm", "before"])?;
+    let (server, mut term) = launch(main, home.path()).await?;
+    term.type_keys("move my files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        r"printf changed > keep.txt; printf '\000\377\002' > added.txt; chmod +x added.txt",
+    )
+    .await;
+    recv(&mut ws).await;
+    send(&mut ws, done("ready", say("Ready to move"))).await;
+    term.until("Worked for").await;
+    let original = session::list(home.path(), main)?.remove(0);
+    let dir = home.path().join("sessions").join(&original.id);
+    let bad = dir.join("outputs/diff-bad.patch");
+    fs::write(&bad, "[broken\n")?;
+    term.type_keys("/worktree feat/transfer\r");
+    // A subsequent command is the barrier regardless of which JSON decoder
+    // reported the bad header. No checkout or branch may remain on failure.
+    term.type_keys("/rename StillHere\r");
+    term.until("Renamed").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    assert_eq!(session::resolve(home.path(), &original.id)?.cwd, *main);
+    assert_eq!(fs::read(main.join("keep.txt"))?, b"changed");
+    assert_eq!(fs::read(main.join("added.txt"))?, [0, 255, 2]);
+    fs::remove_file(bad)?;
+    term.type_keys("/worktree feat/transfer\r");
+    term.until("Moved workspace").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let meta = session::resolve(home.path(), &original.id)?;
+    let linked = &meta.cwd;
+    assert_ne!(linked, main);
+    assert_eq!(fs::read(main.join("keep.txt"))?, b"original");
+    assert!(!main.join("added.txt").exists());
+    assert_eq!(fs::read(linked.join("keep.txt"))?, b"changed");
+    assert_eq!(fs::read(linked.join("added.txt"))?, [0, 255, 2]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(linked.join("added.txt"))?.permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let saved = Session::open(
+        home.path(),
+        linked,
+        Mode::Local,
+        meta.model,
+        meta.effort,
+        Some(&original.id),
+    )?;
+    let db = Snapshots::new(&saved)?;
+    let plan = db.preview(None).await?;
+    assert_eq!(plan.steps.len(), 2);
+    db.undo(&plan, false).await?;
+    assert_eq!(fs::read(linked.join("keep.txt"))?, b"original");
+    assert!(!linked.join("added.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_move_all_never_cleans_the_staged_file() -> anyhow::Result<()> {
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let layout = Layout::discover(root.path())?;
+    let main = &layout.main;
+    fs::write(main.join("staged"), "mine")?;
+    git(main, &["add", "staged"])?;
+    fs::write(main.join("wip"), "unstaged")?;
+    let (_server, mut term) = launch(main, home.path()).await?;
+    term.type_keys("/worktree feat/move\r");
+    term.until("Pre-session").await;
+    term.type_keys("1");
+    term.until("Moved workspace").await;
+    let linked = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/move")
+        .expect("moved branch")
+        .0;
+    for dir in [main, &linked] {
+        assert_eq!(fs::read(dir.join("staged"))?, b"mine");
+    }
+    git(main, &["diff", "--exit-code", "--", "staged"])?;
+    git(main, &["ls-files", "--error-unmatch", "staged"])?;
+    assert_eq!(fs::read(linked.join("wip"))?, b"unstaged");
+    assert!(!main.join("wip").exists());
+    term.type_keys("/quit\r");
+    Ok(())
+}

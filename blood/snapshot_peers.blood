@@ -18,6 +18,7 @@ priv struct PeerCheckpoint {
 priv struct Competition {
     priv peers: Vec<PeerCheckpoint> = []
     priv uncertain: bool = false
+    priv horizon: f64 = 0.0
 }
 
 priv fn same_folder(dir: str, root: str) -> bool needs { std.sys.Fs, std.os.Libc } {
@@ -59,12 +60,15 @@ priv fn verify_inactive(dir: str, archive: bool, path: str, marker: str, covered
 priv fn peer_history(mut result: Competition, mut seen: std.Set<str>, id: str, path: str, marker: str, covered: bool, since: f64) needs { std.sys.Fs } {
     let verified = verified_until(marker)
     let rows = peer_entries(path) ?? {
-        if !covered || verified <= 0.0 || since < verified { result.uncertain = true }
+        if !covered || verified <= 0.0 || since < verified {
+            result.uncertain = true
+            result.horizon = if covered && verified > 0.0 { std.num.max(result.horizon, verified) } else { 1e100 }
+        }
         return
     }
     for row in move rows {
         if row.end_time is .None && row.time <= verified {
-            if since < verified { result.uncertain = true }
+            if since < verified { result.uncertain = true; result.horizon = std.num.max(result.horizon, verified) }
             continue
         }
         if row.owner != id || row.end_time is .Some(t) && t <= since { continue }
@@ -89,7 +93,7 @@ priv fn scan_peers(repo: Snapshots, owner: str, since: Option<f64>) -> Competiti
             let path = std.path.join(dir, "snapshots.json")
             if !std.sys.Fs.exists(path)? || !archive && !same_folder(dir, repo.root) { continue }
             let history = std.sys.Fs.lstat(path)?
-            if history.kind != .File { result.uncertain = true; continue }
+            if history.kind != .File { result.uncertain = true; result.horizon = 1e100; continue }
             let marker = std.path.join(dir, "verified-until.json")
             let covered = (try std.sys.Fs.lstat(marker)).ok() is .Some(m) && m.kind == .File && history.modified.ns <= m.modified.ns
             if since is .Some(t) { peer_history(mut result, mut seen, item.name, path, marker, covered, t) }

@@ -10,8 +10,8 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if cwd != s.cwd || s.branch == label { return .None }
             s.branch = label
         }
-        .Peers { sid, view, patches } => {
-            if sid != s.sid { return .None }
+        .Peers { sid, cwd, view, patches } => {
+            if sid != s.sid || cwd != s.cwd { return .None }
             drawer_update(mut s.drawer, move view)
             for item in move patches { s.deferred.push(move item) }
             if s.started is .None { flush_peer_changes(e, mut s) }
@@ -92,12 +92,19 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
 
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
     s.width = v.width().to_u64()
+    s.height = v.height().to_u64()
     if s.worksheet is .Some(i) {
         s.tabs = visible_tabs(s, e.defaults.modes, i, v.width().to_u64(), v.height().to_u64())
         draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.tabs, s.sheets.len(), i, s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
         return
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }
+    if s.worktree.take() is .Some(menu) {
+        let p = menu
+        draw_checkout(mut p, s.theme, mut v)
+        s.worktree = .Some(p)
+        return
+    }
     let t = appearance(s.theme, v.color_depth())
     if s.drawer.open { draw_activity(mut s.drawer, t, mut v); return }
     if s.processes.open { draw_processes(mut s.processes, s.started is .Some(_), t, mut v); return }
