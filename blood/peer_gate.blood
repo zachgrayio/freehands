@@ -14,7 +14,7 @@ priv linear struct Participant {
     priv node: Node
     priv board: Board
     priv view: View
-    priv output: Producer
+    priv output: Option<Producer> = .None
     priv state: State
     priv readers: Vec<Remote> = []
     priv uncertain: bool = false
@@ -28,15 +28,15 @@ priv fn drop_remote(move remote: Remote) needs { Iox } {
     close_view(move view)
 }
 
-priv fn drop_ports(move p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.sys.Clock } {
+priv fn drop_ports(move p: Participant, opening: bool = false) needs { WriterSys, Iox, std.sys.Fs, std.sys.Clock } {
     let Participant { node, board, view, output, readers, ports_lock, roster_lock, checking, owner, .. } = move p
     for check in move checking { let _ = join_check(move check) }
     let id = node.id
     defer close_owner(move owner, id)
-    closing(ports_lock)
+    if !opening { closing(ports_lock) }
     defer release_lock(move ports_lock)
     for remote in move readers { drop_remote(move remote) }
-    close_writer(move output)
+    if move output is .Some(w) { close_writer(move w) }
     close_view(move view)
     closing(roster_lock)
     close_board(move board)
@@ -53,15 +53,10 @@ priv fn bind_ports(home: str, root: str, move node: Node, move board: Board, mov
     errdefer close_view(move view)
     let _ = read_directory(read_board(view).view_of(), workspace)?
     let state = State { session, instance: node.id }
-    let own = create_board(node, "$scope/s/${session.text()}", .State, write_state(workspace, 0, state)?)?
-    defer close_board(move own)
-    let output = board_writer(own)?
-    errdefer close_writer(move output)
     let owner = if std.os.target() is .Windows { std.SharedReadWriteMap.empty() } else { new_mapping(owner_name(node.id))? }
     errdefer close_owner(move owner, node.id)
     std.sys.Fs.lock(roster_lock, .Unlock)?
-    std.sys.Fs.lock(ports_lock, .Unlock)?
-    Participant { home: home.clone(), root: root.clone(), owner: move owner, ports_lock: move ports_lock, roster_lock: move roster_lock, scope: scope.clone(), workspace, node: move node, board: move board, view: move view, output: move output, state }
+    Participant { home: home.clone(), root: root.clone(), owner: move owner, ports_lock: move ports_lock, roster_lock: move roster_lock, scope: scope.clone(), workspace, node: move node, board: move board, view: move view, state }
 }
 
 priv fn directory(p: Participant) -> Directory needs { Iox } fails { WireError } {
@@ -85,7 +80,7 @@ priv fn publish_state(mut p: Participant, epoch: u64, move next: State) needs { 
         defer std.SharedRwPin.release(move pin)
         if !pin.store_u64_le(0, next.command) { fail IpcError.Layout }
     }
-    publish_board(p.output, data)?
+    if p.output is .Some(output) { publish_board(output, data)? } else { fail IpcError.Layout }
     p.state = move next
 }
 

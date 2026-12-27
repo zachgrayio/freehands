@@ -1,0 +1,104 @@
+/// src/peer/roster/{open_roster,gate/recovery::recover_last_owner}.
+/// No stale service is removed without holding both lifecycle locks and
+/// excluding every possible owner. A service is not stale merely because
+/// opening it failed: its dynamic details must actually be missing.
+namespace freehands.peer
+
+priv const BLACKBOARD: i32 = 3
+@derive(Copy, Eq)
+priv enum Backing { Absent, StaticOnly, Live }
+
+priv fn backing(node: Node, name: str) -> Backing needs { Iox } fails { IpcError } {
+    let label = Handle {}
+    if Iox.name(0, name, mut label) != 0 { fail .Name }
+    defer Iox.drop_service_name(label.raw)
+    let exists = false
+    let dynamic = false
+    let rc = Iox.availability(IPC, Iox.name_ptr(label.raw), Iox.node_config(node.handle), BLACKBOARD, mut exists, mut dynamic)
+    if rc != 0 { fail IpcError.Details(rc) }
+    if !exists { .Absent } else if dynamic { .Live } else { .StaticOnly }
+}
+
+priv fn remove_orphan(node: Node, name: str) needs { Iox } fails { IpcError } {
+    match backing(node, name)? {
+        .Absent => return
+        .Live => fail IpcError.Unavailable
+        .StaticOnly => ()
+    }
+    let label = Handle {}
+    if Iox.name(0, name, mut label) != 0 { fail .Name }
+    defer Iox.drop_service_name(label.raw)
+    let removed = false
+    let rc = Iox.remove_service(node.handle, Iox.name_ptr(label.raw), BLACKBOARD, mut removed)
+    if rc != 0 { fail IpcError.Cleanup(rc) }
+}
+
+/// Probe zero is the opener, never an earlier owner. Match the entire
+/// workspace prefix including its final slash. Overflow is not absence.
+priv fn inventory_visit(state: i32, id: std.Uuid, name: u64, mut scan: Scan) -> i32 needs { Iox } {
+    if id.hi == scan.probes[0].high && id.lo == scan.probes[0].low { return 1 }
+    if name == 0 { scan.uncertain = true; return 0 }
+    let len = 0u64
+    let ptr = Iox.node_text(name, mut len)
+    if len < 20 { return 1 }
+    let text = [0u8; 56]
+    let _ = Iox.copy(mut text, ptr, std.num.min(len, 56))
+    for i in 0..20 { if text[i] != scan.probes[0].name[i] { return 1 } }
+    if state != 1 || len != 56 || scan.count == 17 { scan.uncertain = true; return 0 }
+    scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, dead: true }
+    scan.count += 1
+    1
+}
+
+priv fn previous_command(node: Node, scope: str, workspace: std.Uuid, m: Member) -> u64 needs { WriterSys, std.os.Libc, std.sys.Fs, Iox } fails { std.sys.IoError, IpcError, WireError } {
+    if std.os.target() is .Windows {
+        if !empty_job("Global\\Freehand-writers-${m.session.text()}")? { fail IpcError.Interrupted }
+        return 0
+    }
+    if owner_command(m.instance)? is .Some(command) { return command }
+    // Older participants have no separate owner slot. Preserve any remaining
+    // per-session evidence, including a busy legacy (untagged) command.
+    let name = "$scope/s/${m.session.text()}"
+    if backing(node, name)? != .Live { return 0 }
+    let board = open_board(node, name, .State)?
+    defer close_board(move board)
+    let view = board_view(board)?
+    defer close_view(move view)
+    let data = read_board(view)
+    let r = Directory { workspace, epoch: std.bytes.load_u64_le(data.view_of(), 0) }
+    read_state(data.view_of(), r, m)?.command
+}
+
+priv fn recover_last_owner(node: Node, scope: str, workspace: std.Uuid, home: str, root: str, session: std.Uuid) -> bool needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock,
+} fails { Invalid, IpcError, WireError, std.sys.IoError } {
+    let scan = Scan { inventory: true }
+    expect_owner(mut scan, scope, session, node.id)?
+    let rc = Iox.list(IPC, Iox.node_config(node.handle), Iox.visitor(), mut scan)
+    if rc != 0 { fail IpcError.Scan(rc) }
+    if scan.uncertain { return false }
+    let dead: Vec<(Member, u64)> = []
+    for i in 1..scan.count {
+        let probe = scan.probes[i]
+        let text = std.text.from_utf8_slice(probe.name[20..56]) ?? return false
+        let sid = std.Uuid.parse(text) ?? return false
+        if sid.text() != text { return false }
+        let m = Member { session: sid, instance: std.Uuid { hi: probe.high, lo: probe.low }, membership: .Active }
+        if !confirmed_dead(node, scope, m, false)? { return false }
+        let command = previous_command(node, scope, workspace, m)?
+        if command != 0 && !quiet(command, sid)? { fail IpcError.Interrupted }
+        dead.push((m, command))
+    }
+    // Verify the whole set before deleting even one service tag.
+    for (m, _) in dead { freehands.reverify(home, root, m.session, std.sys.Env.vars())? }
+    let start = std.sys.Clock.now()
+    for (m, command) in dead {
+        while !confirmed_dead(node, scope, m, true)? {
+            if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 { fail IpcError.Unavailable }
+            std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+        }
+        if command >> 56 == TRACKED >> 56 { retire_mapping("/fh-w-${serial(command)}") }
+        retire_owner(m.instance)
+    }
+    true
+}

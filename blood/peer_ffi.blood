@@ -47,6 +47,8 @@ priv shareable extern service Iox {
     priv fn name(storage: u64, name: [u8], mut out: Handle) -> i32 = "iox2_service_name_new"
     priv fn name_ptr(name: u64) -> u64 = "iox2_cast_service_name_ptr"
     priv fn drop_service_name(name: u64) = "iox2_service_name_drop"
+    priv fn availability(kind: i32, name: u64, cfg: u64, pattern: i32, mut exists: bool, mut dynamic: bool) -> i32 = "iox2_service_availability"
+    priv fn remove_service(node: Handle, name: u64, pattern: i32, mut removed: bool) -> i32 = "iox2_node_force_remove_service"
     priv fn service(node: Handle, storage: u64, name: u64) -> u64 = "iox2_node_service_builder"
     priv fn creator(service: u64) -> u64 = "iox2_service_builder_blackboard_creator"
     priv fn opener(service: u64) -> u64 = "iox2_service_builder_blackboard_opener"

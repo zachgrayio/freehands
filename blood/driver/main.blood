@@ -93,7 +93,8 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Env, std.s
         env.push("FH_TEST_JS=${input(args[sources + 1], manifest)?}")
         env.push("FH_TEST_ARCHIVE=${input(args[sources + 2], manifest)?}")
         env.push("FH_TEST_CORE=${input(args[sources + 3], manifest)?}")
-        sources += 4
+        env.push("FH_TEST_REFERENCE=${input(args[sources + 4], manifest)?}")
+        sources += 5
     }
     let root = std.path.join(cwd, "freehands")
     std.sys.Fs.make_dir_all(root)?

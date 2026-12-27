@@ -1,1 +1,1 @@
-exports_files(["srcs.BUILD.bazel", "iox2.BUILD.bazel"])
+exports_files(["availability.patch", "srcs.BUILD.bazel", "iox2.BUILD.bazel"])

@@ -175,6 +175,7 @@ iox_rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7"
 http_archive(
     name = "iceoryx2_src",
     build_file = "//blood/iox2:iox2.BUILD.bazel",
+    patches = ["//blood/iox2:availability.patch"],
     urls = ["https://codeload.github.com/zachgrayio/iceoryx2/tar.gz/" + iox_rev],
     type = "tar.gz",
     integrity = "sha256-tlDjV4SqaEIlVrXPtyQjOvCF1sBasGt7+BVK/psNCCs=",
@@ -343,11 +344,11 @@ crate.annotation(
 )
 
 # Blood host preview. The release seed builds the pinned fork, not the application.
-blood_revision = "2d3a6c1494f0677b2eca8a1bc5f821b21deb4527"
+blood_revision = "567ea7d5b8a2589291a572dc7e35a484bd9be5c5"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "55d37353844d3dbe75c3946a485e18babbb19e877b295e1e56fd680a312ec5ba",
+    sha256 = "c66f24e65ad564663a9f1d88ce7835c06e92705710d287da498dab90d596a9fa",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(

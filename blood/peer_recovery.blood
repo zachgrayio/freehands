@@ -84,7 +84,7 @@ priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { W
     defer close_writer(move gate)
     let r = directory(p)?
     if r.revision != snapshot.revision { return .Retry }
-    let _ = position(r, p.state.instance)?
+    if p.output is .Some(_) { let _ = position(r, p.state.instance)? }
     let retired: Vec<u64> = []
     for m in r.members {
         if !was_cleaned(p, m.instance) { continue }
@@ -147,4 +147,33 @@ priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, s
     if missing || directory(p)?.revision != r.revision { return .Retry }
     p.uncertain = false
     .Healthy
+}
+
+/// Before creating our session's state board, pin the last owner's reader
+/// until cleanup completes. If there are survivors, let their existing
+/// readers handle the sweep rather than competing for reader capacity.
+priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads } fails { Invalid, IpcError, WireError, std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    loop {
+        let r = directory(p)?
+        if r.members.is_empty() { p.uncertain = false; return }
+        let scan = Scan {}
+        for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
+        let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
+        if rc != 0 { fail IpcError.Scan(rc) }
+        if !scan.uncertain {
+            for i in 0..scan.count { if scan.probes[i].found { return } }
+        }
+        match sweep(mut p)? {
+            .Healthy => return
+            .Retired => {
+                let stale = std.mem.replace(mut p.readers, Vec.new_linear<Remote>())
+                for item in move stale { drop_remote(move item) }
+            }
+            .Retry | .Interrupted(_) => {
+                if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 { fail IpcError.Interrupted }
+                std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+            }
+        }
+    }
 }

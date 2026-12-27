@@ -197,7 +197,7 @@ test "overlapping teardown excludes every opener until the last pinned handle cl
 }
 
 test "joining and leaving an idle peer revalidates tools but never a fixed workspace guard" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, WriterSys, Iox } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
         let path = fixture_home()?
         defer { let _ = try std.sys.Fs.remove_tree(path) }
         let home = std.sys.Fs.resolve(path)?
@@ -384,5 +384,166 @@ test "workspace reverification observes current bytes without completing a crash
         let store = git.object.Store.open_dir(std.path.join(std.path.join(snapshots, stores[0].name), "objects"), head.format())?
         let entry = store.read_tree_path(store.read_commit(head)?.tree, "notes")?
         assert store.read_blob(entry.oid)?.into_str()? == "partial"
+    }
+}
+
+// src/peer/roster/gate/worker/tests/crash.rs::preserve_roster. Let the OS
+// tear down its own mappings. Preserve the descriptor with permissions intact.
+priv fn preserve_roster(home: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let services = std.path.join(ipc_root(home), "services")
+    for item in std.sys.Fs.list(services)? {
+        let path = std.path.join(services, item.name)
+        if !(std.sys.Fs.read_text(path) ?? continue).contains(name) { continue }
+        let copy = std.path.join(home, "saved-roster")
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(copy))?
+        return path
+    }
+    fail std.sys.io(.NotFound, name)
+}
+
+test "orphaned roster preserves possible survivor then recovers once without accumulating files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
+        let path = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(path) }
+        let home = std.sys.Fs.resolve(path)?
+        let root = ipc_root(home)
+        std.sys.Fs.make_dir_all(root)?
+        let hash = std.enc.hex_32(std.crypto.sha256(root))
+        let alias = state_root(root, hash)?
+        defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+        let digest = std.crypto.sha256(home)
+        let key = std.enc.hex_32(digest)
+        let scope = "fh/${key[0..16]}"
+        let name = "$scope/roster"
+        let initial = write_directory(Directory { workspace: get_id(digest, 0) })?
+        for _ in 0..3 {
+            let descriptor = {
+                let owner = open_node(alias, "fh${hash[0..12]}_", "$scope/${repeated(1).text()}")?
+                defer close_node(move owner)
+                let saved = {
+                    let board = create_board(owner, name, .Roster, initial)?
+                    defer close_board(move board)
+                    assert backing(owner, name)? == .Live
+                    preserve_roster(home, name)?
+                }
+                assert !std.sys.Fs.exists(saved)?
+                std.sys.Fs.rename(std.path.join(home, "saved-roster"), saved)?
+                let before = std.sys.Fs.read_text(saved)?
+                assert backing(owner, name)? == .StaticOnly
+                let blocked = try {
+                    let p = open_ports(home, home, repeated(2))?
+                    drop_ports(move p)
+                    false
+                } catch { IpcError.Unavailable => true, _ => ? }
+                assert blocked && std.sys.Fs.read_text(saved)? == before
+                saved
+            }
+            {
+                let a = open_ports(home, home, repeated(2))?
+                defer drop_ports(move a)
+                assert join(mut a)?
+                let b = open_ports(home, home, repeated(3))?
+                defer drop_ports(move b)
+                assert join(mut b)? && reconcile(mut a)? && reconcile(mut b)?
+                assert directory(a)?.members.len() == 2 && directory(a)? == directory(b)?
+                depart(b)?
+                depart(a)?
+            }
+            assert !std.sys.Fs.exists(descriptor)?
+            for kind in ["nodes", "services"] { assert std.sys.Fs.list(std.path.join(root, kind))?.is_empty() }
+        }
+    }
+}
+
+// Use the original Rust gate + Bash worker. Killing its parent does not
+// close our end of the orphan's release pipe. No sleeps or fixture timers.
+test "same-session restart waits for Rust orphan even without roster and state mappings" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
+        let exe = std.sys.Env.var_non_empty("FH_TEST_CORE") ?? fail std.NotFound {}
+        let host = std.sys.Env.var_non_empty("FH_TEST_REFERENCE") ?? fail std.NotFound {}
+        for lost in [false, true] {
+            if lost && std.os.target() is .Windows { continue }
+            let path = fixture_home()?
+            defer { let _ = try std.sys.Fs.remove_tree(path) }
+            let home = std.sys.Fs.resolve(path)?
+            let work = std.path.join(home, "work")
+            std.sys.Fs.make_dir_all(work)?
+            let root = ipc_root(home)
+            std.sys.Fs.make_dir_all(root)?
+            let hash = std.enc.hex_32(std.crypto.sha256(root))
+            let alias = state_root(root, hash)?
+            defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+            let sid = repeated(7)
+            std.sys.write_text(std.path.join(home, "sid"), sid.text())?
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move listener)
+            std.sys.Net.set_nonblocking(listener, true)?
+            let port = std.sys.Net.local_port(listener)?
+            let cmd = std.sys.command(exe)
+            cmd.args = ["--exact", "peer::roster::gate::worker::tests::crash::writer_process", "--nocapture"]
+            let env: Vec<str> = ["TEST_SRCDIR=$home", "FREEHANDS_TEST_HOST=$host", "FH_TEST_INTERRUPTED_WRITER=$home", "FH_WRITER_READY=127.0.0.1:$port", "FH_WRITER_PROBE=$exe"]
+            for (k, v) in std.sys.Env.vars() {
+                if k != "TEST_SRCDIR" && !k.starts_with("FREEHANDS_") && !k.starts_with("FH_WRITER_") && k != "FH_TEST_INTERRUPTED_WRITER" { env.push("$k=$v") }
+            }
+            cmd.env = .Some(env)
+            let io = std.sys.SpawnOptions.piped()
+            io.stderr = .Inherit
+            let child = std.sys.spawn_io(cmd, io)?
+            let edit = std.path.join(work, "edit")
+            let (finished, token) = {
+                errdefer std.sys.IoChild.abort(move child)
+                let probe = loop {
+                    match try std.sys.Net.accept_nonblocking(listener) {
+                        .Ok(fd) => break move fd
+                        .Err(e) => {
+                            if e.kind != .WouldBlock { fail e }
+                            assert child.try_wait()? is .None
+                        }
+                    }
+                }
+                defer std.sys.Net.close_quiet(move probe)
+                assert std.sys.Fs.read_text(edit)? == "first"
+                let token = std.num.parse_u64(std.sys.Fs.read_text(std.path.join(home, "token"))?)?
+                assert !quiet(token, sid)?
+                std.sys.Process.kill(child.pid().to_u64(), 9)?
+                while child.try_wait()? is .None { continue }
+                if lost {
+                    let digest = std.enc.hex_32(std.crypto.sha256(work))
+                    let scope = "fh/${digest[0..16]}"
+                    let saved = preserve_roster(home, "$scope/roster")?
+                    // Only this isolated test had access, and its sole owner
+                    // was reaped above. The shell has no Iceoryx ports.
+                    let n = open_node(alias, "fh${hash[0..12]}_", "test")?
+                    defer close_node(move n)
+                    for service in ["$scope/roster", "$scope/s/${sid.text()}"] {
+                        let name = Handle {}
+                        assert Iox.name(0, service, mut name) == 0
+                        defer Iox.drop_service_name(name.raw)
+                        let removed = false
+                        assert Iox.remove_service(n.handle, Iox.name_ptr(name.raw), BLACKBOARD, mut removed) == 0 && removed
+                    }
+                    std.sys.Fs.rename(std.path.join(home, "saved-roster"), saved)?
+                    let blocked = try {
+                        let p = open_ports(home, work, sid)?
+                        drop_ports(move p)
+                        false
+                    } catch { IpcError.Interrupted => true, _ => ? }
+                    assert blocked && std.sys.Fs.exists(saved)?
+                }
+                if !(std.os.target() is .Windows) {
+                    assert !quiet(token, sid)?
+                    child.write_all(b"release\n")?
+                }
+                (move child, token)
+            }
+            let _ = std.sys.IoChild.close_exit(move finished)?
+            while !quiet(token, sid)? { continue }
+            let p = open_ports(home, work, sid)?
+            defer drop_ports(move p)
+            assert join(mut p)? && directory(p)?.members.len() == 1
+            assert std.sys.Fs.exists(std.path.join(home, "snapshots"))?
+            if !(std.os.target() is .Windows) { assert std.sys.Fs.read_text(edit)? == "firstsecond" }
+            depart(p)?
+        }
     }
 }
