@@ -56,7 +56,7 @@ pub(super) struct Totals {
     pub peak_bytes: u64,
 }
 #[cfg(windows)]
-pub(super) use windows::{interpreter, notebook_members, totals};
+pub(super) use windows::{interpreter, join_members, notebook_members, pin_members, totals};
 
 #[derive(Default)]
 struct Members {
