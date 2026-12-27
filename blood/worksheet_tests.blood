@@ -198,11 +198,53 @@ test "syntax rows: reflow across wide characters keeps quoted text in one lexica
     layout_code(mut layout,source,"sql",9)
     let runs = layout.runs.clone()
     assert layout.rows.len() > 2
-    let row = layout.rows[1]
-    assert layout.runs[row.run].tone == .StringLit
+    // The quote is punctuation. Inspect the wrapped continuation, not
+    // the opening delimiter (which can start a line after "select ").
+    let at = source.find("東京")?
+    let saw_continuation = false
+    for row in layout.rows {
+        if row.first <= at && at < row.last {
+            assert row.first > "select '".len && layout.runs[row.run].tone == .StringLit
+            assert layout.runs[row.run].end >= at + "東京".len
+            saw_continuation = true
+        }
+    }
+    assert saw_continuation
     layout_code(mut layout,source,"sql",80)
     assert layout.rows.len() == 2 && layout.runs == runs
     let last = layout.rows[1]
     assert source[last.first..last.last] == "from data"
     assert layout.runs[last.run].tone == .Type
+}
+
+test "chat dock: sort a thousand bindings once, move only visible labels and anchor hit boxes after scrolling" {
+    let sheet = Sheet {}
+    for i in 0..1000 { sheet.bindings.push(["Values","item$i","int = $i"]) }
+    let modes = Route { auto: true,interactive: true,modes: [editor_plugin("py",""),editor_plugin("sql","")] }
+    let sheets: Vec<Sheet> = [sheet,Sheet {}]
+    let d = ChatDock { height: 16,pane: 30 }
+    let f = ChatFeed {}
+    for _ in 0..160 {
+        let rows = dock_rows(mut d,f,modes,mut sheets)
+        assert rows.len() == 13 && d.headers == [(3u64,0u64)]
+        assert rows[1] == "  Values  1000" && !prepare_dock_bindings(mut sheets[0],"")
+    }
+    d.scroll = 10000
+    let end = dock_rows(mut d,f,modes,mut sheets)
+    assert end.len() == 13 && d.headers == [(15u64,1u64)] && end[12].contains("sql")
+    d.query.set_text("item999")
+    let found = dock_rows(mut d,f,modes,mut sheets)
+    assert d.scroll == 0 && found.len() == 6 && found[2] == "  item999"
+    record_sheet(mut sheets[0],CellDisplay { index: 0,action: .Eval,code: "",completed: .None,reset: true },"")
+    let fresh = dock_rows(mut d,f,modes,mut sheets)
+    assert fresh.len() == 2 && d.headers == [(3u64,0u64),(4u64,1u64)]
+}
+
+test "syntax rows: keep oversized unhighlighted text addressable after the Rust source cutoff" {
+    let source = "import sys\n${"a".repeat(16385)}\nreturn 42"
+    let layout = CodeLayout {}
+    layout_code(mut layout,source,"py",0)
+    assert layout.rows.len() == 3 && layout.rows[1].run == layout.runs.len()
+    let tail = layout.rows[2]
+    assert source[tail.first..tail.last] == "return 42" && tail.run == layout.runs.len()
 }

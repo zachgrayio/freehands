@@ -369,20 +369,21 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
         hint.push(" ")
     }
     let status = ui.tokens.fit(hint, room, .Right)
-    let edge = tui.Style { foreground: t.border }
+    let coding = s.composer.active is .Some(_) && s.feed.search is .None
+    let edge = tui.Style { foreground: if coding { color } else { t.border } }
     v.rich(width: .Fill) { mut v =>
         v.span("╭─", edge)
-        v.span(status, tui.Style { foreground: color, bold: true })
+        v.span(status, tui.Style { foreground: color,background: if coding { t.raised } else { t.base },bold: !coding })
         v.span("─".repeat(room.saturating_sub(std.text.str_width(status))), edge)
         v.span(badge, tui.Style { foreground: t.quiet.foreground })
         v.span("─╮", edge)
     }
-    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: t.border) }
+    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: edge.foreground) }
     v.row(width: .Fill, height: h, clip: true) { mut v =>
-        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: t.border) } }
+        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: edge.foreground) } }
         v.text("", width: .Fixed { cells: f.padding.to_u16() })
         v.col(width: .Fixed { cells: (size-1).to_u16() }, height: h) { mut v =>
-            v.text_untrusted(label, height: .Fixed { cells: 1 }, foreground: color, background: if s.notebook { t.raised } else { t.base }, bold: true)
+            v.text_untrusted(label, height: .Fixed { cells: 1 }, foreground: if coding { t.accent.foreground } else { color }, background: if s.notebook { t.raised } else { t.base }, bold: true)
         }
         v.text(" ")
         if s.feed.search.take() is .Some(q) {
@@ -398,8 +399,8 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
             tui.text_input(mut v, "composer", mut s.draft, " Ask anything · / commands · @ files", style)
         }
         v.text("", width: .Fixed { cells: f.padding.to_u16() })
-        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: t.border) } }
+        v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: edge.foreground) } }
     }
-    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: t.border) }
+    if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: edge.foreground) }
     draw_controls(mut s, r, t, mut v)
 }

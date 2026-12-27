@@ -27,6 +27,19 @@ priv fn paint_sheet_row(b: Sheet, item: SheetRow, persistent: bool, t: tui.Theme
     }
 }
 
+/// Intervals are ordered. Resume from the previous boundary instead of
+/// scanning and allocating the entire prefix for every column of a row.
+priv fn grid_byte(line: str, offset: u64, x: u64, target: u64) -> u64 {
+    let at = offset
+    let col = x
+    while at < line.len() && col < target {
+        let next = std.text.next_grapheme(line,at)
+        col += std.text.str_width(line[at..next])
+        at = next
+    }
+    at
+}
+
 /// Use the exact column and action intervals emitted by grid_lines. Never
 /// identify separators by searching untrusted cell strings for box glyphs.
 priv fn paint_table_line(block: SheetBlock, j: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
@@ -35,11 +48,12 @@ priv fn paint_table_line(block: SheetBlock, j: u64, t: tui.Theme, mut v: tui.Vie
     let base = if j < 2 { t.border } else if footer { t.quiet.foreground } else { t.text.foreground }
     v.cached_rich(j,width: .Fill) { mut v =>
         let at = 0u64
+        let col = 0u64
         for hit in block.hits {
             let column = hit.action is .Sort(_)
             if column && (j == 1 || footer) || !column && j != hit.line { continue }
-            let start = cell_prefix(text,hit.left+3).len()
-            let end = cell_prefix(text,hit.right+3).len()
+            let start = grid_byte(text,at,col,hit.left+3)
+            let end = grid_byte(text,start,hit.left+3,hit.right+3)
             if start < at || end <= start { continue }
             let gap = if column && j > 1 { t.border } else { base }
             v.span(text[at..start],tui.Style { foreground: gap })
@@ -47,6 +61,7 @@ priv fn paint_table_line(block: SheetBlock, j: u64, t: tui.Theme, mut v: tui.Vie
             v.span(text[start..end],tui.Style { foreground: if button { t.accent.foreground } else { base },
                 background: if column { t.base } else { t.raised },bold: j == 0,underline: button })
             at = end
+            col = hit.right+3
         }
         if at < text.len() { v.span(text[at..text.len()],tui.Style { foreground: base }) }
     }

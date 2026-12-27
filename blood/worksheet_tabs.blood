@@ -108,8 +108,15 @@ priv fn draw_tabs(tabs: Vec<LanguageTab>, count: u64, active: u64, t: tui.Theme,
         for tab in tabs {
             let style = selection(t, tab.index == active)
             if tab.index != active { style.foreground = t.quiet.foreground }
-            style.width = .Fixed { cells: tab.width.to_u16() }
-            v.text_untrusted(tab.label, style)
+            if tab.index == active && tab.width >= 3 {
+                v.text(" ")
+                style.width = .Fixed { cells: (tab.width-2).to_u16() }
+                v.text_untrusted(tab.label.trim(),style)
+                v.text(" ")
+            } else {
+                style.width = .Fixed { cells: tab.width.to_u16() }
+                v.text_untrusted(tab.label,style)
+            }
             left = left.saturating_sub(tab.width)
         }
         if left >= 12 {

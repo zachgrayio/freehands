@@ -18,23 +18,40 @@ priv fn code_tone(tone: syntax.Tone) -> syntax.Tone {
     }
 }
 
-priv fn layout_code(mut layout: CodeLayout, text: str, language: str, width: u64) {
-    if layout.rows.is_empty() && !language.is_empty() && text.len() <= 1 << 20 {
-        let lexer = syntax.start(syntax_label(language))
-        let tokens: Vec<syntax.Span> = []
-        let offset = 0u64
-        for line in text.split("\n") {
-            syntax.lex_line(mut lexer,line,mut tokens)
-            for token in tokens {
-                let tone = code_tone(token.tone)
-                let n = layout.runs.len()
-                let end = offset + token.end
-                if n > 0 && layout.runs[n-1].tone == tone { layout.runs[n-1].end = end }
-                else { layout.runs.push(syntax.Run { end,tone }) }
-            }
-            offset += line.len()+1
+priv fn code_run(mut layout: CodeLayout, end: u64, tone: syntax.Tone) {
+    let n = layout.runs.len()
+    if n > 0 && layout.runs[n-1].tone == tone { layout.runs[n-1].end = end }
+    else { layout.runs.push(syntax.Run { end,tone }) }
+}
+
+/// Use the same source limits as ui/shared/syntax.rs. The remainder is
+/// still navigable and copyable, but does not allocate a token per byte.
+priv fn syntax_runs(mut layout: CodeLayout, text: str, language: str) {
+    let lexer = syntax.start(syntax_label(language))
+    let tokens: Vec<syntax.Span> = []
+    let offset = 0u64
+    while offset < text.len() && offset <= 128*1024 {
+        let limit = std.num.min(offset+16385,text.len())
+        let stop = std.bytes.find_byte(text,offset,limit,'\n')
+        if stop-offset > 16384 || stop-offset == 16384 && stop < text.len() { break }
+        let line = text[offset..stop]
+        syntax.lex_line(mut lexer,line,mut tokens)
+        for token in tokens {
+            let end = offset+token.end
+            let quoted = token.tone == .StringLit || language == "json" && token.tone == .Property
+            let quote = line.byte(token.start)
+            if quoted && (quote == 34 || quote == 39) && token.end-token.start >= 2 && line.byte(token.end-1) == quote {
+                code_run(mut layout,offset+token.start+1,.Property)
+                if token.end-token.start > 2 { code_run(mut layout,end-1,.StringLit) }
+                code_run(mut layout,end,.Property)
+            } else { code_run(mut layout,end,code_tone(token.tone)) }
         }
+        offset = stop+1
     }
+}
+
+priv fn layout_code(mut layout: CodeLayout, text: str, language: str, width: u64) {
+    if layout.rows.is_empty() && !language.is_empty() { syntax_runs(mut layout,text,language) }
     if !layout.rows.is_empty() && layout.width == width { return }
     layout.width = width
     layout.rows.clear()

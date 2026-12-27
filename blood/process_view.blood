@@ -268,16 +268,16 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
     let headings = ProcessLine { name: " Session / Command / PID",state: "State",elapsed: "Elapsed",cpu: .Heading { name: "CPU", sorted: order==1 },ram: .Heading { name: "RAM", sorted: order==2 },task: "" }
     v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
         v.row(width: .Fill,height: .Fixed { cells: 1 },background: t.base) { mut v =>
-            if width >= 54 { v.text(" Processes  ",foreground: t.text.foreground,bold: true) }
+            if width >= 54 { v.text(" Processes  ",foreground: t.quiet.foreground,bold: true) }
             let labels = [" All "," Active "," Recent "," CPU "," RAM "]
             for i in 0..5 {
                 if i == 2 { v.text("  ") }
                 let on = if i < 2 { page.active == (i == 1) } else { order+2 == i }
-                v.text(labels[i],foreground: if on { t.base } else { t.quiet.foreground },background: if on { t.accent.foreground } else { t.base },bold: on,underline: !on)
+                v.text(labels[i],foreground: t.quiet.foreground,background: if on { t.accent.foreground } else { t.base },bold: true,underline: !on)
             }
             if width > start+stats.len() {
                 let gap = " ".repeat(width-start-std.text.str_width(stats))
-                v.text("$gap$stats",foreground: if page.current.is_empty() { t.quiet.foreground } else { t.ok.foreground })
+                v.text("$gap$stats",foreground: if page.current.is_empty() { t.quiet.foreground } else { t.ok.foreground },bold: true)
             }
         }
         process_row(headings,width,false,t,mut v)

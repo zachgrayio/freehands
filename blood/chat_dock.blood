@@ -141,7 +141,19 @@ priv fn binding_rows(bindings: Vec<Vec<str>>, query: str, mut rows: Vec<str>) {
     }
 }
 
-priv fn dock_rows(mut d: ChatDock, f: ChatFeed, modes: Route, sheets: Vec<Sheet>) -> Vec<str> {
+/// Filter/sort once per environment snapshot and filter. Keep the index on
+/// the interpreter, not its tab number: reordering Auto tabs moves the cache.
+priv struct DockBindings { priv query: str, priv lines: Vec<str> = [] }
+
+priv fn prepare_dock_bindings(mut b: Sheet, query: str) -> bool {
+    if b.dock_bindings is .Some(saved) && saved.query == query { return false }
+    let out = DockBindings { query: query.clone() }
+    binding_rows(b.bindings,query,mut out.lines)
+    b.dock_bindings = .Some(move out)
+    true
+}
+
+priv fn dock_rows(mut d: ChatDock, f: ChatFeed, modes: Route, mut sheets: Vec<Sheet>) -> Vec<str> {
     let rows: Vec<str> = []
     d.headers.clear()
     if d.outline {
@@ -155,7 +167,22 @@ priv fn dock_rows(mut d: ChatDock, f: ChatFeed, modes: Route, sheets: Vec<Sheet>
         return rows
     }
     let query = d.query.text().lower()
+    let slots = d.height.saturating_sub(3)
+    let total = 0u64
     for i in 0..modes.modes.len() {
+        d.headers.push((total,i))
+        total += 1
+        if i >= sheets.len() || d.folded.contains(i) { continue }
+        let _ = prepare_dock_bindings(mut sheets[i],query)
+        if sheets[i].dock_bindings is .Some(panel) { total += panel.lines.len() }
+    }
+    d.scroll = std.num.min(d.scroll,total.saturating_sub(slots))
+    let stop = d.scroll+slots
+    for (at,i) in d.headers {
+        if at >= stop { break }
+        if !d.folded.contains(i) && i < sheets.len() && sheets[i].dock_bindings is .Some(panel) {
+            if at < d.scroll && at+panel.lines.len() < d.scroll { continue }
+        } else if at < d.scroll { continue }
         let p = modes.modes[i]
         let label = provider_label(p)
         let running = false
@@ -170,13 +197,14 @@ priv fn dock_rows(mut d: ChatDock, f: ChatFeed, modes: Route, sheets: Vec<Sheet>
             else { " ○" }
         let folded = d.folded.contains(i)
         let arrow = if folded { "▸" } else { "▾" }
-        d.headers.push((rows.len(), i))
-        rows.push("$arrow $label$status")
-        if !folded && i < sheets.len() { binding_rows(sheets[i].bindings, query, mut rows) }
+        if at >= d.scroll { rows.push("$arrow $label$status") }
+        if !folded && i < sheets.len() && sheets[i].dock_bindings is .Some(panel) {
+            let start = d.scroll.saturating_sub(at+1)
+            for j in start..std.num.min(stop-at-1,panel.lines.len()) { rows.push(panel.lines[j].clone()) }
+        }
     }
-    d.scroll = std.num.min(d.scroll, rows.len().saturating_sub(d.height.saturating_sub(3)))
     let offset = d.scroll
-    d.headers.retain(|item| item.0 >= offset)
+    d.headers.retain(|item| item.0 >= offset && item.0 < stop)
     for i in 0..d.headers.len() { d.headers[i].0 = d.headers[i].0 - offset + 3 }
     rows
 }
@@ -204,9 +232,7 @@ priv fn draw_dock(d: ChatDock, rows: Vec<str>, t: tui.Theme, mut v: tui.View<Tur
             }
         }
         v.text("")
-        let start = if d.outline { 0u64 } else { d.scroll }
-        let limit = d.height.saturating_sub(if d.outline { 2 } else { 3 })
-        for i in start..std.num.min(rows.len(), start + limit) {
+        for i in 0..rows.len() {
             let title = !rows[i].starts_with(" ")
             if !d.outline && (rows[i].starts_with("▸ ") || rows[i].starts_with("▾ ")) {
                 let line = terminal.sanitize(rows[i])
@@ -216,7 +242,7 @@ priv fn draw_dock(d: ChatDock, rows: Vec<str>, t: tui.Theme, mut v: tui.View<Tur
                     v.span(" ", tui.Style {})
                     v.span(line[0..start], tui.Style { foreground: t.quiet.foreground })
                     v.span(line[start..end], tui.Style { foreground: t.text.foreground,bold: true })
-                    v.span(line[end..line.len()], tui.Style { foreground: t.quiet.foreground })
+                    v.span(line[end..line.len()], tui.Style { foreground: if line[end..line.len()].starts_with(" ●") { t.ok.foreground } else { t.quiet.foreground } })
                 }
             } else { v.text_untrusted(" ${rows[i]}", foreground: t.text.foreground, bold: title) }
         }

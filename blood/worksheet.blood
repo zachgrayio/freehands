@@ -42,6 +42,7 @@ priv struct Sheet {
     priv filter: tui.TextInputState = tui.TextInputState.single_line()
     priv filtering: bool = false
     priv env_scroll: u64 = 0
+    priv dock_bindings: Option<DockBindings> = .None
     priv environment: BindingPanel = BindingPanel {}
     priv hide: bool = false
     priv chat_code: tui.TextInputState = tui.TextInputState.multiline()
@@ -100,7 +101,8 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
     if isolated { b.reads += 1 }
     else { b.evaluated = true; b.failed = cell.reset }
     if !isolated { b.reset = cell.reset }
-    if cell.reset || !isolated { b.environment = BindingPanel {} }
+    if cell.reset || !isolated { b.dock_bindings = .None }
+    if cell.reset || !isolated || b.reads == 1 { b.environment = BindingPanel {} }
     if cell.reset { b.depth = 0; b.bindings.clear() }
     if cell.completed is .Some(done) {
         if !isolated {

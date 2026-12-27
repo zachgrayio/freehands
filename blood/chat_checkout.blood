@@ -288,14 +288,20 @@ priv fn draw_actions(mut p: CheckoutPicker, f: ChatFrame, t: tui.Theme, mut v: t
     v.overlay("worktrees", anchor: .Absolute, offset_x: x.to_i16(), offset_y: y.to_i16(), width: .Fixed { cells: width.to_u16() },
         height: .Fixed { cells: height.to_u16() }, background: t.raised, backdrop: false) { mut v =>
         if p.page == .Create { draw_branch(mut p,width,t,mut v); return }
-        v.text("╭ Worktree ${"─".repeat(width.saturating_sub(12))}╮", foreground: t.accent.foreground)
+        v.rich(width: .Fill) { mut v =>
+            v.span("╭", tui.Style { foreground: t.border })
+            v.span(" Worktree ", tui.Style { foreground: t.accent.foreground,bold: true })
+            v.span("${"─".repeat(width.saturating_sub(12))}╮",tui.Style { foreground: t.border })
+        }
         for i in 0..p.options.len()+1 {
             let mark = if i == p.selected { "›" } else { " " }
-            let line = if i == p.options.len() { " ↑↓ navigate · Enter select · Esc cancel" } else { " $mark ${p.options[i]}" }
+            let line = if i == p.options.len() { "↑↓ navigate · Enter select · Esc cancel" } else { "$mark ${p.options[i]}" }
             v.row(width: .Fill) { mut v =>
-                v.text("│", foreground: t.border)
-                v.text_untrusted(line, width: .Fill, foreground: if i == p.selected { t.accent.foreground } else if i == p.options.len() { t.quiet.foreground } else { t.text.foreground }, bold: i == p.selected)
-                v.text("│", foreground: t.border)
+                v.text("│ ", foreground: t.border)
+                let style = selection(t,i == p.selected)
+                if i == p.options.len() { style.foreground = t.quiet.foreground }
+                v.text_untrusted(line,style)
+                v.text(" │", foreground: t.border)
             }
         }
         v.text("╰${"─".repeat(width.saturating_sub(2))}╯", foreground: t.border)

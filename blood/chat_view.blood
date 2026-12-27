@@ -308,7 +308,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     let inset = if copying { 1u64 } else { 0u64 }
     let height = page-2*inset
     let width = std.num.max(1u64,document-2*inset)
-    let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, s.sheets) } else { [] }
+    let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, mut s.sheets) } else { [] }
     let rows: Vec<str> = ["Freehands  v0.1.0", model_badge(s.model), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
     if gallery_layout(mut s.feed.gallery, image_root, width, metrics) { s.feed.reflow = true }
