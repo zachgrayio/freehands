@@ -23,6 +23,7 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
     let next = Vec.new_linear<Option<Interpreter>>()
     let sheets: Vec<Sheet> = []
     let selected: Option<u64> = .None
+    let input: Option<u64> = .None
     let opened: Option<u64> = .None
     let removed: Vec<str> = []
     for id in old { if !ids.contains(id) { removed.push(id.clone()) } }
@@ -31,6 +32,7 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
         let sheet = Sheet {}
         for i in 0..old.len() {
             if old[i] != id { continue }
+            if s.composer.active == .Some(i) { input = .Some(sheets.len()) }
             if s.selected_sheet == .Some(i) { selected = .Some(sheets.len()) }
             if s.worksheet == .Some(i) { opened = .Some(sheets.len()) }
             if i < s.sheets.len() { sheet = std.mem.replace(mut s.sheets[i], Sheet {}) }
@@ -54,6 +56,10 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
         books.notes.push("[harness] Disabled Auto providers: ${std.text.join(removed, ", ")}. Their bindings are gone. Other notebooks are unchanged.")
     }
     s.sheets = sheets
+    s.composer.active = input
+    s.composer.cursor = .None
+    s.composer.waiting = false
+    if input is .None { s.composer = CellComposer {} }
     s.selected_sheet = selected
     s.worksheet = opened
     s.tabs.clear()

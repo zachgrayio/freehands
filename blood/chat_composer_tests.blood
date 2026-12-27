@@ -1,0 +1,53 @@
+namespace freehands
+
+test "inline: only the matching successful draft check consumes a deferred Enter once" {
+    let c = CellComposer { active: .Some(1), check: .Some(5), waiting: true }
+    assert checked_cell(mut c, 4, "") is .None && c.waiting
+    assert checked_cell(mut c, 5, "parse error") is .None && !c.waiting
+    assert !c.valid && c.diagnostic == "parse error"
+    c.check = .Some(6)
+    c.waiting = true
+    assert checked_cell(mut c, 6, "") == .Some(1)
+    assert c.valid && !c.waiting && checked_cell(mut c, 6, "") is .None
+}
+
+test "inline: editing, switching focus and clicking elsewhere disarm pending code, releases do not" {
+    let c = CellComposer { active: .Some(0), check: .Some(1), waiting: true }
+    cancel_pending(mut c, .Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_RELEASE })
+    assert c.waiting
+    let events: Vec<terminal.Event> = [
+        .Key { code: 120, mods: 0, kind: terminal.KEY_PRESS },
+        .Key { code: terminal.KEY_F1, mods: 0, kind: terminal.KEY_PRESS },
+        .Focus { gained: false },
+        .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row: 0, col: 0, mods: 0 },
+    ]
+    for event in events {
+        c.check = .Some(2)
+        c.waiting = true
+        cancel_pending(mut c, event)
+        assert !c.waiting && checked_cell(mut c, 2, "") is .None
+    }
+}
+
+test "inline: provider input is distinct from worksheet; both complete from one live environment" {
+    let b = Sheet {}
+    let p = editor_plugin("sql", "SELECT SET")
+    b.editor.set_text("sel")
+    b.chat_code.set_text("SET_")
+    b.bindings.push(["Values", "SET_price", "int"])
+    assert completion(b, p, true) == .Some(("SET_price", "price"))
+    assert completion(b, p) == .Some(("select", "ect"))
+    let r = Route { auto: false, modes: [p.clone()] }
+    assert cell_sources(r) == 0
+    r.auto = true
+    assert cell_sources(r) == 1
+}
+
+test "inline: input menu clamps to a short terminal and keeps the selected provider visible" {
+    let c = CellComposer { cursor: .Some(11) }
+    assert input_menu_height(mut c, 13, 6) == 6
+    assert c.top == 1 && c.first == 7 && c.shown == 5
+    c.cursor = .Some(0)
+    assert input_menu_height(mut c, 13, 25) == 11 && c.first == 0
+    assert input_menu_height(mut c, 13, 1) == 0 && c.cursor is .None
+}

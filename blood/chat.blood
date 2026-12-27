@@ -34,6 +34,7 @@ priv struct Chat {
     priv tabs: Vec<LanguageTab> = []
     priv worksheet: Option<u64> = .None
     priv direct: Option<PendingCell> = .None
+    priv composer: CellComposer = CellComposer {}
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
     priv files: Vec<Candidate> = []
     priv menu: PromptMenu = PromptMenu {}
@@ -218,6 +219,7 @@ priv fn commit_mode(mut e: Dispatcher, mut s: Chat, move modes: Route) -> str ne
     lane.socket_state = SocketState {}
     lane.context = context
     e.defaults.modes = modes
+    s.composer = CellComposer {}
     s.sheets.clear(); s.dock.folded.clear(); s.selected_sheet = .None; s.tabs.clear()
     "Code mode · $mode · live bindings reset"
 }
@@ -291,6 +293,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     } else if text == "/context" {
         inspect_context(e, mut s) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/notebook" {
+        s.composer = CellComposer {}
         s.notebook = !s.notebook
         s.dock.filtering = false
         s.dock.drag = .None
@@ -328,6 +331,20 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    cancel_pending(mut s.composer, ev)
+    if s.direct is .Some(request) && request.in_chat {
+        if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            if code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 67 || code == 3 || code == 113) {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+                if ctrl && code == 113 { return .Quit }
+            }
+        } else if ev is .Mouse { kind, .. } && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
+            let _ = feed_input(mut s.feed, below_drawer(s.drawer, ev))
+        }
+        return .Redraw
+    }
     if s.comparing is .Some(_) && ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
         if (mods & terminal.MOD_CTRL) != 0 && code == 113 { return .Quit }
         if code == terminal.KEY_ESCAPE || (mods & terminal.MOD_CTRL) != 0 && code == 99 {
@@ -366,7 +383,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         } else { return .None }
     }
     if !s.sid.is_empty() && s.pending is .None {
-        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering &&
+        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.notebook {
+            if pick_input(mut e, mut s, ev) || cell_input(mut e, mut s, ev, rx) { return .Redraw }
+        }
+        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.composer.active is .None &&
             ev is .Key { code, mods, kind } && menu_key(e, mut s, tui.KeyEvent { code, mods, kind }) { return .Redraw }
         if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
         if drawer_input(mut s.drawer, ev) { return .Redraw }

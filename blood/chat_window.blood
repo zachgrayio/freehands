@@ -72,6 +72,7 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
     if ev.kind == ui.engine.EV_FOCUS { return .Redraw }
+    if ev.kind == ui.engine.EV_BLUR { cancel_pending(mut app.chat.composer, .Focus { gained: false }) }
     let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }

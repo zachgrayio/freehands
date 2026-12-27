@@ -107,6 +107,7 @@ priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) ne
     s.drawer = Drawer {}
     s.deferred.clear()
     s.sheets.clear()
+    s.composer = CellComposer {}
     s.selected_sheet = .None
     s.tabs.clear()
     s.dock = ChatDock {}

@@ -3,7 +3,7 @@
 namespace freehands
 
 priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
-priv struct PendingCell { priv index: u64, priv pop: bool }
+priv struct PendingCell { priv index: u64, priv pop: bool, priv in_chat: bool }
 priv struct CellDisplay {
     priv table_file: Option<str> = .None
     priv checkpoints: bool = true
@@ -24,6 +24,7 @@ priv struct CellPreview {
     priv table: Option<Table> = .None
 }
 priv struct Sheet {
+    priv chat_code: tui.TextInputState = tui.TextInputState.multiline()
     priv editor: tui.TextInputState = tui.TextInputState.multiline()
     priv bindings: Vec<Vec<str>> = []
     priv depth: u64 = 0
@@ -136,23 +137,32 @@ priv fn finish_user_cell(mut b: Sheet, pop: bool, error: str, stopped: bool) {
         else { b.editor.clear(); "" }
 }
 
-priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool) needs { rustls.Native, std.sys.Dns,
+priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool, in_chat: bool = false) needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if s.started is .Some(_) { return }
-    let code = if pop { "" } else { s.sheets[i].editor.text().clone() }
+    let code = if pop { "" } else if in_chat { s.sheets[i].chat_code.text().clone() } else { s.sheets[i].editor.text().clone() }
     if !pop && code.trim_view().is_empty() { return }
     let p = e.defaults.modes.modes[i]
     if !pop && !code.trim_end().ends_with(p.terminator) {
-        s.sheets[i].diagnostic = "Submit one phrase ending in ${p.terminator}"
+        let error = "Submit one phrase ending in ${p.terminator}"
+        if in_chat { s.notice = error } else { s.sheets[i].diagnostic = error }
         return
     }
     let prompt = EditorPrompt { text: "", images: [], direct: .Some(UserCell { index: i, code, pop }) }
-    launch_turn(mut e, 0, "null", prompt) ?? { s.sheets[i].diagnostic = "Cannot start cell"; return }
-    s.direct = .Some(PendingCell { index: i, pop })
+    launch_turn(mut e, 0, "null", prompt) ?? {
+        if in_chat { s.notice = "Cannot start cell" } else { s.sheets[i].diagnostic = "Cannot start cell" }
+        return
+    }
+    s.direct = .Some(PendingCell { index: i, pop, in_chat })
     s.started = .Some(std.sys.Clock.now())
     s.activity = "User REPL"
-    check_sheet(mut e, mut s.sheets[i], p, false)
+    if in_chat {
+        s.notice = ""
+        s.feed.scroll = 0
+        s.composer = CellComposer { active: .Some(i) }
+        let _ = schedule_draft(mut e, "", p, false)
+    } else { check_sheet(mut e, mut s.sheets[i], p, false) }
 }
 
 /// ui/shared/editor/completion.rs. Bindings take priority, followed by
@@ -170,8 +180,9 @@ priv fn token_prefix(text: str, caret: u64) -> str {
     token
 }
 
-priv fn completion(b: Sheet, p: Plugin) -> Option<(str, str)> {
-    let prefix = token_prefix(b.editor.text(), b.editor.caret())
+priv fn completion(b: Sheet, p: Plugin, in_chat: bool = false) -> Option<(str, str)> {
+    let editor = if in_chat { b.chat_code } else { b.editor }
+    let prefix = token_prefix(editor.text(), editor.caret())
     if prefix.is_empty() { return .None }
     let best = ""
     for binding in b.bindings {

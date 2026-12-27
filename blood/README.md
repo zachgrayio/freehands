@@ -360,6 +360,13 @@ bindings by provider. Click a provider to fold it or type in the filter to
 narrow the list. Select a row in **Cells** to open the corresponding source.
 Drag the divider to resize the dock, or click it to collapse it.
 
+Click **Ask ▾** or press Alt+↓ to choose a provider without sending your
+question. This editor and the worksheet have separate drafts but share live
+bindings. Enter or **Run cell** waits for the current syntax check when the
+provider supports it. Editing, a click, switching focus or leaving the field
+cancels a pending run. Ctrl+Enter skips the syntax check. Shift+Enter and
+Alt+Enter insert newlines. Esc interrupts a running cell or returns to Ask.
+
 From `tui`, use `/code` or `/code view starlark` (a provider in the current
 route). Enter inserts a line; Tab completes a binding or keyword. Ctrl+Enter
 or **Run cell** submits directly to the same interpreter as the model. This is

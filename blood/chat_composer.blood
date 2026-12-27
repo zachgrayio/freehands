@@ -1,0 +1,192 @@
+/// ui/chat/notebook/composer. Code belongs to a provider, never to Ask.
+/// Each check covers one revision; only an explicit submission can arm it.
+namespace freehands
+
+priv struct CellComposer {
+    priv active: Option<u64> = .None
+    priv cursor: Option<u64> = .None
+    priv first: u64 = 0
+    priv top: u64 = 0
+    priv shown: u64 = 0
+    priv label_width: u64 = 0
+    priv check: Option<u64> = .None
+    priv valid: bool = false
+    priv diagnostic: str = ""
+    priv waiting: bool = false
+}
+
+priv fn cell_sources(r: Route) -> u64 {
+    if r.auto || !r.modes.is_empty() && r.modes[0].capabilities.persistent { r.modes.len() } else { 0 }
+}
+
+priv fn cancel_pending(mut c: CellComposer, ev: terminal.Event) {
+    if ev is .Paste { .. } || ev is .Focus { gained: false } || ev is .Mouse { kind: terminal.MOUSE_PRESS, .. } { c.waiting = false }
+    if ev is .Key { kind, .. } && kind != terminal.KEY_RELEASE { c.waiting = false }
+}
+
+priv fn checked_cell(mut c: CellComposer, id: u64, status: str) -> Option<u64> {
+    if c.check != .Some(id) { return .None }
+    c.check = .None
+    c.diagnostic = status.clone()
+    c.valid = status.is_empty()
+    let requested = std.mem.replace(mut c.waiting, false)
+    if requested && c.valid { c.active } else { .None }
+}
+
+priv fn check_inline(mut e: Dispatcher, mut s: Chat, i: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let (check, diagnostic) = schedule_draft(mut e, s.sheets[i].chat_code.text(), e.defaults.modes.modes[i], true)
+    s.composer.waiting = false
+    s.composer.valid = false
+    s.composer.check = check
+    s.composer.diagnostic = diagnostic
+}
+
+priv fn choose_input(mut e: Dispatcher, mut s: Chat, choice: u64) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    close_menu(e, mut s)
+    let old = s.composer.active
+    s.composer = CellComposer {}
+    if choice == 0 {
+        if old is .Some(i) { let _ = schedule_draft(mut e, "", e.defaults.modes.modes[i], false) }
+    } else {
+        ensure_sheets(mut s, e.defaults.modes)
+        s.composer.active = .Some(choice - 1)
+        check_inline(mut e, mut s, choice - 1)
+    }
+}
+
+priv fn pick_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let n = cell_sources(e.defaults.modes)
+    let cursor = s.composer.cursor ?? return false
+    if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_UP || code == terminal.KEY_DOWN {
+            s.composer.cursor = .Some((cursor + if code == terminal.KEY_UP { n } else { 1u64 }) % (n + 1))
+        } else if code == terminal.KEY_ENTER { choose_input(mut e, mut s, cursor) }
+        else { s.composer.cursor = .None; return code == terminal.KEY_ESCAPE }
+    } else if ev is .Mouse { row, col, kind, button, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { s.composer.cursor = .Some(cursor.saturating_sub(1)) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { s.composer.cursor = .Some(std.num.min(n, cursor + 1)) }
+        if kind == terminal.MOUSE_PRESS && button == 0 {
+            s.composer.cursor = .None
+            let y = row.to_u64()
+            if col < 36 && y >= s.composer.top && y < s.composer.top + s.composer.shown {
+                let index = s.composer.first + y - s.composer.top
+                choose_input(mut e, mut s, index)
+            }
+        }
+    }
+    true
+}
+
+priv fn submit_cell(mut e: Dispatcher, mut s: Chat, i: u64, force: bool) needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if s.started is .Some(_) || s.sheets[i].chat_code.text().trim_view().is_empty() { return }
+    if !force {
+        if s.composer.check is .Some(_) { s.composer.waiting = true; return }
+        if !s.composer.diagnostic.is_empty() { return }
+    }
+    start_user_cell(mut e, mut s, i, false, true)
+}
+
+priv fn cell_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let open = false
+    if ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS { open = code == terminal.KEY_DOWN && mods == terminal.MOD_ALT }
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
+        if row.to_u64() + 2 == s.height && col.to_u64() < s.composer.label_width { open = true }
+        if row.to_u64() + 1 == s.height && col < 12 && s.composer.active is .Some(i) {
+            submit_cell(mut e, mut s, i, false)
+            return true
+        }
+    }
+    if open {
+        if s.started is .None && cell_sources(e.defaults.modes) != 0 {
+            close_menu(e, mut s)
+            s.feed.scroll = 0
+            s.composer.cursor = .Some(if s.composer.active is .Some(i) { i + 1 } else { 0u64 })
+        }
+        return true
+    }
+    let i = s.composer.active ?? return false
+    let before = s.sheets[i].chat_code.rev()
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && (code == 99 || code == 67 || code == 113 || code == 3) { return false }
+        if code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN || code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 24 { return false }
+        if code == terminal.KEY_ESCAPE { choose_input(mut e, mut s, 0); return true }
+        if code == terminal.KEY_ENTER {
+            if (mods & (terminal.MOD_SHIFT | terminal.MOD_ALT)) != 0 { let _ = s.sheets[i].chat_code.insert("\n") }
+            else if kind == terminal.KEY_PRESS { submit_cell(mut e, mut s, i, ctrl); return true }
+        } else if code == terminal.KEY_TAB {
+            let suffix = if completion(s.sheets[i], e.defaults.modes.modes[i], true) is .Some(pair) { pair.1.clone() } else { "    " }
+            let _ = s.sheets[i].chat_code.insert(suffix)
+        } else { let _ = s.sheets[i].chat_code.handle_key(tui.KeyEvent { code, mods, kind }) }
+    } else if ev is .Paste { span } {
+        let from = span.off.to_u64()
+        let end = from + span.len.to_u64()
+        if end <= rx.len() {
+            let code = std.text.from_utf8_lossy(rx[from..end]).replace("\r\n", "\n").replace("\r", "\n")
+            let _ = s.sheets[i].chat_code.paste(code)
+        }
+    } else { return false }
+    if s.sheets[i].chat_code.rev() != before { check_inline(mut e, mut s, i) }
+    true
+}
+
+/// Picker geometry is from the last presented frame. The menu is not part
+/// of the scrollable conversation and never registers a feed hit target.
+priv fn input_menu_height(mut c: CellComposer, total: u64, available: u64) -> u64 {
+    let cursor = c.cursor ?? return 0
+    c.shown = std.num.min(std.num.min(10u64, total), available.saturating_sub(1))
+    if c.shown == 0 { c.cursor = .None; return 0 }
+    c.first = std.num.min(std.num.max(std.num.min(c.first, cursor), (cursor + 1).saturating_sub(c.shown)), total - c.shown)
+    c.top = available - c.shown
+    c.shown + 1
+}
+
+priv fn draw_input_menu(c: CellComposer, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let cursor = c.cursor ?? return
+    v.text(" Input", foreground: t.quiet.foreground)
+    for pos in c.first..c.first+c.shown {
+        let item = if pos == 0 { "Ask the agent" } else { provider_label(r.modes[pos - 1]) }
+        let selected = cursor == pos
+        let arrow = if selected { " ▸ " } else { "   " }
+        v.text_untrusted("$arrow$item", width: .Fixed { cells: 36 }, foreground: if selected { t.base } else { t.text.foreground },
+            background: if selected { t.accent.foreground } else { t.raised })
+    }
+}
+
+priv fn draw_input(mut s: Chat, r: Route, height: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let label = if !s.notebook { "" } else if s.composer.active is .Some(i) { "${provider_label(r.modes[i])} ▾ " }
+        else if cell_sources(r) == 0 { "Ask " } else { "Ask ▾ " }
+    let size = std.num.min(s.width / 3, std.text.str_width(label))
+    let width = std.num.max(1u64, s.width.saturating_sub(size + 1)).to_u16()
+    let color = if !s.composer.diagnostic.is_empty() { t.warn.foreground } else if s.composer.valid { t.ok.foreground }
+        else if s.composer.check is .Some(_) { t.quiet.foreground } else { t.accent.foreground }
+    let h = tui.Sizing.Fixed { cells: height.to_u16() }
+    let style = tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: h }
+    s.composer.label_width = size
+    v.row(width: .Fill, height: h, background: t.raised) { mut v =>
+        if size > 0 { v.text_untrusted(label, width: .Fixed { cells: size.to_u16() }, foreground: color, bold: true) }
+        if s.composer.active is .Some(i) {
+            s.sheets[i].chat_code.sync_scroll(width, height.to_u16())
+            tui.text_input(mut v, "cell", mut s.sheets[i].chat_code, "Write a cell…", style)
+        } else {
+            s.draft.sync_scroll(width, height.to_u16())
+            tui.text_input(mut v, "composer", mut s.draft, "Ask anything · / commands · @ files", style)
+        }
+    }
+    if s.composer.active is .Some(i) {
+        let hint = if s.direct is .Some(_) { "Running · Esc stop" }
+            else if !s.composer.diagnostic.is_empty() { " Ctrl+Enter force · ${single(s.composer.diagnostic)}" }
+            else if s.composer.waiting { " Checking before run…" }
+            else if s.composer.check is .Some(_) { " ▸ Run cell · Checking…" } else { " ▸ Run cell " }
+        v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
+            v.text_untrusted(hint, foreground: color)
+            if s.direct is .None && completion(s.sheets[i], r.modes[i], true) is .Some(pair) {
+                v.text_untrusted("  Tab  ${pair.0}", foreground: t.quiet.foreground)
+            }
+        }
+    }
+}

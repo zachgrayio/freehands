@@ -2286,3 +2286,58 @@ async fn incoming_git_patch_is_read_only_and_replays_without_the_branch() -> any
     term.type_keys("/quit\r");
     wait_for_exit(&mut term).await
 }
+
+#[tokio::test]
+async fn inline_cell_checks_before_running_and_preserves_the_question() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("inspect my value");
+    term.until_visible("Ask ▾").await;
+    term.click_label("Ask ▾");
+    term.until_visible("Ask the agent").await;
+    term.type_keys("\x1b[B\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("\x1b[200~inline_total = )\x1b[201~\r");
+    term.until_visible("Ctrl+Enter force").await;
+    // Correct only the last character. The failed check retained the source.
+    term.type_keys("\x7f6 * 7\r");
+    term.until_visible("Write a cell").await;
+    term.type_keys("inline_to");
+    term.until_visible("Tab  inline_total").await;
+    term.type_keys("\t + 5");
+    term.until_visible("inline_total + 5").await;
+    term.click_label("Run cell");
+    term.until_visible("Write a cell").await;
+    term.type_keys("\x1b");
+    term.until_visible("inspect my value").await;
+    term.type_keys("\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let input = first["input"].to_string();
+    assert!(input.contains("inspect my value"), "{input}");
+    assert!(!input.contains("inline_total"), "{input}");
+    assert!(input.contains("The user ran a starlark cell"), "{input}");
+    send(&mut ws, done("end", say("both cells ran"))).await;
+    term.until("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let meta = freehands::session::browse(home.path(), None)?.remove(0);
+    let dir = home.path().join("sessions").join(meta.id);
+    let rows = fs::read_to_string(dir.join("journal.jsonl"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let cells: Vec<_> = rows.iter().filter(|row| row["role"] == "tool").collect();
+    assert_eq!(cells.len(), 2, "{cells:?}");
+    assert_eq!(cells[0]["command"], "inline_total = 6 * 7");
+    assert_eq!(cells[1]["command"], "inline_total + 5");
+    assert!(
+        cells[1]["output"]
+            .as_str()
+            .is_some_and(|s| s.lines().any(|line| line == "47"))
+    );
+    Ok(())
+}
