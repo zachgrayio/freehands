@@ -119,6 +119,7 @@ priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) ne
     s.commands = Map.new()
     lane.context = ""
     follow_branch(mut e, mut s)
+    index_checkout(mut e, mut s)
     let cfg = config(e.defaults.home)?
     s.folder = project(s.cwd, cfg)
     s.folder.trusted = .Some(s.folder.trusted ?? false)

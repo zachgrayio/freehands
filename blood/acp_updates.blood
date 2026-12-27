@@ -6,6 +6,7 @@ namespace freehands
 /// typed messages in the same order, including the final lane handoff.
 priv enum TurnEvent {
     Frame { line: str },
+    Files { cwd: str, files: Vec<Candidate> },
     Branch { cwd: str, label: str },
     Peers { sid: str, cwd: str, view: freehands.peer.PeerView, patches: Vec<PeerPatch> },
     Inline { title: str, patch: InlineDiff },

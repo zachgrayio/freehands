@@ -6,6 +6,12 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     match move msg {
         .Frame { .. } => return .None
         .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
+        .Files { cwd, files } => {
+            if cwd != s.cwd { return .None }
+            s.files = files
+            if s.menu.at is .None { return .None }
+            refresh_mentions(mut s)
+        }
         .Branch { cwd, label } => {
             if cwd != s.cwd || s.branch == label { return .None }
             s.branch = label
@@ -53,6 +59,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped, final_text, patch } => {
+            if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
@@ -189,6 +196,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
     if !s.activity.is_empty() { rows.push("${spinner(elapsed ?? 0, false)} ${s.activity}") }
     if !s.notice.is_empty() { chat_tail(s.notice, width, mut rows) }
+    if !searching { menu_rows(s.menu, width, page, mut rows) }
     if s.choices is .Some(menu) { setting_lines(menu, mut rows) }
     for i in s.followups.len().saturating_sub(3)..s.followups.len() {
         let line = s.followups.get(i) ?? continue
@@ -252,7 +260,7 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
             s.feed.search = .Some(query)
             return
         }
-        tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
+        tui.text_input(mut v, "composer", mut s.draft, "Ask anything · / commands · @ files", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
         if s.feed.selected is .Some(_) {
             v.text("↑↓ Message · Enter copy · Esc cancel", foreground: t.accent.foreground, bold: true)
             return

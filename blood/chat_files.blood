@@ -1,0 +1,153 @@
+/// ui/chat/prompt/mentions.rs. Walking the checkout is never part of drawing
+/// a frame or handling a keystroke. Only the current root may publish results.
+namespace freehands
+
+priv struct Candidate {
+    priv path: str
+    priv folded: str
+    priv basename: u64
+}
+
+priv fn candidate(move path: str) -> Candidate {
+    let folded = path.lower()
+    let start = if (try folded.rfind("/")).ok() is .Some(i) { i + 1 } else { 0u64 }
+    Candidate { path, folded, basename: start }
+}
+
+/// Preserve the scan order within each rank, not the order of discovery.
+priv fn top_mentions(files: Vec<Candidate>, query: str) -> Vec<str> {
+    let q = query.lower()
+    let groups: Vec<Vec<u64>> = [[], [], [], []]
+    for i in 0..files.len() {
+        let f = files[i]
+        let name = f.folded[f.basename..f.folded.len()]
+        let rank = if name == q { 0u64 } else if name.starts_with(q) { 1u64 }
+            else if name.contains(q) { 2u64 } else if f.folded.contains(q) { 3u64 } else { continue }
+        if groups[rank].len() < 20 { groups[rank].push(i) }
+        if groups[0].len() == 20 || q.is_empty() && groups[1].len() == 20 { break }
+    }
+    let out: Vec<str> = []
+    for group in groups {
+        for i in group {
+            out.push("@${files[i].path}")
+            if out.len() == 20 { return out }
+        }
+    }
+    out
+}
+
+priv fn scan_names(root: str, stopped: std.sync.Channel<()>, global: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    let opts = walk.Options.new([root.clone()])
+    opts.hidden = true
+    opts.gitignore = .Always
+    opts.global_ignore = global.clone()
+    opts.sorted = false
+    for name in [".git", "target", "node_modules", ".venv", "__pycache__", ".cache"] {
+        opts.excludes.push(walk.Glob.parse(name))
+    }
+    let paths: Vec<str> = []
+    let walker = walk.Walk.new(opts)
+    while paths.len() < 30_000 && !stopped.is_closed() {
+        let file = walker.next() ?? break
+        if file.kind == .File { paths.push(file.rel) }
+    }
+    paths.sort_by(|a,b| a.cmp(b))
+    paths
+}
+
+priv linear struct FileIndex {
+    priv visible: std.sync.Shared<std.sync.Mutex<bool>>
+    priv changed: std.sync.Sink<()>
+    priv worker: std.sys.Thread<()>
+}
+
+priv linear struct FileScan {
+    priv cwd: str
+    priv global: Option<str>
+    priv visible: std.sync.Shared<std.sync.Mutex<bool>>
+    priv changed: std.sync.Channel<()>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn release_scan(move task: FileScan) {
+    let FileScan { visible, changed, output, .. } = move task
+    std.sync.Shared.release_mutex(move visible)
+    std.sync.Channel.release(move changed)
+    std.sync.Sink.release(move output)
+}
+
+priv fn read_index(move t: FileScan) needs { std.sys.Fs, std.sys.Clock } {
+    defer release_scan(move t)
+    let previous: Vec<str> = []
+    let unchanged = 0u64
+    loop {
+        let paths = scan_names(t.cwd, t.changed, t.global)
+        if t.changed.is_closed() { break }
+        if previous == paths { unchanged += 1 }
+        else {
+            let files: Vec<Candidate> = []
+            for path in paths { files.push(candidate(path.clone())) }
+            // Switching folders joins this thread on the consumer. Do not
+            // block on a full event pipe. Retry on the next refresh instead.
+            match t.output.try_send(.Files { cwd: t.cwd.clone(), files }) {
+                .Ok => previous = paths
+                .Err(.Closed { .. }) => return
+                .Err(.Full { .. }) => ()
+            }
+            unchanged = 0
+        }
+        let deadline = std.sys.Clock.now().saturating_add(2_000_000_000)
+        loop {
+            let active = t.visible.with_mutex(|mut showing: bool| -> bool { showing })
+            if !active || unchanged >= 15 {
+                let _ = t.changed.recv() ?? return
+                unchanged = 0
+                if !t.visible.with_mutex(|mut showing: bool| -> bool { showing }) { break }
+            } else {
+                let wait = deadline.saturating_sub(std.sys.Clock.now())
+                if wait == 0 { break }
+                match t.changed.recv_timeout(wait) {
+                    .Err(.Closed) => return
+                    .Err(.Timeout) => break
+                    .Ok(_) => ()
+                }
+            }
+        }
+    }
+}
+
+priv fn close_index(move idx: FileIndex) {
+    let FileIndex { visible, changed, worker } = move idx
+    changed.close()
+    std.sync.Sink.release(move changed)
+    std.sync.Shared.release_mutex(move visible)
+    std.sys.Thread.join(move worker)
+}
+
+priv fn index_checkout(mut e: Dispatcher, mut s: Chat) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if move e.files.take() is .Some(old) { close_index(move old) }
+    s.files.clear()
+    s.menu = PromptMenu {}
+    let visible = std.sync.Shared.new_mutex<bool>(false)
+    let events = std.sync.Channel.new<()>(1)
+    let changed = events.sink()
+    let t = FileScan { cwd: s.cwd.clone(), global: walk.resolve_global_ignore_env(), visible: visible.share(), changed: move events, output: e.output.share() }
+    match std.sys.Thread.spawn(move t, std.sys.Thread.Options {}, read_index) {
+        .Ok(worker) => {
+            let idx = FileIndex { visible: move visible, changed: move changed, worker: move worker }
+            if move std.mem.replace(mut e.files, .Some(move idx)) is .Some(old) { close_index(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            release_scan(move arg)
+            std.sync.Sink.release(move changed)
+            std.sync.Shared.release_mutex(move visible)
+        }
+    }
+}
+
+priv fn mention_visibility(e: Dispatcher, active: bool) {
+    if e.files is .Some(idx) && idx.visible.with_mutex(|mut v: bool| -> bool { std.mem.replace(mut v, active) != active }) {
+        let _ = idx.changed.try_send(())
+    }
+}

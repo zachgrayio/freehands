@@ -31,6 +31,8 @@ priv struct Chat {
     priv worksheet: Option<u64> = .None
     priv direct: Option<PendingCell> = .None
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
+    priv files: Vec<Candidate> = []
+    priv menu: PromptMenu = PromptMenu {}
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()
     priv copy: Option<str> = .None
@@ -163,6 +165,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
     s.sid = lane.record.meta.id.clone()
     follow_branch(mut e, mut s)
+    index_checkout(mut e, mut s)
     // Only retire the old session after the new one is ready.
     if move (try e.ready.swap_remove(0)) is .Ok(previous) { release_lane(move previous) }
     e.ready.push_linear(move lane)
@@ -242,6 +245,7 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
 priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    close_menu(e, mut s)
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
     if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
@@ -335,6 +339,8 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         } else { return .None }
     }
     if !s.sid.is_empty() && s.pending is .None {
+        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering &&
+            ev is .Key { code, mods, kind } && menu_key(e, mut s, tui.KeyEvent { code, mods, kind }) { return .Redraw }
         if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
         if drawer_input(mut s.drawer, ev) { return .Redraw }
         let local = below_drawer(s.drawer, ev)
@@ -348,6 +354,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if at <= rx.len() && size <= rx.len() - at {
             let text = std.text.from_utf8_lossy(rx[at..at+size])
             let _ = s.draft.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
+            suggest_prompt(e, mut s)
         }
         return .Redraw
     }
@@ -358,6 +365,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if ctrl && (code == 99 || code == 67 || code == 3) {
             if kind != terminal.KEY_PRESS { return .Redraw }
             let now = std.sys.Clock.now()
+            close_menu(e, mut s)
             if now < s.armed { return .Quit }
             if s.started is .Some(_) && !s.stopping {
                 for task in e.busy.view_linear() { task.cancel.close() }
@@ -401,7 +409,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 for task in e.busy.view_linear() { task.cancel.close() }
                 s.stopping = true
             }
-            _ => ()
+            _ => suggest_prompt(e, mut s)
         }
         return .Redraw
     }

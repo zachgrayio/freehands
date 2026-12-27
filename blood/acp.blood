@@ -20,6 +20,7 @@ priv linear struct Dispatcher {
     priv defaults: EditorDefaults
     priv drafts: Option<DraftService> = .None
     priv deletion: Option<std.os.Fd> = .None
+    priv files: Option<FileIndex> = .None
     priv branch: Option<BranchWatch> = .None
     priv pages: Option<PageReader> = .None
     priv initialized: bool = false
@@ -30,8 +31,9 @@ priv linear struct Dispatcher {
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Dispatcher { ready, busy, output, priority, drafts, pages, branch, deletion, .. } = move e
+    let Dispatcher { ready, busy, output, priority, drafts, pages, branch, files, deletion, .. } = move e
     close_pin(move deletion)
+    if move files is .Some(idx) { close_index(move idx) }
     if move branch is .Some(w) { stop_branch(move w) }
     if move pages is .Some(reader) { close_reader(move reader) }
     if move drafts is .Some(service) { close_drafts(move service) }

@@ -1675,6 +1675,35 @@ async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn composer_slash_completion_and_live_inline_mentions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let commands = home.path().join("commands");
+    fs::create_dir(&commands)?;
+    fs::write(commands.join("review.md"), "Review $ARGUMENTS")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("?");
+    term.until_visible("Shortcuts").await;
+    term.type_keys("?");
+    term.until_gone("Shortcuts").await;
+    term.type_keys("/rev");
+    term.until_visible("Skill or custom prompt").await;
+    term.type_keys("\tλ @fresh end");
+    term.until_visible(" end").await;
+    term.type_keys("\x1b[D\x1b[D\x1b[D\x1b[D");
+    fs::create_dir(dir.path().join("src"))?;
+    fs::write(dir.path().join("src/Fresh.rs"), "")?;
+    term.until_visible("@src/Fresh.rs").await;
+    term.type_keys("\t\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "Review λ @src/Fresh.rs  end"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn queued_prompts_expand_once_and_interrupt_restores_the_draft() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
     let dir = tempfile::tempdir()?;
