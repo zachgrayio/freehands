@@ -142,3 +142,47 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
         _ => fail provider_error("Unknown command")
     }
 }
+
+/// chat/feed/render::command_sheet. Keep the order of the Slash variants.
+priv fn command_sheet(width: u64) -> str {
+    let commands = [
+        "  /help      Show commands and keys",
+        "  /usage     Tokens, cache and cost",
+        "  /context   Inspect model context",
+        "  /diff      Changes · all, path, git",
+        "  /copy      Copy a chat message",
+        "  /thinking  Toggle reasoning",
+        "  /model     Choose a model",
+        "  /effort    Set reasoning effort",
+        "  /mode      Memory · self or api",
+        "  /theme     Choose a color theme",
+        "  /settings  Edit global settings",
+        "  /trust     Folder trust · on / off",
+        "  /undo      Restore last turn’s files",
+        "  /skills    Show skills and prompts",
+        "  /mcp       List MCP servers",
+        "  /peers     Peers · list, say, share",
+        "  /outbox    Outbox and activity",
+        "  /code      Open Code · NAME switches",
+        "  /notebook  Toggle inline cells",
+        "  /edits     Inspect patches by turn",
+        "  /trace     Inspect session events",
+        "  /processes Inspect subprocesses",
+        "  /worktree  Manage Git worktrees",
+        "  /resume    Browse saved sessions",
+        "  /fork      Fork this session",
+        "  /rename    Name this session",
+        "  /export    Save HTML or Markdown",
+        "  /reset     Start a fresh session",
+        "  /quit      Exit Freehands",
+    ]
+    let text = ""
+    for i in 0..commands.len() {
+        if width >= 76 && i % 2 == 1 {
+            text.push(" ".repeat((width / 2).saturating_sub(std.text.str_width(commands[i - 1]))))
+        } else if i > 0 { text.push("\n") }
+        text.push(commands[i])
+    }
+    text.push("\nF1–3 Peers  F4 Search  ? Keys  Esc Cancel  Ctrl+C Stop  Ctrl+Q Quit")
+    text
+}

@@ -20,15 +20,19 @@ priv fn preview_chars(text: str, limit: u64) -> str {
 /// session/journal.rs::legacy_tool: old rows predate provider IDs.
 priv fn historical_tool(row: Entry) -> str {
     if row.tool is .Some(name) { return name.clone() }
-    let end = row.output.len()
-    if end > 0 && row.output.byte(end - 1) == 10 { end -= 1 }
-    if end > 0 && row.output.byte(end - 1) == 13 { end -= 1 }
-    let start = end
-    while start > 0 && row.output.byte(start - 1) != 10 { start -= 1 }
-    match row.output[start..end] {
+    match last_status(row.output) {
         "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]" => "ocaml"
         _ => "bash"
     }
+}
+
+priv fn last_status(output: str) -> str {
+    let end = output.len()
+    if end > 0 && output.byte(end - 1) == 10 { end -= 1 }
+    if end > 0 && output.byte(end - 1) == 13 { end -= 1 }
+    let start = end
+    while start > 0 && output.byte(start - 1) != 10 { start -= 1 }
+    output[start..end].clone()
 }
 
 priv fn archive_sheet(mut saved: SavedSheet, row: Entry) {

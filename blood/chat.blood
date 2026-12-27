@@ -88,7 +88,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
         for _ in d.modes.modes { archive.push(SavedSheet {}) }
         replay(saved.record.dir, |entry, _| {
             match entry.role {
-                "user" => feed_push(mut feed, "› ${entry.text}")
+                "user" => feed_prompt(mut feed, entry.text)
                 "assistant" => feed_push(mut feed, entry.text.clone())
                 "tool" => {
                     let tool = historical_tool(entry)
@@ -203,7 +203,7 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
 } {
     let prompt = EditorPrompt { text: text.clone(), images: [] }
     launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
-    feed_push(mut s.feed, "› $text")
+    feed_prompt(mut s.feed, text)
     s.started = .Some(std.sys.Clock.now())
     s.activity = "Thinking"
     s.notice = ""
@@ -220,6 +220,19 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     } else if text == "/processes" || text == "/subprocesses" {
         s.processes.open = true
         s.processes.scroll = 0
+    } else if text == "/trace" || text == "/edits" {
+        let tab: Inspect = if text == "/trace" { .Trace } else { .Edits }
+        open_page(mut e, mut s, move tab) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
+    } else if text == "/help" {
+        s.notice = ""
+        s.feed.lines.push(.Help)
+        s.streaming = .None
+        s.feed.scroll = 0
+    } else if text == "/usage" && s.started is .Some(_) {
+        let m = metadata(child_path(e.defaults.home, "sessions"), s.sid) ?? { s.notice = "Session unavailable"; return .Redraw }
+        let window = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
+        let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
+        s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window)}"
     } else if text == "/context" {
         inspect_context(e, mut s) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/notebook" {
@@ -231,6 +244,9 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     } else if text == "/code" || text.starts_with("/code view ") || text.starts_with("/notebook view ") {
         let view = if text == "/code" { "" } else if text.starts_with("/code ") { text[11..text.len()].trim() } else { text[15..text.len()].trim() }
         if !open_sheet(mut s, e.defaults.modes, view) { s.notice = "Code mode unavailable"; return .Redraw }
+        if !e.defaults.modes.auto && s.worksheet is .Some(i) && !e.defaults.modes.modes[i].capabilities.persistent {
+            code_history(mut e, mut s, i, false) catch { std.sys.IoError { path, .. } => { s.worksheet = .None; s.notice = path; return .Redraw } }
+        }
     } else if expand_prompt(s.commands, text) is .Some(expanded) {
         if priority && s.started is .Some(_) {
             e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })

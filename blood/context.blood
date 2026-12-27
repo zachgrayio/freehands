@@ -6,6 +6,8 @@ priv struct ContextRow {
     priv label: str
     priv body: str
     priv paired: bool = false
+    priv turn: u64 = 0
+    priv raw: Option<str> = .None
 }
 
 priv struct ContextView {
@@ -16,6 +18,9 @@ priv struct ContextView {
     priv scroll: u64 = 0
     priv page: u64 = 1
     priv confirm: bool = false
+    priv raw: bool = false
+    priv back: Option<u64> = .None
+    priv loading: Option<u64> = .None
     priv notice: str = ""
 }
 
@@ -116,7 +121,10 @@ priv fn context_key(mut e: Dispatcher, mut s: Chat, code: u32) needs { std.sys.F
         if code == 121 && s.started is .None {
             delete_selected(mut e, mut v) catch { std.sys.IoError { path, .. } => v.notice = path }
         }
-    } else if code == terminal.KEY_ESCAPE { return }
+    } else if code == terminal.KEY_ESCAPE || v.back is .Some(_) && code == terminal.KEY_F1 + 5 {
+        s.worksheet = v.back
+        return
+    }
     else if !v.rows.is_empty() {
         let last = v.rows.len() - 1
         let before = v.selected
@@ -126,8 +134,15 @@ priv fn context_key(mut e: Dispatcher, mut s: Chat, code: u32) needs { std.sys.F
         if code == terminal.KEY_END { v.selected = last }
         if code == terminal.KEY_PAGE_UP { v.scroll = v.scroll.saturating_sub(v.page) }
         if code == terminal.KEY_PAGE_DOWN { v.scroll += v.page }
-        if before != v.selected { v.scroll = 0; v.notice = "" }
-        if s.started is .None && v.selected > 0 && (code == terminal.KEY_DELETE || code == terminal.KEY_ENTER) { v.confirm = true }
+        if before != v.selected { v.raw = false; v.scroll = 0; v.notice = "" }
+        if code == terminal.KEY_F1 + 1 && v.rows[v.selected].raw is .Some(_) { v.raw = !v.raw; v.scroll = 0 }
+        if s.started is .None {
+            if v.revision is .Some(_) && v.selected > 0 && (code == terminal.KEY_DELETE || code == terminal.KEY_ENTER) { v.confirm = true }
+            if code == terminal.KEY_ENTER && v.rows[v.selected].turn != 0 {
+                s.feed.jump = .Some(v.rows[v.selected].turn)
+                return
+            }
+        }
     }
     s.transcript = .Some(v)
 }
@@ -140,8 +155,11 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
     page.page = std.num.max(1u64, height.saturating_sub(1))
     let body: Vec<str> = []
     if !page.rows.is_empty() {
-        chat_tail(page.rows[page.selected].body, std.num.max(1u64, width.saturating_sub(list)), mut body)
-    }
+        let row = page.rows[page.selected]
+        let cols = std.num.max(1u64, width.saturating_sub(list))
+        if page.raw && row.raw is .Some(raw) { chat_tail(raw, cols, mut body) }
+        else { chat_tail(row.body, cols, mut body) }
+    } else if page.loading is .None { body.push("No records yet") }
     page.scroll = std.num.min(page.scroll, body.len().saturating_sub(height))
     let note = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if !page.confirm { page.notice.clone() }
@@ -162,7 +180,11 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
             }
         }
         v.text_untrusted(note, foreground: t.warn.foreground)
-        let action = if page.confirm { "Confirm delete (Y)" } else if !busy && page.selected != 0 { "Delete item…" } else { "" }
-        v.text("$action  ↑/↓ item · PgUp/Dn read · Esc chat", foreground: t.quiet.foreground)
+        let action = if page.confirm { "Confirm delete (Y)" }
+            else if !busy && page.revision is .Some(_) && page.selected != 0 { "Delete item…" }
+            else if !busy && !page.rows.is_empty() && page.rows[page.selected].turn != 0 { "Enter Show turn in chat" }
+            else if !page.rows.is_empty() && page.rows[page.selected].raw is .Some(_) { "F2 raw" } else { "" }
+        let back = if page.back is .Some(_) { "F6 live" } else { "Esc chat" }
+        v.text("$action  ↑/↓ item · PgUp/Dn read · $back", foreground: t.quiet.foreground)
     }
 }

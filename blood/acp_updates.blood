@@ -15,6 +15,7 @@ priv enum TurnEvent {
     Preview { text: str },
     Foreground { sample: Running },
     ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
+    Page { id: u64, page: ContextView },
     Checked { id: u64, status: str },
     Usage { used: u64, size: u64 },
     Finished { error: str, stopped: bool, final_text: str },

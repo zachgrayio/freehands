@@ -1867,3 +1867,36 @@ async fn notebook_dock_filters_live_bindings_and_jumps_to_source() -> anyhow::Re
     term.until("Unchanged.").await;
     Ok(())
 }
+
+#[tokio::test]
+async fn worksheet_history_preserves_the_live_draft_and_journal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("compute a value\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let args = json!({"action":"eval", "code":"print(246 * 2)", "description":"Double it"});
+    let call = json!({"type":"function_call", "call_id":"c", "name":"starlark", "arguments":args.to_string()});
+    send(&mut ws, done("cell", json!([call]))).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("Finished."))).await;
+    term.until("Worked for").await;
+    let id = freehands::session::browse(home.path(), None)?[0].id.clone();
+    let path = home.path().join("sessions").join(id).join("journal.jsonl");
+    let original = fs::read(&path)?;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("next_value = 7");
+    term.until("next_value = 7").await;
+    term.type_keys("\x1b[17~"); // F6, history
+    term.until("R1  [1]").await;
+    term.type_keys("\x1b[17~");
+    term.until("next_value = 7").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}

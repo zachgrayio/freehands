@@ -34,7 +34,6 @@ priv struct Sheet {
     priv cols: u64 = 0
     priv rows: u64 = 0
     priv page: u64 = 0
-    priv history: bool = false
 }
 
 priv fn ensure_sheets(mut s: Chat, modes: Route) {
@@ -189,7 +188,6 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         if next != i && next < s.sheets.len() {
             s.sheets[i].confirm = false
             s.sheets[i].check = .None
-            s.sheets[next].history = s.sheets[i].history
             s.worksheet = .Some(next)
             s.selected_sheet = .Some(next)
             if s.sheets[next].diagnostic.is_empty() { check_sheet(mut e, mut s.sheets[next], e.defaults.modes.modes[next], true) }
@@ -220,9 +218,8 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             if code == 121 && !busy { start_user_cell(mut e, mut s, i, true) }
             return .Redraw
         }
-        if code == terminal.KEY_F1 + 5 || code == terminal.KEY_ESCAPE && s.sheets[i].history {
-            s.sheets[i].history = !s.sheets[i].history
-            s.sheets[i].offset = 0
+        if code == terminal.KEY_F1 + 5 {
+            code_history(mut e, mut s, i, true) catch { std.sys.IoError { path, .. } => s.sheets[i].diagnostic = path }
             return .Redraw
         }
         if code == terminal.KEY_ESCAPE {
@@ -232,7 +229,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         }
         if code == terminal.KEY_PAGE_UP { s.sheets[i].offset += s.sheets[i].page; return .Redraw }
         if code == terminal.KEY_PAGE_DOWN { s.sheets[i].offset = s.sheets[i].offset.saturating_sub(s.sheets[i].page); return .Redraw }
-        if busy || s.sheets[i].history { return .None }
+        if busy { return .None }
         if code == terminal.KEY_ENTER && ctrl { start_user_cell(mut e, mut s, i, false); return .Redraw }
         if code == terminal.KEY_TAB && completion(s.sheets[i], p) is .Some(pair) {
             let (_, suffix) = pair
@@ -245,14 +242,14 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             if !busy && row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(13) { start_user_cell(mut e, mut s, i, true) }
         } else if ev is .Paste { .. } { s.sheets[i].confirm = false }
         return .Redraw
-    } else if !busy && !s.sheets[i].history && ev is .Paste { span } {
+    } else if !busy && ev is .Paste { span } {
         let at = span.off.to_u64()
         let size = span.len.to_u64()
         if at <= rx.len() && size <= rx.len() - at {
             let text = std.text.from_utf8_lossy(rx[at..at+size])
             let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
         }
-    } else if !busy && !s.sheets[i].history && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+    } else if !busy && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
         if row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
             s.sheets[i].confirm = true
         } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }

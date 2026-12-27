@@ -86,19 +86,17 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
             let line = ui.tokens.next_wrapped_line(c.code, std.num.max(1u64, width.saturating_sub(2)), mut cursor)
             lines.push("  › ${c.code[line.start..line.end]}")
         }
-        if !b.history {
-            if c.table is .Some(table) { table_lines(table, width, mut lines) }
-            else {
-                let start = lines.len()
-                chat_tail(c.output, width, mut lines)
-                for j in start..lines.len() { lines[j] = "  ${lines[j]}" }
-            }
+        if c.table is .Some(table) { table_lines(table, width, mut lines) }
+        else {
+            let start = lines.len()
+            chat_tail(c.output, width, mut lines)
+            for j in start..lines.len() { lines[j] = "  ${lines[j]}" }
         }
         lines.push("")
     }
     b.offset = std.num.min(b.offset, lines.len().saturating_sub(b.page))
     let last = if offline { std.num.min(b.page, lines.len()) } else { lines.len() - b.offset }
-    let status = if b.history { "History" } else if !p.capabilities.persistent { "Stateless" }
+    let status = if !p.capabilities.persistent { "Stateless" }
         else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
         else if offline { "Saved · offline" } else { "Ready" }
     let cells = if b.depth == 1 { "1 cell" } else { "${b.depth} cells" }
@@ -109,7 +107,6 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     let hint = if pending { "Running…" }
         else if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if b.confirm { "Pop last cell? Y confirms · files and mutations stay changed" }
-        else if b.history { "F6 worksheet · PgUp/Dn read" }
         else if !b.diagnostic.is_empty() { b.diagnostic.clone() }
         else if completion(b, p) is .Some(pair) { let (name, _) = pair; "  Tab  $name" }
         else if b.check is .Some(_) { "Checking…" } else { "" }
@@ -146,9 +143,9 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         v.text_untrusted(hint, foreground: if b.diagnostic.is_empty() { t.quiet.foreground } else { t.warn.foreground })
         tui.text_input(mut v, "worksheet", mut b.editor, p.editor.example, tui.TextInputOptions {
             width: .Fill, height: .Fixed { cells: (h + 2).to_u16() }, border: .Single, border_color: t.border,
-            foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, disabled: busy || b.history,
+            foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, disabled: busy,
         })
-        if busy && !pending || b.history { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
+        if busy && !pending { v.text("  F6 history · PgUp/Dn read", foreground: t.quiet.foreground) }
         else {
             v.row(width: .Fill) { mut v =>
                 v.text(if p.capabilities.persistent { " Run cell " } else { " Run cmd  " }, foreground: t.accent.foreground, bold: true)

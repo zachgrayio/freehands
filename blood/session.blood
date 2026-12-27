@@ -52,7 +52,15 @@ priv struct Entry {
 /// An unfinished row can be observed during a live append. Ignore malformed rows,
 /// and stop at the first user entry when only the title is needed.
 priv fn replay(dir: str, emit: |Entry, Offset| -> bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join(dir, "journal.jsonl")
+    session_lines(dir, "journal.jsonl", |line, offset| {
+        if (try std.json.decode_bytes<Entry>(line)).ok() is .Some(row) { emit(row, offset) } else { true }
+    })?
+}
+
+/// Shared by typed replay and the raw trace/edits inspectors. Callers choose
+/// the catalog filename, never a path from a telemetry record.
+priv fn session_lines(dir: str, name: str, emit: |[u8], Offset| -> bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, name)
     if !std.sys.Fs.exists(path)? { return }
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
@@ -68,9 +76,7 @@ priv fn replay(dir: str, emit: |Entry, Offset| -> bool) needs { std.sys.Fs } fai
             let next = if end < bytes.len() { end + 1 } else { end }
             if next - start > 32 << 20 { fail std.sys.IoError { kind: .Invalid, path } }
             if end == bytes.len() && !eof { break }
-            if (try std.json.decode_bytes<Entry>(bytes.view_of()[start..end])).ok() is .Some(row) {
-                if !emit(row, Offset { start: base + start, size: end - start }) { return }
-            }
+            if !emit(bytes.view_of()[start..end], Offset { start: base + start, size: end - start }) { return }
             start = next
             scanned = next
         }

@@ -19,6 +19,7 @@ priv linear struct Dispatcher {
     priv priority: std.sync.Shared<std.sync.Mutex<Priority>> = std.sync.Shared.new_mutex<Priority>(Priority {})
     priv defaults: EditorDefaults
     priv drafts: Option<DraftService> = .None
+    priv pages: Option<PageReader> = .None
     priv initialized: bool = false
     priv busy: Vec<ActiveTurn>
     priv ready: Vec<Lane>
@@ -27,7 +28,8 @@ priv linear struct Dispatcher {
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Dispatcher { ready, busy, output, priority, drafts, .. } = move e
+    let Dispatcher { ready, busy, output, priority, drafts, pages, .. } = move e
+    if move pages is .Some(reader) { close_reader(move reader) }
     if move drafts is .Some(service) { close_drafts(move service) }
     std.sync.Shared.release_mutex(move priority)
     for task in busy.view_linear() { task.cancel.close() }

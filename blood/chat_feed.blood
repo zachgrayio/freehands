@@ -2,7 +2,7 @@
 /// notebook view. Screen coordinates are ephemeral; tool IDs never are.
 namespace freehands
 
-priv enum FeedRow { Text { text: str }, Tasks { index: u64 }, Call { index: u64 } }
+priv enum FeedRow { Help, Text { text: str }, Prompt { text: str }, Tasks { index: u64 }, Call { index: u64 } }
 priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
 priv struct FeedCell {
     priv group: Option<u64>
@@ -32,12 +32,19 @@ priv struct ChatFeed {
     priv scroll: u64 = 0
     priv first: u64 = 0
     priv reveal: Option<u64> = .None
+    priv jump: Option<u64> = .None
+    priv turns: Vec<u64> = []
 }
 
 priv fn feed_finish(mut f: ChatFeed) {
     if f.active.take() is .Some(group) { f.groups[group].open = false }
     for (_, i) in f.running { f.cells[i].status = "Interrupted" }
     f.running.clear()
+}
+
+priv fn feed_prompt(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.lines.push(.Prompt { text: text.clone() })
 }
 
 priv fn feed_push(mut f: ChatFeed, text: str) {
@@ -171,8 +178,11 @@ priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows
 
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
     f.hits.clear()
+    f.turns.clear()
     for line in f.lines {
         match line {
+            .Help => chat_tail(command_sheet(width), width, mut rows)
+            .Prompt { text } => { f.turns.push(rows.len()); chat_tail("› $text", width, mut rows) }
             .Text { text } => chat_tail(text, width, mut rows)
             .Tasks { index } => {
                 if notebook { continue }
@@ -192,6 +202,7 @@ priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<s
 
 priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
     let tail = total.saturating_sub(page)
+    if f.jump.take() is .Some(n) && n > 0 && n <= f.turns.len() { f.scroll = tail.saturating_sub(f.turns[n-1]) }
     if f.reveal.take() is .Some(index) {
         for hit in f.hits {
             if hit.index == index && hit.action is .Cell { f.scroll = tail.saturating_sub(hit.row); break }

@@ -1,0 +1,151 @@
+/// ui/inspector/data.rs. These pages are read-only, including while the
+/// next turn is being written. Only catalog files and UUID patches are read.
+namespace freehands
+
+priv enum Inspect { Trace, Edits, History { name: str, label: str, persistent: bool } }
+
+priv struct RuntimeIndex { priv number: u64 = 0, priv depth: u64 = 0 }
+
+priv fn history_row(mut runtime: RuntimeIndex, row: Entry, name: str, label: str, persistent: bool) -> Option<ContextRow> {
+    if row.role != "tool" || historical_tool(row) != name { return .None }
+    let end = row.text.find(" · exit ") ?? row.text.len()
+    let title = row.text[0..end]
+    let heading = "$label  ${tool_title(title)}"
+    let last = last_status(row.output)
+    let output = row.output.clone()
+    if persistent && !title.ends_with(" provider help") && !last.starts_with("[eval ") && !last.starts_with("[inspect ") {
+        if runtime.number == 0 || last.starts_with("[new notebook ") {
+            runtime.number += 1
+            runtime.depth = 0
+        }
+        let mark = if last.contains("notebook reset, effects may persist") { "Reset" }
+            else if row.exit != 0 || last.ends_with(" 1]") { "Error" }
+            else if row.command == "stack" { "Stack" }
+            else if row.command == "pop" {
+                let n = runtime.depth
+                runtime.depth = n.saturating_sub(1)
+                "Pop [$n]"
+            } else { runtime.depth += 1; "[${runtime.depth}]" }
+        heading = "R${runtime.number}  $mark  $heading"
+        match last {
+            "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]" => {
+                let text = row.output.trim_end_view()
+                output = text[0..text.len()-last.len()].trim_end()
+            }
+            _ => ()
+        }
+    }
+    .Some(ContextRow { label: heading, body: "${row.text}\n\n${row.command}\n\n$output" })
+}
+
+priv fn edit_row(dir: str, turn: u64, v: std.json.Value) -> Option<ContextRow> needs { std.sys.Fs } {
+    let text = field(v, "text")
+    let paths: Vec<str> = []
+    let (title, body) = match field(v, "role") {
+        "tool" => {
+            let edits = v.get_view("edits") ?? return .None
+            if !edits.is_object() { return .None }
+            if edits.get_view("paths") is .Some(list) && list is .List { items } {
+                for i in 0..items.len() { if items[i].as_str() is .Some(name) { paths.push(name) } }
+            }
+            if edits.get_view("ignored") is .Some(ignored) && ignored is .Object { keys, .. } {
+                for i in 0..keys.len() { paths.push(keys[i].clone()) }
+            }
+            let cmd = field(v, "command")
+            (std.text.join(paths, ", "), "$text\n$cmd\n\n${std.json.encode_pretty(edits)}")
+        }
+        "diff" | "inline_diff" | "revised_diff" => {
+            if patch(dir, text) is .Some(pair) {
+                let (summary, diff) = pair
+                for line in diff.split("\n") { if line.starts_with("+++ b/") { paths.push(line[6..line.len()].clone()) } }
+                let label = if paths.is_empty() { tool_title(summary) } else { std.text.join(paths, ", ") }
+                (label, "$summary\n\n$diff")
+            } else { ("Patch unavailable", "Cannot read saved patch") }
+        }
+        "rejected" => ("Undo", text.clone())
+        _ => return .None
+    }
+    .Some(ContextRow { label: "T$turn  $title", body, turn })
+}
+
+priv fn trace_row(v: std.json.Value, event: bool) -> ContextRow needs { std.sys.Clock } {
+    let ts = count(v, "ts") ?? 0
+    let at = std.time.Timestamp { ns: std.num.min(ts, 9_223_372_036u64).to_i64() * 1_000_000_000 }
+    let time = if (try std.time.local(at)) is .Ok(dt) { std.time.format_civil(dt, "%H:%M:%S") } else { "" }
+    let label = "$time  "
+    let body = ""
+    if event {
+        label.push(field(v, "kind"))
+        if v.get_view("data") is .Some(data) {
+            if data.get_view("duration_s") is .Some(d) && d.as_f64() is .Some(sec) {
+                label.push("  ${std.text.fmt_f64_fixed_ties_even(sec, 2)}s")
+            }
+            if data.get_view("usage") is .Some(u) && count(u, "total_tokens") is .Some(tokens) { label.push("  $tokens tok") }
+            body = field(data, "command")
+        }
+    } else {
+        let role = field(v, "role")
+        body = field(v, "text")
+        label.push("$role  ${tool_title(body)}")
+        if role == "tool" {
+            let cmd = field(v, "command")
+            let output = field(v, "output")
+            body.push("\n\n$cmd\n\n$output")
+        }
+    }
+    let raw = std.json.encode_pretty(v)
+    if body.trim_view().is_empty() { ContextRow { label, body: raw } }
+    else { ContextRow { label, body, raw: .Some(raw) } }
+}
+
+priv fn session_page(dir: str, meta: Meta, tab: Inspect) -> ContextView needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let view = ContextView {}
+    match tab {
+        .History { name, label, persistent } => {
+            view.title = "$label · Code history"
+            let runtime = RuntimeIndex {}
+            // Older tool records may have an incomplete edits object. Its
+            // schema must not determine whether code and output are visible.
+            session_lines(dir, "journal.jsonl", |line, _| {
+                if (try std.json.Value.parse_bytes(line)) is .Ok(v) && field(v, "role") == "tool" {
+                    let entry = Entry { role: "tool", text: field(v, "text"), command: field(v, "command"), output: field(v, "output"),
+                        tool: if v.get_view("tool") is .Some(t) { t.as_str() } else { .None },
+                        exit: if v.get_view("exit") is .Some(x) && (x.as_i64() ?? 0) != 0 { 1 } else { 0 } }
+                    if history_row(mut runtime, entry, name, label, persistent) is .Some(row) { view.rows.push(row) }
+                }
+                true
+            })?
+        }
+        .Edits => {
+            view.title = "Edits"
+            let turn = 0u64
+            session_lines(dir, "journal.jsonl", |line, _| {
+                if (try std.json.Value.parse_bytes(line)) is .Ok(v) {
+                    if field(v, "role") == "user" { turn += 1 }
+                    if edit_row(dir, turn, v) is .Some(row) { view.rows.push(row) }
+                }
+                true
+            })?
+        }
+        .Trace => {
+            let cost = std.text.fmt_f64_fixed_ties_even(meta.cost, 4)
+            view.title = "${meta.calls} requests · ${meta.input} input · ${meta.cached} cached · ${meta.output} output · $$$cost"
+            // Preserve file order at equal timestamps, journal before events.
+            let timeline: Vec<(u64, u64, ContextRow)> = []
+            for file in ["journal.jsonl", "events.jsonl"] {
+                session_lines(dir, file, |line, _| {
+                    if (try std.json.Value.parse_bytes(line)) is .Ok(v) {
+                        let row = trace_row(v, file == "events.jsonl")
+                        let index = timeline.len()
+                        timeline.push((count(v, "ts") ?? 0, index, row))
+                    }
+                    true
+                })?
+            }
+            timeline.sort_by(|a,b| if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) })
+            for (_, _, row) in move timeline { view.rows.push(move row) }
+        }
+    }
+    view.selected = view.rows.len().saturating_sub(1)
+    view
+}

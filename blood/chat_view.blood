@@ -11,7 +11,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Line { text } => { feed_push(mut s.feed, text); s.streaming = .None }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
-        .Steered { text } => { feed_push(mut s.feed, "› $text"); s.streaming = .None; s.notice = "" }
+        .Steered { text } => { feed_prompt(mut s.feed, text); s.streaming = .None; s.notice = "" }
         .Text { text, thought } => {
             if s.streaming != .Some(thought) { feed_push(mut s.feed, ""); s.streaming = .Some(thought) }
             feed_append(mut s.feed, text)
@@ -23,6 +23,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Preview { text } => s.preview = text
         .Foreground { sample } => observe_foreground(mut s.processes, move sample)
+        .Page { id, page } => show_page(mut s, id, move page)
         .Checked { id, status } => {
             if s.worksheet is .Some(i) && s.sheets[i].check == .Some(id) {
                 s.sheets[i].diagnostic = status
