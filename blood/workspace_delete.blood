@@ -9,9 +9,7 @@ priv struct Cleanup {
     priv folder: bool
     priv linked: Option<str> = .None
     priv reviewed: Option<EmptyCheckout> = .None
-    priv button_row: u64 = 0
-    priv yes: bool = false
-    priv visible: bool = false
+    priv choice: Confirmation = Confirmation {}
 }
 
 priv fn in_cleanup(p: Cleanup, path: str) -> bool {

@@ -159,20 +159,8 @@ priv fn window_cleanup_input(mut d: WindowDesk, ev: terminal.Event) needs {
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let plan = d.nav.cleanup.take() ?? return
-    let done = false
-    if ev is .Key { code, kind: terminal.KEY_PRESS, .. } {
-        if code == terminal.KEY_ESCAPE || code == 110 || code == 78 { close_pin(d.deletion.take()); return }
-        if code == terminal.KEY_LEFT || code == terminal.KEY_UP { plan.yes = false }
-        if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { plan.yes = true }
-        if code == terminal.KEY_TAB { plan.yes = !plan.yes }
-        done = code == terminal.KEY_ENTER
-    }
-    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } && row.to_u64() == plan.button_row && col < 13 {
-        plan.yes = col >= 6
-        done = true
-    }
-    if !done || !plan.visible { d.nav.cleanup = .Some(plan); return }
-    if !plan.yes { close_pin(d.deletion.take()); return }
+    let yes = confirmation_input(mut plan.choice,ev) ?? { d.nav.cleanup = .Some(plan); return }
+    if !yes { close_pin(d.deletion.take()); return }
     defer desk_rebuild(mut d, true)
     execute_cleanup(d.defaults.home, plan, d.deletion.take())?
 }

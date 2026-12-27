@@ -48,6 +48,13 @@ CASES = {
     "trust": [],
     "new": [],
     "resume": [],
+    "resume_all": ["\x01"],
+    "resume_empty": ["not-in-this-project"],
+    "resume_rename": ["\x12"],
+    "resume_trash": ["\x04"],
+    "resume_cancel": ["\x04", "\x1b"],
+    "resume_cleanup": ["\x17"],
+    "resume_folder": ["\x06"],
     "chat": [],
     "slash": ["/"],
     "slash_next": ["/", DOWN],
@@ -333,7 +340,7 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         "--auto-providers",
         "starlark,sql,bash" if name.startswith("recorded_") else "starlark,sql",
     ]
-    if name == "resume":
+    if name.startswith("resume"):
         args += ["--resume"]
     elif name not in ("trust", "new"):
         args += ["-c"]
@@ -423,7 +430,7 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
             "trust": "Trust this folder?",
             "new": "Optional code modes:",
             "resume": "Resume a session",
-        }.get(name, "Resumed")
+        }.get("resume" if name.startswith("resume_") else name, "Resumed")
         if ready not in "\n".join(screen.display):
             record(ready)
         for i, key in enumerate(CASES[name]):

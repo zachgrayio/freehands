@@ -225,11 +225,18 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     }
     if s.picker.take() is .Some(picker) {
         let page = picker
+        draw_picker(mut page, s.sid.is_empty(), s.theme, mut v)
         if page.cleanup.take() is .Some(p) {
             let dialog = p
             draw_cleanup(mut dialog, appearance(s.theme, v.color_depth()), mut v)
             page.cleanup = .Some(dialog)
-        } else { draw_picker(mut page, s.sid.is_empty(), s.theme, mut v) }
+        } else if page.confirm.take() is .Some(dialog) {
+            let choice = dialog
+            let row = page.rows[page.hits[page.selected]]
+            draw_confirmation(mut choice,"Delete session?",single(row.id),preview_chars(single(title(row)),80),
+                "Moves the session to Freehands’ trash folder.",appearance(s.theme,v.color_depth()),mut v)
+            page.confirm = .Some(choice)
+        }
         s.picker = .Some(page)
         return
     }

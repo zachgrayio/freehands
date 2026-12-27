@@ -73,15 +73,15 @@ test "patch list shows three names and opens the rest only on its actual control
 }
 
 test "undo confirmation is inert on resize, outside release or a hidden affirmative button" {
-    let d = UndoDialog { request: .PutBack,title: "Put back?",detail: "Restore",files: "a" }
+    let d = Confirmation {}
     let enter = terminal.Event.Key { code: terminal.KEY_ENTER,mods: 0,kind: terminal.KEY_PRESS }
     d.yes = true
-    assert undo_input(mut d,enter) == .Some(false)
+    assert confirmation_input(mut d,enter) == .Some(false)
     d.buttons = .Some((43,17))
-    assert undo_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
-    assert undo_input(mut d,drawer_mouse(45,17,terminal.MOUSE_RELEASE)) is .None
-    assert undo_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
-    assert undo_input(mut d,drawer_mouse(52,17,terminal.MOUSE_RELEASE)) == .Some(true)
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
+    assert confirmation_input(mut d,drawer_mouse(45,17,terminal.MOUSE_RELEASE)) is .None
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_RELEASE)) == .Some(true)
 }
 
 test "long patch expands at the header and paints only newly visible rows" {

@@ -14,7 +14,7 @@ priv struct SessionPicker {
     priv editing: bool = false
     priv replace: bool = false
     priv cleanup: Option<Cleanup> = .None
-    priv confirm: Option<bool> = .None
+    priv confirm: Option<Confirmation> = .None
     priv notice: str = ""
     priv all: bool = false
     priv fork: bool
@@ -106,15 +106,9 @@ priv fn draw_picker(mut p: SessionPicker, startup: bool, theme: str, mut v: tui.
                         }
                     }
                 }
-                if p.confirm is .Some(yes) {
-                    v.text("Delete session?", foreground: t.title.foreground, bold: true)
-                    v.text("Moves the session to Freehands’ trash folder.", foreground: t.text.foreground)
-                    v.text(if yes { " No   [Yes]" } else { "[No]   Yes" }, foreground: t.text.foreground)
-                } else {
-                    v.text_untrusted(notice,foreground: if p.notice.is_empty() { t.quiet.foreground } else { t.warn.foreground })
-                    v.text(if p.editing { "" } else { cell_prefix(help,w-4) },foreground: t.quiet.foreground)
-                    v.text(if p.fork || p.editing { "" } else { "Workspace: Ctrl+W delete sessions · Ctrl+F delete folder" },foreground: t.quiet.foreground)
-                }
+                v.text_untrusted(notice,foreground: if !p.notice.is_empty() { t.warn.foreground } else if p.editing { t.accent.foreground } else { t.quiet.foreground })
+                v.text(if p.editing { "" } else { cell_prefix(help,w-4) },foreground: t.accent.foreground)
+                v.text(if p.fork || p.editing { "" } else { "Workspace: Ctrl+W delete sessions · Ctrl+F delete folder" },foreground: t.quiet.foreground)
             }
             v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..height-4 { v.text("│",foreground: t.border) } }
         }
@@ -123,36 +117,36 @@ priv fn draw_picker(mut p: SessionPicker, startup: bool, theme: str, mut v: tui.
 }
 
 priv fn draw_cleanup(mut p: Cleanup, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let lines: Vec<str> = []
-    let width = std.num.max(1u64, v.width().to_u64().saturating_sub(4))
-    chat_tail(p.root, width, mut lines)
-    if p.reviewed is .Some(c) { chat_tail(checkout_summary(c), width, mut lines) }
+    let root = single(p.root)
+    if p.reviewed is .Some(c) { root.push("\n${single(checkout_summary(c))}") }
     let count = if p.rows.len() == 1 { "1 session" } else { "${p.rows.len()} sessions" }
     let text = if p.folder {
         let files = if p.linked is .Some(_) { "Permanently remove the checkout and ignored files. Git keeps the branch and commits." }
             else { "Permanently delete all files and subfolders, including ignored files, uncommitted changes and any local Git history." }
         "$files This cannot be undone. Freehands clears trust for this folder and its subfolders and moves $count to session trash."
-    } else { "Move $count in this folder to session trash, including hidden sessions? Files, trust and sessions in subfolders will be kept." }
-    lines.push("")
-    chat_tail(text, width, mut lines)
-    p.button_row = lines.len() + 2
-    p.visible = width >= 26 && lines.len() + 3 <= v.height().to_u64()
-    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-        if !p.visible { v.text("Resize to confirm · Esc cancels", foreground: t.warn.foreground); return }
-        v.text(if p.folder { "Delete folder?" } else { "Delete sessions?" }, foreground: t.warn.foreground, bold: true)
-        for line in lines { v.text_untrusted("  $line", foreground: t.text.foreground) }
-        v.text("")
-        v.row(width: .Fill) { mut v =>
-            v.text("  No  ", selection(t, !p.yes))
-            v.text("  Yes  ", selection(t, p.yes))
-        }
-    }
+    } else { "End and move $count in this folder to session trash, including hidden sessions? Files, trust and sessions in subfolders will be kept." }
+    let label = if p.folder { "Delete folder?" } else { "Delete sessions?" }
+    draw_confirmation(mut p.choice,label,"$root\n\n$text","","Tab selects Yes · Enter confirms · Esc cancels",t,mut v)
 }
 
 priv enum Pick { Stay, Close, Cleanup { folder: bool }, Open { row: Meta } }
 
 priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: terminal.Event, rx: [u8]) -> Pick needs { std.sys.Fs } fails { std.sys.IoError } {
-    if ev is .Paste { span } && p.confirm is .None {
+    if p.confirm.take() is .Some(dialog) {
+        let choice = dialog
+        let yes = confirmation_input(mut choice,ev) ?? { p.confirm = .Some(choice); return .Stay }
+        if yes {
+            let i = p.hits[p.selected]
+            let row = p.rows[i]
+            let id = std.Uuid.parse(row.id) ?? fail provider_error("Invalid session")
+            remove_session(home, row, id, false)?
+            let _ = p.rows.remove(i) ?? fail provider_error("Session changed")
+            p.refresh(cwd)
+            p.notice = "Moved session to trash"
+        }
+        return .Stay
+    }
+    if ev is .Paste { span } {
         let at = span.off.to_u64()
         let size = span.len.to_u64()
         if at <= rx.len() && size <= rx.len() - at {
@@ -168,26 +162,6 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
         let ctrl = (mods & terminal.MOD_CTRL) != 0
         let cancel = code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 113)
         p.notice = ""
-        if p.confirm is .Some(yes) {
-            if kind != terminal.KEY_PRESS { return .Stay }
-            if cancel || code == 110 || code == 78 || code == 99 { p.confirm = .None }
-            else if code == terminal.KEY_LEFT || code == terminal.KEY_UP { p.confirm = .Some(false) }
-            else if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { p.confirm = .Some(true) }
-            else if code == terminal.KEY_TAB { p.confirm = .Some(!yes) }
-            else if code == terminal.KEY_ENTER {
-                p.confirm = .None
-                if yes {
-                    let i = p.hits[p.selected]
-                    let row = p.rows[i]
-                    let id = std.Uuid.parse(row.id) ?? fail provider_error("Invalid session")
-                    remove_session(home, row, id, false)?
-                    let _ = p.rows.remove(i) ?? fail provider_error("Session changed")
-                    p.refresh(cwd)
-                    p.notice = "Moved session to trash"
-                }
-            }
-            return .Stay
-        }
         if cancel {
             if !p.editing { return .Close }
             p.editing = false
@@ -212,7 +186,7 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
             p.editing = true
             p.replace = true
             p.rename.set_text(single(p.rows[p.hits[p.selected]].title))
-        } else if ctrl && code == 100 && !p.hits.is_empty() { p.confirm = .Some(false) }
+        } else if ctrl && code == 100 && !p.hits.is_empty() { p.confirm = .Some(Confirmation {}) }
         else if code == terminal.KEY_ENTER && !p.hits.is_empty() {
             return .Open { row: p.rows[p.hits[p.selected]].clone() }
         } else if code == terminal.KEY_UP { p.selected = p.selected.saturating_sub(1) }
@@ -235,23 +209,18 @@ priv fn picker_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]
     let result = try {
         if picker.cleanup.take() is .Some(page) {
             let dialog = page
-            if ev is .Key { code, kind: terminal.KEY_PRESS, .. } {
-                if code == terminal.KEY_ESCAPE || code == 110 || code == 78 || code == 99 || code == terminal.KEY_ENTER {
-                    let pin = e.deletion.take()
-                    if code == terminal.KEY_ENTER && dialog.yes && dialog.visible {
-                        execute_cleanup(e.defaults.home, dialog, move pin)?
-                        let fresh = new_picker(e.defaults.home, s, false)? ?? SessionPicker { rows: [], branches: Map.new(), fork: false }
-                        picker.rows = fresh.rows
-                        picker.branches = fresh.branches
-                        picker.refresh(s.cwd)
-                        picker.notice = if dialog.folder { "Folder deleted" } else { "Sessions moved to trash" }
-                    } else { close_pin(move pin) }
-                    s.picker = .Some(picker)
-                    return .Redraw
-                }
-                if code == terminal.KEY_LEFT || code == terminal.KEY_UP { dialog.yes = false }
-                if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { dialog.yes = true }
-                if code == terminal.KEY_TAB { dialog.yes = !dialog.yes }
+            if confirmation_input(mut dialog.choice,ev) is .Some(yes) {
+                let pin = e.deletion.take()
+                if yes {
+                    execute_cleanup(e.defaults.home,dialog,move pin)?
+                    let fresh = new_picker(e.defaults.home,s,false)? ?? SessionPicker { rows: [],branches: Map.new(),fork: false }
+                    picker.rows = fresh.rows
+                    picker.branches = fresh.branches
+                    picker.refresh(s.cwd)
+                    picker.notice = if dialog.folder { "Folder deleted" } else { "Sessions moved to trash" }
+                } else { close_pin(move pin) }
+                s.picker = .Some(picker)
+                return .Redraw
             }
             picker.cleanup = .Some(dialog)
             s.picker = .Some(picker)

@@ -8,9 +8,7 @@ priv struct UndoDialog {
     priv title: str
     priv detail: str
     priv files: str
-    priv yes: bool = false
-    priv pressed: Option<bool> = .None
-    priv buttons: Option<(u64,u64)> = .None
+    priv choice: Confirmation = Confirmation {}
 }
 
 priv fn undo_files(plan: UndoPlan) -> Vec<str> {
@@ -161,65 +159,6 @@ priv fn undo_choice(mut e: Dispatcher, mut s: Chat, move dialog: UndoDialog, yes
 
 priv fn draw_undo(mut d: UndoDialog, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
-    let width = std.num.min(62u64, v.width().to_u64())
-    let lines: Vec<str> = []
-    let wrap = std.num.max(1u64,width.saturating_sub(4))
     let note = if d.request is .File { action } && action.local_only { "If edits overlap, nothing will be restored." } else { "This may include external edits." }
-    chat_tail(single(d.detail),wrap,mut lines)
-    let first = lines.len()
-    if !d.files.is_empty() { chat_tail(single(d.files),wrap,mut lines) }
-    let last = lines.len()
-    lines.push("")
-    chat_tail(note,wrap,mut lines)
-    let height = lines.len()+5
-    let visible = width >= 26 && height <= v.height().to_u64()
-    let x = (v.width().to_u64()-width)/2
-    let y = v.height().to_u64().saturating_sub(height)/2
-    let buttons: Option<(u64,u64)> = if visible { .Some((x+width/2-7,y+height-2)) } else { .None }
-    if buttons != d.buttons { d.pressed = .None }
-    d.buttons = buttons
-    v.overlay("undo",anchor: .Absolute,offset_x: x.to_i16(),offset_y: y.to_i16(),
-        width: if visible { .Fixed { cells: width.to_u16() } } else { .Fill },
-        height: if visible { .Fixed { cells: height.to_u16() } } else { .Fill },
-        background: if visible { t.raised } else { t.base },backdrop: false) { mut v =>
-        if !visible { v.text("Resize to confirm · Esc cancels",foreground: t.warn.foreground); return }
-        v.text(frame_rule(d.title,width),foreground: t.warn.foreground)
-        for i in 0..lines.len()+2 {
-            let path = i >= first && i < last
-            v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
-                v.text("│ ",foreground: t.warn.foreground)
-                v.text_untrusted(if i < lines.len() { lines[i].clone() } else { "" },width: .Fill,
-                    foreground: if path { t.warn.foreground } else if i >= last { t.quiet.foreground } else { t.text.foreground },bold: path)
-                v.text(" │",foreground: t.warn.foreground)
-            }
-        }
-        v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
-            v.text("│${" ".repeat(width/2-8)}",foreground: t.warn.foreground)
-            v.text("  No  ",selection(t,!d.yes))
-            v.text("  ")
-            v.text(" Yes  ",selection(t,d.yes))
-            v.text("${" ".repeat(width-width/2-8)}│",foreground: t.warn.foreground)
-        }
-        v.text("╰${"─".repeat(width-2)}╯",foreground: t.warn.foreground)
-    }
-}
-
-priv fn undo_input(mut d: UndoDialog, ev: terminal.Event) -> Option<bool> {
-    if ev is .Key { code, kind: terminal.KEY_PRESS, .. } {
-        d.pressed = .None
-        if code == terminal.KEY_ESCAPE || code == 110 || code == 78 || code == 99 { return .Some(false) }
-        if code == terminal.KEY_ENTER { return .Some(d.yes && d.buttons is .Some(_)) }
-        if code == terminal.KEY_LEFT || code == terminal.KEY_UP { d.yes = false }
-        if code == terminal.KEY_RIGHT || code == terminal.KEY_DOWN { d.yes = true }
-        if code == terminal.KEY_TAB { d.yes = !d.yes }
-    } else if ev is .Mouse { kind, button: 0, row, col, .. } {
-        let hit: Option<bool> = .None
-        if d.buttons is .Some((x,y)) && row.to_u64() == y && col.to_u64() >= x {
-            let dx = col.to_u64()-x
-            if dx < 6 { hit = .Some(false) } else if dx >= 8 && dx < 14 { hit = .Some(true) }
-        }
-        if kind == terminal.MOUSE_PRESS { d.pressed = hit }
-        if kind == terminal.MOUSE_RELEASE && d.pressed.take() == hit { return hit }
-    } else { d.pressed = .None }
-    .None
+    draw_confirmation(mut d.choice, d.title, single(d.detail), single(d.files), note, t, mut v)
 }
