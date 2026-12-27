@@ -43,6 +43,8 @@ priv struct Chat {
     priv copy: Option<str> = .None
     priv notice: str = ""
     priv deferred: Vec<PeerPatch> = []
+    priv viewer: Option<DocumentView> = .None
+    priv press: Option<(u32,u32,str)> = .None
     priv feed: ChatFeed = ChatFeed {}
     priv notebook: bool = true
     priv drawer: Drawer = Drawer {}
@@ -334,6 +336,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.viewer is .Some(_) && viewer_input(mut e, mut s, ev) { return .Redraw }
     cancel_pending(mut s.composer, ev)
     if s.direct is .Some(request) && request.in_chat {
         if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
@@ -395,6 +398,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if drawer_input(mut s.drawer, ev) { return .Redraw }
         let local = below_drawer(s.drawer, ev)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
+        if link_input(mut e, mut s, local) { return .Redraw }
         if select_undo(mut s, local) { return .Redraw }
         if feed_input(mut s.feed, local) {
             if s.feed.load.take() is .Some(index) { request_git_patch(mut e, mut s, index) }

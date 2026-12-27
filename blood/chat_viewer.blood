@@ -1,0 +1,135 @@
+/// src/bin/freehands/ui/chat/feed/viewer.rs. Private viewport; chat continues
+/// to receive updates while it is hidden. Only the pending page ID may finish.
+namespace freehands
+
+priv struct DocumentView {
+    priv id: u64
+    priv name: str
+    priv body: Body = Body {}
+    priv loading: bool = true
+    priv width: u64 = 0
+    priv top: u64 = 0
+    priv page: u64 = 0
+    priv rows: Vec<str> = []
+    priv styles: Vec<StyledRow> = []
+}
+
+priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
+    let doc = s.viewer.take() ?? return
+    if doc.id == id && doc.loading {
+        doc.loading = false
+        doc.body = move body ?? Body { text: "Cannot preview file. Choose a UTF-8 file up to 1 MiB in this workspace." }
+    }
+    s.viewer = .Some(move doc)
+}
+
+priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
+    doc.page = height.saturating_sub(2)
+    if doc.loading { return }
+    let cols = std.num.max(1u64, width.saturating_sub(1))
+    if cols != doc.width {
+        doc.width = cols
+        doc.rows.clear()
+        doc.styles.clear()
+        wrap_body(doc.body, cols, mut doc.rows, mut doc.styles)
+    }
+    doc.top = std.num.min(doc.top, doc.rows.len().saturating_sub(doc.page))
+}
+
+priv fn draw_document(mut doc: DocumentView, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
+    v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
+        v.text_untrusted(" ${doc.name}", width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
+        let k = 0u64
+        for i in doc.top..doc.top+doc.page {
+            while k < doc.styles.len() && doc.styles[k].row < i { k += 1 }
+            if doc.loading && i == 0 { v.text("  Loading…", foreground: t.quiet.foreground) }
+            else if k < doc.styles.len() && doc.styles[k].row == i { paint_body(doc.rows[i], doc.styles[k], t, mut v) }
+            else { v.text(" ") }
+        }
+        v.text(" Esc close  ·  ↑↓ scroll  ·  PgUp/PgDn  ·  Home/End", foreground: t.quiet.foreground)
+    }
+}
+
+priv fn hit_link(row: StyledRow, body: Body, x: u64) -> Option<str> {
+    for hit in row.hits {
+        if x >= hit.left && x < hit.right && hit.id > 0 && hit.id <= body.links.len() { return .Some(body.links[hit.id-1].clone()) }
+    }
+    .None
+}
+
+priv fn link_at(s: Chat, x: u64, y: u64) -> Option<str> {
+    if s.viewer is .Some(doc) {
+        if y == 0 || y > doc.page { return .None }
+        for row in doc.styles { if row.row == doc.top+y-1 { return hit_link(row, doc.body, x) } }
+        return .None
+    }
+    if y >= s.feed.visible || s.feed.selected is .Some(_) || s.feed.search is .Some(_) { return .None }
+    for row in s.feed.styles {
+        if row.row != s.feed.first + y || row.owner >= s.feed.lines.len() { continue }
+        match s.feed.lines[row.owner] {
+            .Answer { body, .. } | .Prompt { body, .. } | .Text { body, .. } => return hit_link(row, body, x)
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn follow_link(mut e: Dispatcher, mut s: Chat, target: str) needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    if web_link(target) {
+        if std.os.target() is .Linux && std.sys.Env.var_non_empty("DISPLAY") is .None && std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None &&
+            std.sys.Env.var_non_empty("WSL_DISTRO_NAME") is .None && std.sys.Env.var_non_empty("WSL_INTEROP") is .None {
+            s.notice = "No graphical display available"
+            return
+        }
+        let cmd = browser_command(target) ?? { s.notice = "Cannot open browser"; return }
+        let _ = request_page(mut e, .Browser { cmd }) ?? { s.notice = "History reader busy"; return }
+        return
+    }
+    if s.folder.trusted != .Some(true) { s.notice = "File previews require a trusted folder"; return }
+    let base = ""
+    if s.viewer is .Some(doc) && (try doc.name.rfind("/")).ok() is .Some(i) { base = doc.name[0..i].clone() }
+    let name = local_link(s.cwd, base, target) ?? { s.notice = "Not a workspace file or HTTP(S) link"; return }
+    let read = ReadPage.Document { root: s.cwd.clone(), name: name.clone() }
+    let id = request_page(mut e, move read) ?? { s.notice = "History reader busy"; return }
+    s.viewer = .Some(DocumentView { id, name })
+}
+
+priv fn link_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let old = s.press.take()
+    if ev is .Mouse { kind, button: 0, col, row, .. } && (kind == terminal.MOUSE_PRESS || kind == terminal.MOUSE_RELEASE) {
+        let link = link_at(s, col.to_u64(), row.to_u64()) ?? return false
+        if kind == terminal.MOUSE_PRESS { s.press = .Some((col, row, link)); return true }
+        if old is .Some((x,y,prior)) && col == x && row == y && prior == link {
+            follow_link(mut e, mut s, link)
+            return true
+        }
+    }
+    false
+}
+
+priv fn viewer_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    if link_input(mut e, mut s, ev) { return true }
+    let doc = s.viewer.take() ?? return false
+    if ev is .Key { code, kind, mods } && kind != terminal.KEY_RELEASE {
+        if (mods & terminal.MOD_CTRL) != 0 && (code == 113 || code == 99 || code == 67 || code == 3) { return false }
+        if code == terminal.KEY_ESCAPE { return true }
+        if code == terminal.KEY_HOME { doc.top = 0 }
+        if code == terminal.KEY_END { doc.top = doc.rows.len().saturating_sub(doc.page) }
+        if code == terminal.KEY_UP { doc.top = doc.top.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { doc.top = doc.top.saturating_add(1) }
+        if code == terminal.KEY_PAGE_DOWN { doc.top = doc.top.saturating_add(doc.page) }
+        if code == terminal.KEY_PAGE_UP { doc.top = doc.top.saturating_sub(doc.page) }
+    } else if ev is .Mouse { kind, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { doc.top = doc.top.saturating_sub(3) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { doc.top = doc.top.saturating_add(3) }
+    }
+    s.viewer = .Some(move doc)
+    true
+}

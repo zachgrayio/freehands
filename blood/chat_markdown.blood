@@ -9,14 +9,25 @@ priv struct Ink {
     priv bold: bool = false
     priv italic: bool = false
     priv strike: bool = false
-    priv link: bool = false
+    priv link: u64 = 0
     priv found: bool = false
+    priv fenced: bool = false
 }
 
 @derive(Copy)
 priv struct InkRange { priv end: u64, priv ink: Ink }
-priv struct Body { priv text: str = "", priv spans: Vec<InkRange> = [] }
-priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [] }
+priv struct Body { priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
+priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
+priv struct StyledRow { priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
+
+/// A destination is stored once, not once per wrapped line. Never embed it
+/// in the cell text or hand it to the terminal as a control sequence.
+priv fn keep_link(mut b: Body, dest: [u8]) -> u64 {
+    let value = std.bytes.to_str(dest) ?? return 0
+    if !link_text(value) { return 0 }
+    b.links.push(value.clone())
+    b.links.len()
+}
 
 priv fn ink_text(mut b: Body, value: str, ink: Ink = Ink {}) {
     if value.is_empty() { return }
@@ -37,12 +48,15 @@ priv fn inline_markdown(mut b: Body, mut parser: md.Inlines, text: [u8], heading
                 stack.push(style)
                 match tag { .Em => style.italic = true, .Strong => style.bold = true, .Del => style.strike = true }
             }
-            .Link { .. } | .Image { .. } => { stack.push(style); style.link = true }
+            .Link { dest, .. } | .Image { dest, .. } => { stack.push(style); style.link = keep_link(mut b, dest) }
             .Close { .. } | .EndImage | .EndLink => style = stack.pop() ?? Ink {}
             .Break { kind } => ink_text(mut b, if kind == .Soft { " " } else { "\n" }, style)
             .Text { text: data } | .Html { text: data } => ink_text(mut b, md_clean(data), style)
-            .Code { text: data } => ink_text(mut b, md_clean(data), Ink { tone: .StringLit, bold: style.bold })
-            .Autolink { text: data, .. } => ink_text(mut b, md_clean(data), Ink { link: true })
+            .Code { text: data } => ink_text(mut b, md_clean(data), Ink { tone: .StringLit, bold: style.bold, link: style.link })
+            .Autolink { text: data, .. } => {
+                let link = if style.link > 0 { style.link } else { keep_link(mut b, data) }
+                ink_text(mut b, md_clean(data), Ink { link })
+            }
         }
     }
 }
@@ -69,7 +83,7 @@ priv fn code_markdown(mut b: Body, code: str, label: str) {
         if !first { ink_text(mut b, "\n") }
         first = false
         syntax.lex_line(mut lexer, line, mut tokens)
-        for token in tokens { ink_text(mut b, line[token.start..token.end], Ink { tone: token.tone }) }
+        for token in tokens { ink_text(mut b, line[token.start..token.end], Ink { tone: token.tone, fenced: true }) }
     }
 }
 
@@ -166,14 +180,16 @@ priv fn mark_matches(text: str, needle: str) -> Vec<(u64,u64)> {
     spans
 }
 
-priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str = "") {
+priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, needle: str = "", owner: u64 = 0) {
     let marks = mark_matches(b.text, needle)
     let m = 0u64
     let k = 0u64
     let at = 0u64
     while at <= b.text.len() {
         let line = ui.tokens.next_wrapped_line(b.text, width, mut at)
-        let row = StyledRow { row: rows.len() }
+        let row = StyledRow { row: rows.len(), owner }
+        let x = 0u64
+        let measured = line.start
         let pos = line.start
         while pos < line.end {
             while m < marks.len() && marks[m].1 <= pos { m += 1 }
@@ -183,6 +199,12 @@ priv fn wrap_body(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Style
             if m < marks.len() {
                 ink.found = pos >= marks[m].0
                 end = std.num.min(end, if ink.found { marks[m].1 } else { marks[m].0 })
+            }
+            if ink.link > 0 {
+                let left = x + std.text.str_width(b.text[measured..pos])
+                x = left + std.text.str_width(b.text[pos..end])
+                measured = end
+                row.hits.push(LinkHit { left, right: x, id: ink.link })
             }
             row.spans.push(InkRange { end: end - line.start, ink })
             pos = end
@@ -204,9 +226,9 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
         _ => t.text.foreground
     }
     tui.Style {
-        foreground: if ink.found { t.base } else if ink.link { t.link.foreground } else { fg },
+        foreground: if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg },
         background: if ink.found { t.warn.foreground } else { tui.Color {} },
-        bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link, strike: ink.strike,
+        bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.link > 0, strike: ink.strike,
     }
 }
 

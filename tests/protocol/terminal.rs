@@ -173,6 +173,50 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
 }
 
 #[tokio::test]
+async fn viewer_links_keep_chat_draft_and_follow_relative_documents() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let docs = dir.path().join("docs");
+    fs::create_dir(&docs)?;
+    fs::write(
+        docs.join("my guide.md"),
+        format!(
+            "# Heading\n\n[NextPage](next.md)\n\n{}Last line",
+            "Text\n\n".repeat(80)
+        ),
+    )?;
+    fs::write(docs.join("next.md"), "**Followed link**")?;
+    let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("y");
+    term.until("Ask anything").await;
+    term.type_keys("explain\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let reply = "See [Guide](docs/my%20guide.md#heading)";
+    send(&mut ws, done("response", say(reply))).await;
+    term.until("Guide").await;
+    term.type_keys("unsent draft");
+    term.until("unsent draft").await;
+    term.click_label("Guide");
+    term.until("NextPage").await;
+    term.until_gone("unsent draft").await;
+    assert!(!term.screen().contains("# Heading"));
+    assert!(!term.screen().contains("Last line"));
+    term.type_keys("\x1b[F");
+    term.until("Last line").await;
+    term.type_keys("\x1b[H");
+    term.until("NextPage").await;
+    term.click_label("NextPage");
+    term.until("Followed link").await;
+    assert!(!term.screen().contains("**Followed"));
+    term.type_keys("\x1b");
+    term.until("unsent draft").await;
+    term.type_keys("\x11");
+    wait_for_exit(&mut term).await
+}
+
+#[tokio::test]
 async fn ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;

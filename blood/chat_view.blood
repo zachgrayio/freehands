@@ -9,8 +9,9 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Verified { stage, error, result } => return finish_check(mut e, mut s, stage, error, move result)
         .Files { cwd, files } => {
             if cwd != s.cwd { return .None }
+            index_links(mut s.feed, s.cwd, files, s.folder.trusted == .Some(true))
             s.files = files
-            if s.menu.at is .None { return .None }
+            if s.menu.at is .None { return .Redraw }
             refresh_mentions(mut s)
         }
         .Branch { cwd, label } => {
@@ -48,6 +49,8 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
         .Rows { id, reply } => show_grid(mut s, id, move reply)
         .Page { id, page } => show_page(mut s, id, move page)
+        .BrowserError => s.notice = "Cannot open browser"
+        .Document { id, body } => show_document(mut s, id, move body)
         .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
         .Compared { id, result } => {
             if s.comparing != .Some(id) { return .None }
@@ -138,6 +141,12 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     v.set_title(tab_title(s, elapsed, screen))
     s.width = v.width().to_u64()
     s.height = v.height().to_u64()
+    if s.viewer.take() is .Some(page) {
+        let doc = page
+        draw_document(mut doc, appearance(s.theme, v.color_depth()), mut v)
+        s.viewer = .Some(move doc)
+        return
+    }
     if s.preparing is .Some(_) {
         let t = appearance(s.theme, v.color_depth())
         v.text("Preparing code modes · Esc cancel", foreground: t.accent.foreground)

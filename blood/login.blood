@@ -174,11 +174,11 @@ priv fn logout(home: str, revoke: |Login| -> bool) -> Option<bool> needs { std.s
     .Some(revoke(login))
 }
 
-priv fn launch_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+priv fn browser_command(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
     // Pass the URL as one argument, never through a command interpreter.
     let cmd = match std.os.target() {
         .Windows => {
-            let root = std.sys.Env.var_non_empty("SystemRoot") ?? return
+            let root = std.sys.Env.var_non_empty("SystemRoot") ?? return .None
             let cmd = std.sys.command(child_path(child_path(root, "System32"), "rundll32.exe"))
             cmd.args = ["url.dll,FileProtocolHandler"]
             cmd
@@ -188,6 +188,11 @@ priv fn launch_browser(url: str) needs { std.sys.Process, std.sys.Env } {
     }
     cmd.args.push(url.clone())
     cmd.timeout_ns = 5_000_000_000
+    .Some(cmd)
+}
+
+priv fn launch_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+    let cmd = browser_command(url) ?? return
     let _ = try std.sys.run_bytes(cmd, 4096)
 }
 

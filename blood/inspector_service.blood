@@ -7,6 +7,8 @@ priv enum ReadPage {
     History { root: str, sid: str, tab: Inspect },
     Compare { basis: Comparison },
     Rows { request: GridRead },
+    Browser { cmd: std.sys.Command },
+    Document { root: str, name: str },
     Git { index: u64, repo: Snapshots, update: GitUpdate },
 }
 priv struct PageRequest { priv id: u64, priv read: ReadPage }
@@ -38,6 +40,11 @@ priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.s
                 } else { ContextView { title: "Session unavailable" } }
                 .Page { id: req.id, page: move page }
             }
+            .Browser { cmd } => {
+                if (try checked_process(cmd, "Browser")) is .Ok { continue }
+                .BrowserError
+            }
+            .Document { root, name } => .Document { id: req.id, body: load_document(root, name) }
             .Git { index, repo, update } => .GitPatch { id: req.id, index, text: git_patch(repo, update) ?? "" }
             .Rows { request } => .Rows { id: req.id, reply: try read_grid(request) }
             .Compare { basis } => .Compared { id: req.id, result: try workspace_changes(basis) }
