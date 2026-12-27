@@ -1,0 +1,97 @@
+/// Visible rows refer to immutable previews. Table hit boxes remain relative
+/// to the output block until the header and the wrapped source are placed.
+namespace freehands
+
+@derive(Eq,Copy)
+priv enum SheetRow { Header(u64), Source(u64,u64), Output(u64,u64) }
+
+priv fn paint_sheet_row(b: Sheet, item: SheetRow, persistent: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    match item {
+        .Header(i) => {
+            let c = b.cells[i]
+            let label = if !persistent && !c.failed { "Latest command" } else { c.label.clone() }
+            v.rich(width: .Fill) { mut v =>
+                v.span(if c.folded { "  ▸ " } else { "  ▾ " },tui.Style { foreground: t.quiet.foreground })
+                v.span(label,tui.Style { foreground: if c.failed { t.danger.foreground } else { t.accent.foreground },bold: true })
+                v.span("  ${c.who}",tui.Style { foreground: t.text.foreground })
+                v.span("  ${c.elapsed_ms} ms",tui.Style { foreground: t.quiet.foreground })
+            }
+        }
+        .Source(i,j) => paint_code(b.cells[i].code,b.cells[i].source,j,"     ",t,mut v)
+        .Output(i,j) => {
+            let c = b.cells[i]
+            if c.rendered.hits.is_empty() {
+                v.text_untrusted(c.rendered.lines[j],foreground: if c.failed { t.danger.foreground } else { t.quiet.foreground })
+            } else { paint_table_line(c.rendered,j,t,mut v) }
+        }
+    }
+}
+
+/// Use the exact column and action intervals emitted by grid_lines. Never
+/// identify separators by searching untrusted cell strings for box glyphs.
+priv fn paint_table_line(block: SheetBlock, j: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let text = block.lines[j]
+    let footer = j+3 >= block.lines.len()
+    let base = if j < 2 { t.border } else if footer { t.quiet.foreground } else { t.text.foreground }
+    v.cached_rich(j,width: .Fill) { mut v =>
+        let at = 0u64
+        for hit in block.hits {
+            let column = hit.action is .Sort(_)
+            if column && (j == 1 || footer) || !column && j != hit.line { continue }
+            let start = cell_prefix(text,hit.left+3).len()
+            let end = cell_prefix(text,hit.right+3).len()
+            if start < at || end <= start { continue }
+            let gap = if column && j > 1 { t.border } else { base }
+            v.span(text[at..start],tui.Style { foreground: gap })
+            let button = !column || j == 0
+            v.span(text[start..end],tui.Style { foreground: if button { t.accent.foreground } else { base },
+                background: if column { t.base } else { t.raised },bold: j == 0,underline: button })
+            at = end
+        }
+        if at < text.len() { v.span(text[at..text.len()],tui.Style { foreground: base }) }
+    }
+}
+
+priv struct BindingPanel {
+    priv query: str = ""
+    priv width: u64 = 0
+    priv lines: Vec<str> = []
+    priv empty: bool = false
+}
+
+/// A new binding snapshot discards the panel in record_sheet. Ordinary
+/// editor input and scrolling must not filter, sort or wrap it again.
+priv fn prepare_environment(mut b: Sheet, query: str, width: u64, offline: bool) -> bool {
+    let changed = b.environment.width != width || b.environment.query != query
+    if changed {
+        let rows: Vec<str> = []
+        binding_rows(b.bindings,query.lower(),mut rows)
+        let panel = BindingPanel { query: query.clone(),width,empty: rows.is_empty() }
+        if panel.empty {
+            if !query.is_empty() { rows.push("  No matches") }
+            else if offline { rows.push("  Saved results only. Bindings do not survive a restart.") }
+            else if b.reads != 0 && !b.evaluated { rows.push("  Inspections run in fresh workers. Run a cell to keep bindings.") }
+            else { rows.push("  No bindings yet") }
+        }
+        for line in rows {
+            let at = if line.starts_with("  ") { 2u64 } else { 0u64 }
+            while at <= line.len() {
+                let part = ui.tokens.next_wrapped_line(line,width,mut at)
+                panel.lines.push(" ${line[part.start..part.end]}")
+            }
+        }
+        b.environment = move panel
+    }
+    b.env_scroll = std.num.min(b.env_scroll,b.environment.lines.len().saturating_sub(b.page.saturating_sub(2)))
+    changed
+}
+
+priv fn scroll_sheet(mut b: Sheet, row: u64, col: u64, up: bool) {
+    let bounds = b.buttons
+    let top = bounds.header+2
+    if bounds.env > 0 && col >= bounds.right.saturating_sub(bounds.env) && col < bounds.right && row >= top && row < top+b.page {
+        b.env_scroll = if up { b.env_scroll.saturating_sub(3) } else { b.env_scroll.saturating_add(3) }
+    } else {
+        b.offset = if up { b.offset.saturating_add(3) } else { b.offset.saturating_sub(3) }
+    }
+}

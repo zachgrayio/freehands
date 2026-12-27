@@ -4,6 +4,8 @@ namespace freehands
 
 priv struct Preferences {
     priv original: std.json.Value
+    priv preview: CodeLayout = CodeLayout {}
+    priv preview_text: str = ""
     priv tree: FieldTree = FieldTree {}
     priv path: str = ""
     priv json: tui.TextInputState = tui.TextInputState.multiline()

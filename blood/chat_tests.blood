@@ -68,7 +68,7 @@ test "notebook auto interleaves in submission order and keeps classic folds" {
     let opened = feed_snapshot(mut f, true)
     assert opened.find("sql result")? < opened.find("javascript result")?
     assert !opened.contains("[cell") && !opened.contains("[inspect")
-    assert feed_snapshot(mut f, false) == " ▸ Tasks (3)"
+    assert feed_snapshot(mut f, false) == " │  ▸ Tasks (3)"
     assert feed_click(mut f, 0)
     assert feed_snapshot(mut f, false).contains("▸ same command")
     assert feed_snapshot(mut f, true) == opened

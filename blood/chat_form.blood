@@ -158,7 +158,7 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
         else { "↑↓ move · Enter edit · Tab JSON · Ctrl+S apply · Esc close" }
     v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
         v.text(title,foreground: t.accent.foreground,bold: true)
-        v.text_untrusted(p.path,foreground: t.quiet.foreground)
+        v.text_untrusted(p.path,foreground: t.link.foreground)
         v.rich(width: .Fill) { mut v =>
             let x = 0u64
             for b in buttons {
@@ -184,7 +184,13 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
                                 width: .Fixed { cells: inside },height: .Fixed { cells: count.to_u16() }, background: t.base })
                         } else {
                             v.col(width: .Fixed { cells: inside },height: .Fill,clip: true) { mut v =>
-                                for line in p.json.text().split("\n") { v.text_untrusted(line, foreground: t.quiet.foreground) }
+                                let source = p.json.text()
+                                if source != p.preview_text {
+                                    p.preview = CodeLayout {}
+                                    p.preview_text = source.clone()
+                                    layout_code(mut p.preview,source,"json",0)
+                                }
+                                for j in 0..std.num.min(count,p.preview.rows.len()) { paint_code(source,p.preview,j,"",t,mut v) }
                             }
                         }
                         v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..count { v.text("│",foreground: edge) } }

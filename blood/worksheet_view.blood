@@ -126,17 +126,15 @@ priv struct SheetBlock {
     priv hits: Vec<GridHit> = []
 }
 
-priv fn measure_cell(mut c: CellPreview, width: u64) -> bool {
+priv fn measure_cell(mut c: CellPreview, width: u64, language: str) -> bool {
     if c.folded || c.rendered.width == width && c.rendered.page == c.grid { return false }
     let n = std.num.max(1u64,width.saturating_sub(4))
     let block = SheetBlock { width, page: c.grid }
-    chat_tail(c.code,n,mut block.lines)
+    layout_code(mut c.source,c.code,language,n)
     if n >= 12 && c.table is .Some(table) {
         let visible = if c.grid_rows.is_empty() { table.rows.view_of() } else { c.grid_rows.view_of() }
-        let base = block.lines.len()
         grid_lines(table,c.grid,visible,n,0,false,mut block.lines,mut block.hits)
-        for j in base..block.lines.len() { block.lines[j] = "   ${block.lines[j]}" }
-        for j in 0..base { block.lines[j] = "     ${block.lines[j]}" }
+        for j in 0..block.lines.len() { block.lines[j] = "   ${block.lines[j]}" }
     } else {
         if !c.output.is_empty() { block.lines.push(""); chat_tail(c.output,n,mut block.lines) }
         for j in 0..block.lines.len() { block.lines[j] = "     ${block.lines[j]}" }
@@ -161,7 +159,7 @@ priv fn fold_sheet(mut b: Sheet, y: u64, x: u64) -> bool {
 
 /// Match notebook/panes.rs: measure backwards through one viewport of
 /// overscan. Never produce strings or hit regions for offscreen history.
-priv fn sheet_window(mut b: Sheet, width: u64, y: u64, persistent: bool, mut lines: Vec<str>) {
+priv fn sheet_window(mut b: Sheet, width: u64, y: u64, language: str, mut visible: Vec<SheetRow>) {
     b.measured = 0
     b.grid_hits.clear()
     b.headers.clear()
@@ -170,8 +168,8 @@ priv fn sheet_window(mut b: Sheet, width: u64, y: u64, persistent: bool, mut lin
     let goal = b.offset.saturating_add(b.page + std.num.max(b.page,3u64))
     while start > 0 && height <= goal {
         start -= 1
-        if measure_cell(mut b.cells[start],width) { b.measured += 1 }
-        height += 1 + if b.cells[start].folded { 0u64 } else { b.cells[start].rendered.lines.len() }
+        if measure_cell(mut b.cells[start],width,language) { b.measured += 1 }
+        height += 1 + if b.cells[start].folded { 0u64 } else { b.cells[start].source.rows.len() + b.cells[start].rendered.lines.len() }
     }
     b.offset = std.num.min(b.offset,height.saturating_sub(b.page))
     let first = height.saturating_sub(b.offset+b.page)
@@ -182,22 +180,21 @@ priv fn sheet_window(mut b: Sheet, width: u64, y: u64, persistent: bool, mut lin
         let c = b.cells[i]
         if top >= first {
             b.headers.push((y+top-first,i))
-            let mark = if c.folded { "▸" } else { "▾" }
-            let label = if !persistent && !c.failed { "Latest command" } else { c.label.clone() }
-            lines.push("  $mark $label  ${c.who}  ${c.elapsed_ms} ms")
+            visible.push(.Header(i))
         }
         top += 1
         if c.folded { continue }
-        let end = std.num.min(c.rendered.lines.len(),last-top)
+        let code = c.source.rows.len()
+        let end = std.num.min(code+c.rendered.lines.len(),last-top)
         let skip = first.saturating_sub(top)
         if skip < end {
-            for j in skip..end { lines.push(c.rendered.lines[j].clone()) }
+            for j in skip..end { visible.push(if j < code { .Source(i,j) } else { .Output(i,j-code) }) }
             for hit in c.rendered.hits {
-                if hit.line < skip || hit.line >= end { continue }
-                b.grid_hits.push(GridHit { cell: i, line: y+top+hit.line-first, left: hit.left+3, right: hit.right+3, action: hit.action })
+                if code+hit.line < skip || code+hit.line >= end { continue }
+                b.grid_hits.push(GridHit { cell: i, line: y+top+code+hit.line-first, left: hit.left+3, right: hit.right+3, action: hit.action })
             }
         }
-        top += c.rendered.lines.len()
+        top += code+c.rendered.lines.len()
     }
 }
 
@@ -240,14 +237,15 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
             lines.push("  F6 opens saved commands and output.")
         }
     }
-    if !b.cells.is_empty() { sheet_window(mut b,width,if tabs.is_empty() { 2u64 } else { 3u64 },p.capabilities.persistent,mut lines) }
+    let visible: Vec<SheetRow> = []
+    if !b.cells.is_empty() { sheet_window(mut b,width,if tabs.is_empty() { 2u64 } else { 3u64 },p.name,mut visible) }
     let first = 0u64
     let last = std.num.min(b.page,lines.len())
     let status = if !p.capabilities.persistent { "Stateless" }
         else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
         else if offline { "Saved · offline" } else { "Ready" }
     let cells = if b.depth == 1 { "1 cell" } else { "${b.depth} cells" }
-    let title = "  ${provider_label(p)}  $status"
+    let title = "  ${single(provider_label(p))}  $status"
     if p.capabilities.persistent && (b.evaluated || b.reads == 0 && !offline) { title.push("  ·  $cells") }
     if b.reads != 0 { title.push(if b.reads == 1 { "  ·  1 inspection" } else { "  ·  ${b.reads} inspections" }) }
     else if !p.capabilities.persistent { title.push("  ·  fresh process per command") }
@@ -271,7 +269,12 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         draw_tabs(tabs,count,active,t,mut v)
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
-            v.text_untrusted(title,width: .Fill,foreground: t.title.foreground,bold: true)
+            v.rich(width: .Fill) { mut v =>
+                let name = "  ${single(provider_label(p))}  "
+                v.span(name,tui.Style { foreground: t.text.foreground,bold: true })
+                v.span(status,tui.Style { foreground: t.ok.foreground })
+                v.span(title[name.len()+status.len()..title.len()],tui.Style { foreground: t.quiet.foreground })
+            }
             if p.capabilities.bindings { v.text("Environment", width: .Fixed { cells: 14 }, underline: true, foreground: if env > 0 { t.accent.foreground } else { t.quiet.foreground }) }
             v.text("History",width: .Fixed { cells: 10 },foreground: t.accent.foreground,underline: true)
             if pop > 0 { v.text(if b.confirm { "Confirm pop" } else { "Pop" },width: .Fixed { cells: pop.to_u16() },foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground },underline: b.depth > 0) }
@@ -281,28 +284,25 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         v.row(width: .Fill, height: .Fixed { cells: b.page.to_u16() }) { mut v =>
             v.col(width: .Fill,height: .Fill,clip: true) { mut v =>
                 for i in first..last {
-                    let color = if lines[i].starts_with("  › ") { t.link.foreground } else { t.text.foreground }
-                    v.text_untrusted(lines[i], foreground: color)
+                    let intro = i == 0 && p.capabilities.persistent
+                    v.text_untrusted(lines[i], foreground: if intro || i > 4 { t.text.foreground } else { t.quiet.foreground },bold: intro)
                 }
+                for item in visible { paint_sheet_row(b,item,p.capabilities.persistent,t,mut v) }
             }
             if env > 0 {
                 v.col(width: .Fixed { cells: 1 },height: .Fill) { mut v => for _ in 0..b.page { v.text("│",foreground: t.border) } }
                 let query = b.filter.text()
                 let filter = if b.filtering { "$query█" } else if query.is_empty() { "Filter bindings…" } else { query }
-                let rows: Vec<str> = []
-                binding_rows(b.bindings,query.lower(),mut rows)
-                for j in 0..rows.len() { if rows[j].starts_with(" ") { rows[j] = rows[j][1..rows[j].len()].clone() } }
-                if rows.is_empty() {
-                    if offline { rows.push("  Saved results only.");rows.push("  Bindings do not survive");rows.push("  a restart.") }
-                    else if query.is_empty() { rows.push(" No bindings yet") } else { rows.push("  No matches") }
-                }
+                prepare_environment(mut b,query,env-3,offline)
                 v.col(width: .Fixed { cells: (env-1+margin).to_u16() },height: .Fill,clip: true) { mut v =>
                     v.row(width: .Fill,height: .Fixed { cells: 1 }) { mut v =>
                         v.text(" ")
-                        v.text_untrusted(filter,foreground: if b.filtering { t.text.foreground } else { t.quiet.foreground },background: t.raised)
+                        v.text_untrusted(filter,width: .Fixed { cells: (env-3).to_u16() },foreground: if b.filtering { t.text.foreground } else { t.quiet.foreground },background: t.raised)
                     }
                     v.text("")
-                    for j in 0..std.num.min(b.page.saturating_sub(2),rows.len()) { v.text_untrusted(rows[j],foreground: t.text.foreground) }
+                    for j in b.env_scroll..std.num.min(b.env_scroll+b.page.saturating_sub(2),b.environment.lines.len()) {
+                        v.text_untrusted(b.environment.lines[j],foreground: if b.environment.empty { t.quiet.foreground } else { t.text.foreground })
+                    }
                 }
             }
         }
@@ -311,7 +311,10 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         if inset > 0 { v.text("${space}│$filler│",foreground: t.border) }
         v.row(width: .Fill,height: .Fixed { cells: h.to_u16() }) { mut v =>
             v.col(width: .Fixed { cells: (margin+padding+3).to_u16() }) { mut v =>
-                v.text("${space}│$edge▸ ",foreground: t.accent.foreground)
+                v.rich(width: .Fill) { mut v =>
+                    v.span("${space}│$edge",tui.Style { foreground: t.border })
+                    v.span("▸ ",tui.Style { foreground: t.accent.foreground,bold: true })
+                }
                 for _ in 1..h { v.text("${space}│",foreground: t.border) }
             }
             tui.text_input(mut v,"worksheet",mut b.editor," Evaluate a cell · ${provider_label(p)}",tui.TextInputOptions {

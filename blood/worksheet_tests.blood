@@ -8,28 +8,28 @@ test "worksheet window: warm frames skip wrapping, folds and tables keep their p
     let table = Table { columns: ["region"], rows: [[.Some("east")]], total_rows: 1, total_columns: 1 }
     record_sheet(mut b,CellDisplay { index: 0, action: .Eval, code: "select region", user: true, elapsed_ms: 13,
         completed: .Some(Completed { status: 0, depth: .Some(64), table: .Some(table) }), reset: false },"\n[new notebook 0]")
-    let rows: Vec<str> = []
-    sheet_window(mut b,64,3,true,mut rows)
+    let rows: Vec<SheetRow> = []
+    sheet_window(mut b,64,3,"sql",mut rows)
     assert b.measured > 0 && b.measured < 8 && rows.len() == b.page && b.cells[63].output.is_empty()
     let header = b.headers[b.headers.len()-1].0
-    assert rows[header-3] == "  ▾ [64]  You  13 ms"
+    assert rows[header-3] == .Header(63) && rows[header-2] == .Source(63,0) && !b.cells[63].folded
     assert b.grid_hits[0].cell == 63 && b.grid_hits[0].line == header+2 && b.grid_hits[0].left == 5
     for _ in 0..160 {
         rows.clear()
-        sheet_window(mut b,64,3,true,mut rows)
+        sheet_window(mut b,64,3,"sql",mut rows)
         assert b.measured == 0 && b.grid_hits[0].line == header+2
     }
     assert !fold_sheet(mut b,header,70) && fold_sheet(mut b,header,2)
     rows.clear()
-    sheet_window(mut b,64,3,true,mut rows)
-    assert rows[11] == "  ▸ [64]  You  13 ms" && b.grid_hits.is_empty()
+    sheet_window(mut b,64,3,"sql",mut rows)
+    assert rows[11] == .Header(63) && b.cells[63].folded && b.grid_hits.is_empty()
     assert fold_sheet(mut b,14,3)
     rows.clear()
-    sheet_window(mut b,52,3,true,mut rows)
+    sheet_window(mut b,52,3,"sql",mut rows)
     assert b.measured > 0 && b.measured < 8 && b.grid_hits[0].line == header+2
     b.offset = 20
     rows.clear()
-    sheet_window(mut b,52,3,true,mut rows)
+    sheet_window(mut b,52,3,"sql",mut rows)
     assert b.grid_hits.is_empty() && b.measured < 8
 }
 
@@ -172,4 +172,37 @@ test "worksheet header and run hitboxes exclude margins, tabs and the blank bott
     assert sheet_hit(b,0,95) == .Other && sheet_hit(b,1,98) == .Other && sheet_hit(b,3,68) == .Filter
     b.runnable = false
     assert sheet_hit(b,28,3) == .Other
+}
+
+test "worksheet: environment wheel has independent bounds, wraps names and invalidates on a new evaluation" {
+    let b = Sheet { page: 6,buttons: SheetButtons { header: 1,left: 2,right: 98,env: 32 } }
+    b.bindings = [["Values","latitude_東京","int = 42"],["Values","longitude","int = 22"]]
+    assert prepare_environment(mut b,"",8,false)
+    assert b.environment.lines.len() > 7
+    scroll_sheet(mut b,3,66,false)
+    assert !prepare_environment(mut b,"",8,false) && b.env_scroll == 3 && b.offset == 0
+    scroll_sheet(mut b,3,65,true)
+    assert b.env_scroll == 3 && b.offset == 3
+    scroll_sheet(mut b,9,66,false)
+    assert b.offset == 0 && b.env_scroll == 3
+    assert prepare_environment(mut b,"absent",12,false) && b.env_scroll == 0
+    assert b.environment.lines == [" No matches"]
+    let result = Completed { status: 0,depth: .Some(1),bindings: [["Values","absent","str"]] }
+    record_sheet(mut b,CellDisplay { index: 0,action: .Eval,code: "absent = 'x'",completed: .Some(result),reset: false },"")
+    assert prepare_environment(mut b,"absent",12,false) && b.environment.lines.contains(" absent")
+}
+
+test "syntax rows: reflow across wide characters keeps quoted text in one lexical run" {
+    let source = "select 'latency 東京 long string'\nfrom data"
+    let layout = CodeLayout {}
+    layout_code(mut layout,source,"sql",9)
+    let runs = layout.runs.clone()
+    assert layout.rows.len() > 2
+    let row = layout.rows[1]
+    assert layout.runs[row.run].tone == .StringLit
+    layout_code(mut layout,source,"sql",80)
+    assert layout.rows.len() == 2 && layout.runs == runs
+    let last = layout.rows[1]
+    assert source[last.first..last.last] == "from data"
+    assert layout.runs[last.run].tone == .Type
 }

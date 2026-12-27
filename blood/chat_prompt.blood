@@ -170,7 +170,7 @@ priv fn tray_item(mut rows: Vec<TrayLine>, name: str, detail: str = "", selected
 priv fn draw_tray(rows: Vec<TrayLine>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     for row in rows {
         let bg = if row.selected { t.raised } else { t.base }
-        v.rich(width: .Fill, background: bg) { mut v =>
+        v.rich(width: .Fill, background: t.base) { mut v =>
             let start = 0u64
             for span in row.body.spans {
                 let style = ink_style(span.ink,t)

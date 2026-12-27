@@ -11,6 +11,8 @@ priv struct ContextRow {
 }
 
 priv struct ContextView {
+    priv layout: CodeLayout = CodeLayout {}
+    priv shown: Option<(u64,bool)> = .None
     priv tab: ChatPage = .Context
     priv title: str = "Context"
     priv rows: Vec<ContextRow> = []
@@ -202,14 +204,20 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
     let start = page.selected.saturating_sub(height.saturating_sub(1))
     page.top = start
     page.page = std.num.max(1u64, height.saturating_sub(1))
-    let body: Vec<str> = []
+    let length = 0u64
     if !page.rows.is_empty() {
         let row = page.rows[page.selected]
-        let cols = std.num.max(1u64, width.saturating_sub(list))
-        if page.raw && row.raw is .Some(raw) { chat_tail(raw, cols, mut body) }
-        else { chat_tail(row.body, cols, mut body) }
-    } else if page.loading is .None { body.push("No records yet") }
-    page.scroll = std.num.min(page.scroll, body.len().saturating_sub(height))
+        let cols = std.num.max(1u64,width.saturating_sub(list))
+        let raw = page.raw && row.raw is .Some(_)
+        if page.shown != .Some((page.selected,raw)) {
+            page.layout = CodeLayout {}
+            page.shown = .Some((page.selected,raw))
+        }
+        if raw && row.raw is .Some(text) { layout_code(mut page.layout,text,"json",cols) }
+        else { layout_code(mut page.layout,row.body,"",cols) }
+        length = page.layout.rows.len()
+    } else { page.shown = .None }
+    page.scroll = std.num.min(page.scroll,length.saturating_sub(height))
     let note = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if !page.confirm { page.notice.clone() }
         else if page.rows[page.selected].paired { "Delete call AND output from transcript.json? Esc cancels. Chat history stays." }
@@ -227,7 +235,12 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
                 draw_splitter(height,page.dragging,t,mut v)
             }
             v.col(width: .Fill, clip: true, height: .Fill) { mut v =>
-                for i in page.scroll..std.num.min(page.scroll + height, body.len()) { v.text_untrusted(body[i], foreground: if page.rows.is_empty() { t.quiet.foreground } else { t.text.foreground }) }
+                if page.rows.is_empty() && page.loading is .None { v.text("No records yet", foreground: t.quiet.foreground) }
+                for i in page.scroll..std.num.min(page.scroll + height,length) {
+                    let row = page.rows[page.selected]
+                    if page.raw && row.raw is .Some(text) { paint_code(text,page.layout,i,"",t,mut v) }
+                    else { paint_code(row.body,page.layout,i,"",t,mut v) }
+                }
             }
         }
         v.text_untrusted(note, foreground: t.warn.foreground)
@@ -239,15 +252,15 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
                 if page.raw { "F2 detail · Ctrl+C copy" } else { "F2 JSON · Ctrl+C copy" }
             } else { "↑↓ select · PgUp/Dn read" }
         // Rust reserves the UTF-8 byte length of this button, including
-        // two blank cells after the ellipsis. Only the ink is highlighted.
+        // two highlighted blank cells after the ellipsis.
         let gap = " ".repeat(action.len().saturating_sub(std.text.str_width(action)))
-        let controls = "${gap}  $hint · Drag ↔ · F5 refresh · Esc $back"
+        let controls = "  $hint · Drag ↔ · F5 refresh · Esc $back"
         page.button = if action.is_empty() || height == 0 { .None } else {
             .Some(InspectorButton { row: head+height+1,width: std.num.min(width,action.len()),item: page.selected,confirm: page.confirm })
         }
         v.rich(width: .Fill) { mut v =>
             if !action.is_empty() {
-                v.span(action,tui.Style { foreground: t.base, background: if page.confirm { t.warn.foreground } else { t.accent.foreground }, bold: true })
+                v.span("$action$gap",tui.Style { foreground: t.base, background: if page.confirm { t.warn.foreground } else { t.accent.foreground }, bold: true })
             }
             v.span(controls,tui.Style { foreground: t.quiet.foreground })
         }

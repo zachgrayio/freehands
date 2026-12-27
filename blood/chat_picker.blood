@@ -67,7 +67,12 @@ priv fn draw_picker(mut p: SessionPicker, startup: bool, theme: str, mut v: tui.
     let toggle = if p.all { "this folder" } else { "all folders" }
     let help = "Ctrl+A $toggle · Ctrl+R rename · Ctrl+D delete · Enter $open · Esc $esc"
     v.col(width: .Fill,height: .Fill,background: t.base,padding: tui.Insets.xy(2,1)) { mut v =>
-        v.text(frame_rule("$verb a session · $scope · ${p.hits.len()}",w),foreground: t.accent.foreground,bold: true)
+        let label = ui.tokens.fit("$verb a session · $scope · ${p.hits.len()}",w.saturating_sub(4),.Right)
+        v.rich(width: .Fill) { mut v =>
+            v.span("╭",tui.Style { foreground: t.border })
+            v.span(" $label ",tui.Style { foreground: t.accent.foreground,bold: true })
+            v.span("${"─".repeat(w.saturating_sub(4+std.text.str_width(label)))}╮",tui.Style { foreground: t.border })
+        }
         v.row(width: .Fill,height: .Fill) { mut v =>
             v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..height-4 { v.text("│",foreground: t.border) } }
             v.col(width: .Fill,height: .Fill,padding: tui.Insets.x(1)) { mut v =>

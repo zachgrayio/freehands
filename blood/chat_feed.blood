@@ -401,7 +401,12 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
             .Patch { index } => diff_lines(f.diffs[index], index, width, mut rows, mut f.hits, mut f.styles,mut f.patches)
             .Command { text } => {
                 if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
-                rows.push(" ▸ ${single(text)}")
+                let label = " ▸ ${single(text)}"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,prompt: true,spans: [
+                    InkRange { end: " ▸ ".len, ink: Ink { tone: .Info } },
+                    InkRange { end: label.len(), ink: Ink {} },
+                ] })
+                rows.push(label)
                 rows.push("")
             }
             .Help => wrap_body(command_sheet(width),width,mut rows,mut f.styles,"",i)
@@ -413,7 +418,12 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
             }
             .Worked { duration } => {
                 rows.push(" │")
-                rows.push(" ╰─ ✓ Worked for $duration")
+                let label = " ╰─ ✓ Worked for $duration"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,spans: [
+                    InkRange { end: " ╰─ ".len,ink: Ink { gutter: true } },
+                    InkRange { end: label.len(),ink: Ink { tone: .Addition } },
+                ] })
+                rows.push(label)
             }
             .Notice { text } => {
                 let at = rows.len()
@@ -435,7 +445,13 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
                 let g = f.groups[index]
                 let mark = if g.open { "▾" } else { "▸" }
                 f.hits.push(FeedHit { row: rows.len(), index, action: .Tasks })
-                rows.push(" $mark Tasks (${g.count})")
+                let edge = if width >= 12 { " │  " } else { " " }
+                let label = "$edge$mark Tasks (${g.count})"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,spans: [
+                    InkRange { end: edge.len(),ink: Ink { gutter: true } },
+                    InkRange { end: label.len(),ink: Ink { tone: .Keyword } },
+                ] })
+                rows.push(label)
             }
             .Call { index } => {
                 let cell = f.cells[index]

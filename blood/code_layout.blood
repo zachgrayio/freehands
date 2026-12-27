@@ -1,0 +1,64 @@
+/// Lex the original lines, not their visual fragments. A continued string or
+/// block comment retains its color across both soft and hard breaks. Rows are
+/// indices into the owning document, so a resize only rebuilds the index.
+namespace freehands
+
+priv struct CodeRow { priv first: u64, priv last: u64, priv run: u64 }
+priv struct CodeLayout {
+    priv runs: Vec<syntax.Run> = []
+    priv rows: Vec<CodeRow> = []
+    priv width: u64 = 0
+}
+
+priv fn code_tone(tone: syntax.Tone) -> syntax.Tone {
+    match tone {
+        .Keyword => .Type
+        .Number | .Constant | .StringLit | .Comment => tone
+        _ => .Property
+    }
+}
+
+priv fn layout_code(mut layout: CodeLayout, text: str, language: str, width: u64) {
+    if layout.rows.is_empty() && !language.is_empty() && text.len() <= 1 << 20 {
+        let lexer = syntax.start(syntax_label(language))
+        let tokens: Vec<syntax.Span> = []
+        let offset = 0u64
+        for line in text.split("\n") {
+            syntax.lex_line(mut lexer,line,mut tokens)
+            for token in tokens {
+                let tone = code_tone(token.tone)
+                let n = layout.runs.len()
+                let end = offset + token.end
+                if n > 0 && layout.runs[n-1].tone == tone { layout.runs[n-1].end = end }
+                else { layout.runs.push(syntax.Run { end,tone }) }
+            }
+            offset += line.len()+1
+        }
+    }
+    if !layout.rows.is_empty() && layout.width == width { return }
+    layout.width = width
+    layout.rows.clear()
+    let at = 0u64
+    let run = 0u64
+    while at <= text.len() {
+        let line = ui.tokens.next_wrapped_line(text,width,mut at)
+        while run < layout.runs.len() && layout.runs[run].end <= line.start { run += 1 }
+        layout.rows.push(CodeRow { first: line.start, last: line.end, run })
+    }
+}
+
+priv fn paint_code(text: str, layout: CodeLayout, i: u64, indent: str, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let row = layout.rows[i]
+    v.rich(width: .Fill) { mut v =>
+        if !indent.is_empty() { v.span(indent,tui.Style {}) }
+        let at = row.first
+        for j in row.run..layout.runs.len() {
+            if at >= row.last { break }
+            let token = layout.runs[j]
+            let end = std.num.min(row.last,token.end)
+            v.span(terminal.sanitize(text[at..end].clone()),ink_style(Ink { tone: token.tone },t))
+            at = end
+        }
+        if at < row.last { v.span(terminal.sanitize(text[at..row.last].clone()),tui.Style { foreground: t.text.foreground }) }
+    }
+}

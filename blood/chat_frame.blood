@@ -90,7 +90,11 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     v.col(width: .Fill, height: .Fixed { cells: 2 }, padding: tui.Insets.x(1), clip: true) { mut v =>
         v.row(width: .Fill, height: .Fixed { cells: 1 }) { mut v =>
             if start > 0 { v.text(keys, width: .Fixed { cells: start.to_u16() }, foreground: t.quiet.foreground) }
-            v.text_untrusted(top, width: .Fixed { cells: (left-start).to_u16() }, foreground: if search || selected { t.accent.foreground } else { t.quiet.foreground })
+            v.rich(width: .Fixed { cells: (left-start).to_u16() }) { mut v =>
+                let split = top.rfind(" •") ?? top.len()
+                v.span(terminal.sanitize(top[0..split].clone()),tui.Style { foreground: if search || selected { t.accent.foreground } else { t.quiet.foreground } })
+                if split < top.len() { v.span(terminal.sanitize(top[split..top.len()].clone()),tui.Style { foreground: t.text.foreground }) }
+            }
             if context > 0 {
                 v.rich(width: .Fill) { mut v =>
                     v.span("━".repeat(filled), tui.Style { foreground: color })
