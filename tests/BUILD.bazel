@@ -149,6 +149,9 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
     # The protocol suite launches real compilers. Peer stress also runs the
     # three additional capacity trials in a single Bazel invocation on Unix.
     size = "medium" if suite in ["protocol", "peer_stress"] else "small",
+    # ACP runs dozens of independent editor/agent processes; on Windows
+    # startup alone puts both hosts near the 60-second small target limit.
+    windows_size = "medium" if suite == "acp" else None,
     crate_root = "mcp.rs" if suite == "mcp" else suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["common/*.rs"]) + (["mcp.rs"] if suite == "mcp" else glob([suite + "/**/*.rs"])),
     compile_data = [
