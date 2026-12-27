@@ -25,6 +25,7 @@ priv struct Sheet {
     priv evaluated: bool = false
     priv reads: u64 = 0
     priv failed: bool = false
+    priv reset: bool = false
     priv cells: std.VecDeque<CellPreview> = std.VecDeque.new()
     priv check: Option<u64> = .None
     priv diagnostic: str = ""
@@ -65,6 +66,7 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
     let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(output, 8192), label: "" }
     if isolated { b.reads += 1 }
     else { b.evaluated = true; b.failed = cell.reset }
+    if !isolated { b.reset = cell.reset }
     if cell.reset { b.depth = 0; b.bindings.clear() }
     if cell.completed is .Some(done) {
         if !isolated {

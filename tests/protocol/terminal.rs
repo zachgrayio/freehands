@@ -1827,3 +1827,43 @@ async fn worksheet_tabs_keep_drafts_and_resume_as_offline_previews() -> anyhow::
     assert_eq!(fs::read(journal)?, original);
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_dock_filters_live_bindings_and_jumps_to_source() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--tool", "starlark", "--notebook=false"],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("record readings\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let args = json!({"action":"eval", "description":"Read sensors",
+        "code":"north = 37\nsouth = 58\nprint(north + south)"});
+    let calls = json!([{"type":"function_call", "name":"starlark", "call_id":"sensors",
+        "arguments":args.to_string()}]);
+    send(&mut ws, done("reading", calls)).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("loaded", say("Recorded."))).await;
+    term.until("Worked for").await;
+    term.type_keys("/notebook\r");
+    term.until("int = 58").await;
+    term.click_label("Filter bindings");
+    term.type_keys("NORTH\r");
+    term.until_gone("int = 58").await;
+    term.click_label("int = 37");
+    term.click_label("Cells");
+    term.until("Starlark  Read sensors").await;
+    term.click_label("Starlark  Read sensors");
+    term.until("print(north + south)").await;
+    term.type_keys("next question\r");
+    let second = recv(&mut ws).await;
+    assert_eq!(second["tools"], first["tools"]);
+    send(&mut ws, done("next", say("Unchanged."))).await;
+    term.until("Unchanged.").await;
+    Ok(())
+}

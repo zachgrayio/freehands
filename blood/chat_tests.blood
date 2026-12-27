@@ -32,3 +32,121 @@ test "composer moves and deletes by grapheme, not scalar or byte" {
     assert editor.paste("here ")
     assert editor.text() == "left here 右"
 }
+
+test "notebook switch preserves bare flag and allows classic chat only for interactive sessions" {
+    assert parse(["--notebook", "tui"])?.exec.notebook == .Some(true)
+    assert parse(["tui", "--notebook=false"])?.exec.notebook == .Some(false)
+    assert parse(["--notebook=true"])?.command == .Tui
+    assert parse(["tui"])?.exec.notebook is .None
+    assert (try parse(["--notebook=false", "exec", "task"])) is .Err
+    assert (try parse(["acp", "--notebook"])) is .Err
+    assert (try parse(["tui", "--notebook", "false"])) is .Err
+}
+
+priv fn feed_click(mut f: ChatFeed, row: u64) -> bool {
+    feed_input(mut f, .Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 3, row: row.to_u32(), mods: 0, sub_x: 128, sub_y: 128 })
+}
+
+priv fn feed_snapshot(mut f: ChatFeed, notebook: bool) -> str {
+    let rows: Vec<str> = []
+    feed_layout(mut f, notebook, 90, mut rows)
+    let _ = feed_viewport(mut f, rows.len(), 38)
+    std.text.join(rows, "\n")
+}
+
+test "notebook auto interleaves in submission order and keeps classic folds" {
+    let f = ChatFeed {}
+    for lang in ["sql", "javascript", "bash"] { feed_start(mut f, lang, lang, "Check $lang", "same command") }
+    feed_complete(mut f, "javascript", "Check javascript · exit 0 · 0.1s", "javascript result\n[inspect 0]", .None)
+    feed_complete(mut f, "bash", "Check bash · exit 0 · 0.1s", "bash result\n[eval 0]", .None)
+    feed_complete(mut f, "sql", "Check sql · exit 0 · 0.1s", "sql result\n[cell 0]", .Some(Completed { status: 0, depth: .Some(1) }))
+    feed_finish(mut f)
+    let closed = feed_snapshot(mut f, true)
+    assert closed.contains("▸ sql [1]") && closed.contains("isolated") && !closed.contains("Tasks")
+    assert !closed.contains("same command") && !closed.contains("sql result")
+    for i in 0..3 { let row = f.hits[i].row; assert feed_click(mut f, row) }
+    let opened = feed_snapshot(mut f, true)
+    assert opened.find("sql result")? < opened.find("javascript result")?
+    assert !opened.contains("[cell") && !opened.contains("[inspect")
+    assert feed_snapshot(mut f, false) == " ▸ Tasks (3)"
+    assert feed_click(mut f, 0)
+    assert feed_snapshot(mut f, false).contains("▸ same command")
+    assert feed_snapshot(mut f, true) == opened
+}
+
+test "only a final numeric provider marker is hidden; direct cells never belong to model tasks" {
+    let (body, inspect) = cell_body("first\n[cell 0]\n[inspect -1]")
+    assert body == "first\n[cell 0]" && inspect
+    for text in ["info\n[Timeout; notebook reset]", "x\n[cell oops]", "x\n[cell 2147483648]", "[cell 1]", "x\n[exit 1]"] {
+        let (result, isolated) = cell_body(text)
+        assert result == text && !isolated
+    }
+    let f = ChatFeed {}
+    feed_start(mut f, "prev", "SQL", "check", "select 1")
+    feed_complete(mut f, "prev", "check", "1", .None)
+    feed_start(mut f, "", "SQL", "User REPL · exit 0 · 0.1s", "select 42")
+    feed_complete(mut f, "", "User REPL · exit 0 · 0.1s", "42", .None)
+    assert feed_snapshot(mut f, false).contains("▸ Tasks (1)")
+    assert feed_snapshot(mut f, true).contains("select 42")
+    assert f.cells[1].group is .None && f.cells[1].label == "You"
+}
+
+
+test "notebook split restores preferred width after snap and narrow overlay" {
+    let d = ChatDock {}
+    let f = ChatFeed {}
+    assert dock_layout(mut d, true, 120, 32) == 90 && d.pane == 29
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 90, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_DRAG, 0, 85, 16)
+    assert dock_layout(mut d, true, 120, 32) == 85
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 85, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 85, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_DRAG, 0, 118, 16)
+    assert dock_layout(mut d, true, 120, 32) == 120 && d.pane == 0
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 118, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 118, 15)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 118, 15)
+    assert dock_layout(mut d, true, 120, 32) == 85
+    assert dock_layout(mut d, true, 68, 32) == 68 && d.pane == 0
+    dock_toggle(mut d)
+    assert dock_layout(mut d, true, 68, 32) == 68 && d.pane == 34
+    assert dock_layout(mut d, true, 120, 32) == 85 && !d.overlay
+}
+
+test "source and result have independent preview limits across reflow" {
+    let f = ChatFeed {}
+    let src = "source\n".repeat(12)
+    let data = "data\n".repeat(12)
+    feed_start(mut f, "r", "Bash", "Read data", "${src}last source")
+    feed_complete(mut f, "r", "Read data · exit 1 · 0.4s", "${data}last result\n[cell 1]", .None)
+    let closed = feed_snapshot(mut f, true)
+    assert closed.contains("error") && !closed.contains("Show all output") && !closed.contains("last result")
+    assert feed_click(mut f, 0)
+    let open = feed_snapshot(mut f, true)
+    assert open.contains("Show all code") && open.contains("Show all output")
+    let output = f.hits[2].row
+    assert feed_click(mut f, output)
+    let lines: Vec<str> = []
+    feed_layout(mut f, true, 70, mut lines)
+    let after = std.text.join(lines, "\n")
+    assert !after.contains("last source") && after.contains("last result")
+    let source = f.hits[1].row
+    assert feed_click(mut f, source)
+    let full = feed_snapshot(mut f, true)
+    assert full.contains("last source") && full.contains("last result")
+    for w in [2u64, 12, 26, 58, 88, 89, 120] {
+        lines.clear()
+        feed_layout(mut f, true, w, mut lines)
+        assert !lines.is_empty() && std.text.str_width(lines[0]) <= w
+    }
+}
+
+test "binding rows are grouped, sorted and filtered by name only" {
+    let rows: Vec<str> = []
+    let items: Vec<Vec<str>> = [["Types", "A", ""], ["Values", "north", "omega"], ["Values", "Alpha", "int = 1"]]
+    binding_rows(items, "", mut rows)
+    assert rows[0] == "  Values  2" && rows[1] == "  Alpha" && rows[3] == "  north" && rows[6] == "  Types  1"
+    rows.clear()
+    binding_rows(items, "a", mut rows)
+    assert rows[0] == "  Values  1" && rows[1] == "  Alpha" && !rows.contains("  north")
+}

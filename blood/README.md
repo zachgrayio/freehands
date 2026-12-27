@@ -371,6 +371,13 @@ Use a separate profile and workspace, not concurrent agents on a real project.
 
 ## Interactive worksheets
 
+In chat, click a cell to expand its source and output. `/notebook` switches
+between individual cells and grouped tasks without resetting the interpreter
+or changing the tools sent to the model. The **Environment** dock shows live
+bindings by provider. Click a provider to fold it or type in the filter to
+narrow the list. Select a row in **Cells** to open the corresponding source.
+Drag the divider to resize the dock, or click it to collapse it.
+
 From `tui`, use `/code` or `/code view starlark` (a provider in the current
 route). Enter inserts a line; Tab completes a binding or keyword. Ctrl+Enter
 or **Run cell** submits directly to the same interpreter as the model. This is

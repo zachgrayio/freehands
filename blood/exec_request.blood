@@ -5,6 +5,7 @@ namespace freehands
 priv struct ExecOptions {
     priv auth: str = ""
     priv base_url: str = ""
+    priv notebook: Option<bool> = .None
     priv sync: bool = false
     priv threshold: Option<u64> = .None
     priv memory: str = "self"

@@ -13,7 +13,7 @@ priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer
         current.notice = ""
         return
     }
-    let next = Chat { theme: configured_theme(settings), cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
+    let next = Chat { notebook: current.notebook, theme: configured_theme(settings), cwd: selected.cwd.clone(), folder, resume: .Some(selected.id.clone()) }
     let options = e.defaults.options.clone()
     if options.tool.is_empty() && options.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
         options.tool = selected.code_mode.clone() ?? ""
@@ -53,7 +53,7 @@ priv fn setting_lines(menu: SettingPicker, mut rows: Vec<str>) {
 priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     if name == "theme" {
         s.theme = save_theme(e.defaults.home, arg)?
-        s.feed.push("Theme · ${s.theme}")
+        feed_push(mut s.feed, "Theme · ${s.theme}")
         return
     }
     let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
@@ -61,7 +61,7 @@ priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) nee
     if name == "rename" {
         update_property(lane.record.dir, "title", arg)?
         lane.record.meta.title = arg.clone()
-        s.feed.push("Renamed: $arg")
+        feed_push(mut s.feed, "Renamed: $arg")
         return
     }
     if name == "effort" && !efforts().contains(arg) { fail provider_error("Expected low, medium, high or xhigh") }
@@ -72,7 +72,7 @@ priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) nee
     errdefer { lane.record.meta = old }
     finish_response(lane.record, mut lane.prefix, lane.usage)?
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
-    s.feed.push("Set $name to $arg")
+    feed_push(mut s.feed, "Set $name to $arg")
 }
 
 priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, std.sys.Clock } {
@@ -119,7 +119,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { rustl
             for key in theme_names() { if key != s.theme { values.push(key.clone()) } }
             s.choices = .Some(SettingPicker { name: "theme", values })
         }
-        "usage" => s.feed.push(chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
+        "usage" => feed_push(mut s.feed, chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
         "model" | "effort" if arg.is_empty() => {
             let current = if name == "model" { m.model.clone() } else { m.effort.clone() }
             let values: Vec<str> = [current.clone()]
@@ -137,7 +137,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { rustl
             let lower = path.lower()
             fill_title(mut m, child_path(home, "sessions"))
             export_to(home, m, path, !lower.ends_with(".md") && !lower.ends_with(".markdown"))?
-            s.feed.push("Saved $path")
+            feed_push(mut s.feed, "Saved $path")
         }
         _ => fail provider_error("Unknown command")
     }

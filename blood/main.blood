@@ -74,7 +74,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
     if first < args.len() {
         match args[first] {
             "exec" | "acp" | "tui" | "fork" | "--resume" | "-c" | "--continue" | "--base-url" | "--auth" | "--memory" | "--model" | "--tool" | "--auto-providers" | "--effort" |
-            "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
+            "--notebook" | "--notebook=true" | "--notebook=false" | "--context-window" | "--parallel-reads" | "--self-continuation" | "--self-continuation=true" | "--self-continuation=false" => return parse_exec(args)?
             _ if args[first].starts_with("--parallel-reads=") => return parse_exec(args)?
             _ => ()
         }

@@ -33,6 +33,7 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
             "-c" | "--continue" if !o.picker && o.prefix.is_empty() && !o.latest => o.latest = true
             "--json" => e.json = true
             "--sync" => e.sync = true
+            "--notebook" | "--notebook=true" | "--notebook=false" if e.notebook is .None => e.notebook = .Some(flag != "--notebook=false")
             "--compaction-threshold" if e.threshold is .None => {
                 if i == args.len() { fail Usage {} }
                 let n = std.num.parse_u64(args[i]) ?? fail Usage {}
@@ -70,6 +71,10 @@ priv fn parse_exec(args: Vec<str>) -> Options fails { Usage } {
                 e.prompt = flag.clone()
             }
         }
+    }
+    if e.notebook is .Some(_) {
+        if action.is_empty() { action = "tui" }
+        if action != "tui" { fail Usage {} }
     }
     if action == "fork" {
         if o.latest { fail Usage {} }
@@ -189,7 +194,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 else { report = command_report(row.output, .None, .None) }
                 if u.console {
                     let display = CellDisplay { index, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
-                    emit_live(u, .ToolEnd { title: row.text.clone(), output: row.output.clone(), cell: display })?
+                    emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
                 }
                 else { editor_emit(u, completed_call(tool_id, report, row.exit))? }
             }

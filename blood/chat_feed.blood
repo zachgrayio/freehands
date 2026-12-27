@@ -1,0 +1,224 @@
+/// ui/chat/feed/fold. A single log of logical rows backs classic Chat and
+/// notebook view. Screen coordinates are ephemeral; tool IDs never are.
+namespace freehands
+
+priv enum FeedRow { Text { text: str }, Tasks { index: u64 }, Call { index: u64 } }
+priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
+priv struct FeedCell {
+    priv group: Option<u64>
+    priv mode: str
+    priv title: str
+    priv label: str
+    priv code: str
+    priv body: str = ""
+    priv status: str = ""
+    priv isolated: bool = false
+    priv number: Option<u64> = .None
+    priv table: Option<Table> = .None
+    priv expanded: bool
+    priv classic: bool
+    priv source_all: bool = false
+    priv result_all: bool = false
+}
+priv enum Disclosure { Tasks, Cell, Classic, Source, Result }
+priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
+priv struct ChatFeed {
+    priv lines: Vec<FeedRow> = []
+    priv cells: Vec<FeedCell> = []
+    priv running: Vec<(str, u64)> = []
+    priv groups: Vec<TaskGroup> = []
+    priv active: Option<u64> = .None
+    priv hits: Vec<FeedHit> = []
+    priv scroll: u64 = 0
+    priv first: u64 = 0
+    priv reveal: Option<u64> = .None
+}
+
+priv fn feed_finish(mut f: ChatFeed) {
+    if f.active.take() is .Some(group) { f.groups[group].open = false }
+    for (_, i) in f.running { f.cells[i].status = "Interrupted" }
+    f.running.clear()
+}
+
+priv fn feed_push(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.lines.push(.Text { text: text.clone() })
+}
+
+priv fn feed_append(mut f: ChatFeed, delta: str) {
+    let last = f.lines.pop() ?? return
+    match move last {
+        .Text { text } => { text.push(delta); f.lines.push(.Text { text }) }
+        other => f.lines.push(other)
+    }
+}
+
+priv fn feed_label(title: str) -> str {
+    let end = title.rfind(" · exit ") ?? title.len()
+    single(title[0..end].clone())
+}
+
+priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str) {
+    let user = feed_label(title) == "User REPL"
+    if user { feed_finish(mut f) }
+    else {
+        if f.active is .None {
+            let index = f.groups.len()
+            f.lines.push(.Tasks { index })
+            f.groups.push(TaskGroup {})
+            f.active = .Some(index)
+        }
+        if f.active is .Some(group) { f.groups[group].count += 1 }
+    }
+    let source = terminal.sanitize(code.replace("\t", "    "))
+    if source.ends_with("\n") { source = source[0..source.len()-1].clone() }
+    if source.is_empty() { source = "Details" }
+    let index = f.cells.len()
+    f.lines.push(.Call { index })
+    f.cells.push(FeedCell { group: f.active, mode: single(mode), title: single(title),
+        label: if user { "You" } else { feed_label(title) }, code: source, expanded: user, classic: user })
+    f.running.push((id.clone(), index))
+}
+
+/// Only remove a final runner marker. Reset and cancellation diagnostics
+/// are meaningful results. Never modify the journal or the worker response.
+priv fn cell_body(text: str) -> (str, bool) {
+    if text.ends_with("]") && (try text.rfind("\n[")).ok() is .Some(start) &&
+        (try text.rfind(" ")).ok() is .Some(space) && space > start + 2 {
+        let _: i32 = std.num.parse_i32(text[space+1..text.len()-1]) ?? return (terminal.sanitize(text), false)
+        let action = text[start+2..space]
+        match action {
+            "new notebook" | "cell" | "eval" | "inspect" => return (terminal.sanitize(text[0..start].clone()), action == "inspect")
+            _ => ()
+        }
+    }
+    (terminal.sanitize(text), false)
+}
+
+priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done: Option<Completed>) {
+    for j in 0..f.running.len() {
+        let (key, index) = f.running[j]
+        if key != id { continue }
+        let _ = (try f.running.swap_remove(j)).ok()
+        let (body, isolated) = cell_body(output)
+        f.cells[index].body = body
+        f.cells[index].isolated = isolated
+        f.cells[index].title = single(summary)
+        if f.cells[index].group is .Some(_) { f.cells[index].label = feed_label(summary) }
+        if (try summary.rfind(" · exit ")).ok() is .Some(pos) {
+            let suffix = summary[pos+" · exit ".len()..summary.len()]
+            if (try suffix.find(" · ")).ok() is .Some(end) {
+                f.cells[index].status = if suffix[0..end] == "0" { single(suffix[end+" · ".len()..suffix.len()].clone()) } else { "error" }
+            }
+        }
+        if done is .Some(result) && result.status == 0 {
+            if !isolated && result.depth != .Some(0) { f.cells[index].number = result.depth }
+            f.cells[index].table = result.table.clone()
+        }
+        return
+    }
+}
+
+/// Wrap at most the visible preview. A multi-megabyte single line must not
+/// be split into an unbounded number of strings each time a token arrives.
+priv fn cell_preview(text: str, width: u64, all: bool, index: u64, source: bool, mut rows: Vec<str>, mut hits: Vec<FeedHit>, arrow: bool = false) {
+    if text.is_empty() { return }
+    let at = 0u64
+    let count = 0u64
+    while at <= text.len() {
+        count += 1
+        if count > 8 && !all { break }
+        let line = ui.tokens.next_wrapped_line(text, width, mut at)
+        let prefix = if arrow && count == 1 { "  │  ▾ " } else { "  │  " }
+        rows.push("$prefix${text[line.start..line.end]}")
+    }
+    if count > 8 {
+        hits.push(FeedHit { row: rows.len(), index, action: if source { .Source } else { .Result } })
+        let kind = if source { "code" } else { "output" }
+        rows.push(if all { "  │  ▴ Less $kind" } else { "  │  ▸ Show all $kind" })
+    }
+}
+
+priv fn cell_lines(c: FeedCell, index: u64, notebook: bool, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>) {
+    let open = if notebook { c.expanded } else { c.classic }
+    let mark = if open { "▾" } else { "▸" }
+    hits.push(FeedHit { row: rows.len(), index, action: if notebook { .Cell } else { .Classic } })
+    if notebook {
+        let number = if c.number is .Some(n) { "[$n]" } else { "" }
+        let kind = if c.isolated { " · isolated" } else { "" }
+        let status = if c.status.is_empty() { "" } else { "  ${c.status}" }
+        let title = " $mark ${c.mode} ${grid_fit(number, 5, false)}   ${c.label}$kind"
+        let room = width.saturating_sub(std.text.str_width(status))
+        if room < 12 { rows.push(ui.tokens.fit(title, width, .Right)) }
+        else { rows.push("${grid_fit(title, room, false)}$status") }
+    } else {
+        let end = c.code.find("\n") ?? c.code.len()
+        let more = if end < c.code.len() { "…" } else { "" }
+        rows.push("  │  ${c.title}")
+        hits[hits.len()-1].row = rows.len()
+        if !open { rows.push("  │  $mark ${c.code[0..end]}$more"); return }
+    }
+    if !open { return }
+    let inner = std.num.max(1u64, width.saturating_sub(5))
+    cell_preview(c.code, inner, c.source_all, index, true, mut rows, mut hits, !notebook)
+    if notebook && width >= 17 && c.table is .Some(table) { table_lines(table, inner, mut rows) }
+    else {
+        if !notebook && !c.body.is_empty() { rows.push("  │  Output") }
+        cell_preview(c.body, inner, c.result_all, index, false, mut rows, mut hits)
+    }
+    if notebook { rows.push("") }
+}
+
+priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
+    f.hits.clear()
+    for line in f.lines {
+        match line {
+            .Text { text } => chat_tail(text, width, mut rows)
+            .Tasks { index } => {
+                if notebook { continue }
+                let g = f.groups[index]
+                let mark = if g.open { "▾" } else { "▸" }
+                f.hits.push(FeedHit { row: rows.len(), index, action: .Tasks })
+                rows.push(" $mark Tasks (${g.count})")
+            }
+            .Call { index } => {
+                let cell = f.cells[index]
+                if !notebook && cell.group is .Some(i) && !f.groups[i].open { continue }
+                cell_lines(cell, index, notebook, width, mut rows, mut f.hits)
+            }
+        }
+    }
+}
+
+priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
+    let tail = total.saturating_sub(page)
+    if f.reveal.take() is .Some(index) {
+        for hit in f.hits {
+            if hit.index == index && hit.action is .Cell { f.scroll = tail.saturating_sub(hit.row); break }
+        }
+    }
+    f.scroll = std.num.min(tail, f.scroll)
+    f.first = tail - f.scroll
+    (f.first, total - f.scroll)
+}
+
+priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
+    if ev is .Mouse { kind, button, row, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { f.scroll = f.scroll.saturating_add(3); return true }
+        if kind == terminal.MOUSE_SCROLL_DOWN { f.scroll = f.scroll.saturating_sub(3); return true }
+        if kind != terminal.MOUSE_PRESS || button != 0 { return false }
+        for hit in f.hits {
+            if hit.row != f.first + row.to_u64() { continue }
+            let i = hit.index
+            match hit.action {
+                .Tasks => f.groups[i].open = !f.groups[i].open
+                .Cell => { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
+                .Classic => f.cells[i].classic = !f.cells[i].classic
+                .Source => { f.cells[i].source_all = !f.cells[i].source_all; f.reveal = .Some(i) }
+                .Result => { f.cells[i].result_all = !f.cells[i].result_all; f.reveal = .Some(i) }
+            }
+            return true
+        }
+    }
+    false
+}

@@ -9,10 +9,10 @@ priv enum TurnEvent {
     Steering { live: bool, notice: str },
     Steered { text: str },
     Text { text: str, thought: bool },
-    Tool { title: str },
+    Tool { id: str, mode: str, title: str, code: str },
     Preview { text: str },
     Foreground { sample: Running },
-    ToolEnd { title: str, output: str, cell: CellDisplay },
+    ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
     Checked { id: u64, status: str },
     Usage { used: u64, size: u64 },
     Finished { error: str, stopped: bool, final_text: str },
@@ -62,7 +62,11 @@ priv fn completed_call(id: str, report: Report, exit: i32, history: Option<str> 
 
 priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell) fails { ModelError } {
     let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
-    if u.console { emit_live(u, .Tool { title })?; return }
+    if u.console {
+        let code = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
+        emit_live(u, .Tool { id: id.clone(), mode: provider_label(p), title, code })?
+        return
+    }
     let code = if cell.action == .Eval || cell.action == .Inspect { ",\"code\":${std.json.encode(cell.code)}" } else { "" }
     editor_emit(u, """
     {"sessionUpdate":"tool_call","toolCallId":${std.json.encode(id)},"title":${std.json.encode(title)},"kind":"execute","status":"in_progress","rawInput":{"action":${std.json.encode(cell.action)}$code}}

@@ -24,7 +24,9 @@ priv struct Chat {
     priv commands: Map<str, str> = Map.new()
     priv followups: std.VecDeque<str> = std.VecDeque.new()
     priv notice: str = ""
-    priv feed: Vec<str> = []
+    priv feed: ChatFeed = ChatFeed {}
+    priv notebook: bool = true
+    priv dock: ChatDock = ChatDock {}
     priv armed: u64 = 0
     priv started: Option<u64> = .None
     priv stopping: bool = false
@@ -80,19 +82,24 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { rustls.
         let saved = reopen(d.home, sid, s.cwd, context, settings) ?? fail provider_error("Session unavailable or already open")
         errdefer release_lane(move saved)
         resume_notebooks(mut saved, d.modes)
-        let feed: Vec<str> = []
+        let feed = ChatFeed {}
         let archive: Vec<SavedSheet> = []
         for _ in d.modes.modes { archive.push(SavedSheet {}) }
         replay(saved.record.dir, |entry, _| {
             match entry.role {
-                "user" => feed.push("› ${entry.text}")
-                "assistant" => feed.push(entry.text.clone())
+                "user" => feed_push(mut feed, "› ${entry.text}")
+                "assistant" => feed_push(mut feed, entry.text.clone())
                 "tool" => {
-                    feed.push(entry.text.clone())
                     let tool = historical_tool(entry)
+                    let label = tool.clone()
                     for i in 0..d.modes.modes.len() {
-                        if d.modes.modes[i].name == tool { archive_sheet(mut archive[i], entry); break }
+                        if d.modes.modes[i].name != tool { continue }
+                        label = provider_label(d.modes.modes[i])
+                        archive_sheet(mut archive[i], entry)
+                        break
                     }
+                    feed_start(mut feed, "", label, entry.text, entry.command)
+                    feed_complete(mut feed, "", entry.text, entry.output, .None)
                 }
                 _ => ()
             }
@@ -101,9 +108,9 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { rustls.
         ensure_sheets(mut s, d.modes)
         for i in 0..archive.len() { s.sheets[i].saved = archive[i].clone() }
         if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {
-            feed.push("Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
+            feed_push(mut feed, "Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
         }
-        feed.push("Resumed · ${saved.usage.calls} calls")
+        feed_push(mut feed, "Resumed · ${saved.usage.calls} calls")
         s.feed = feed
         move saved
     } else { fresh_lane(d.home, s.cwd, d.options, context, settings) ?? fail provider_error("Cannot open session") }
@@ -116,7 +123,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { rustls.
     if d.options.tool.is_empty() && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None {
         lane.record.meta.code_mode = .Some(route_name(d.modes))
     }
-    if s.resume is .Some(_) { s.feed.push("Session folder: ${s.cwd}") }
+    if s.resume is .Some(_) { feed_push(mut s.feed, "Session folder: ${s.cwd}") }
     s.commands = ctx.commands
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
@@ -188,7 +195,7 @@ priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs
 } {
     let prompt = EditorPrompt { text: text.clone(), images: [] }
     launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
-    s.feed.push("› $text")
+    feed_push(mut s.feed, "› $text")
     s.started = .Some(std.sys.Clock.now())
     s.activity = "Thinking"
     s.notice = ""
@@ -205,8 +212,14 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         s.processes.scroll = 0
     } else if text == "/context" {
         inspect_context(e, mut s) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
-    } else if text == "/code" || text.starts_with("/code view ") {
-        let view = if text == "/code" { "" } else { text[11..text.len()].trim() }
+    } else if text == "/notebook" {
+        s.notebook = !s.notebook
+        s.dock.filtering = false
+        s.dock.drag = .None
+        s.feed.scroll = 0
+        s.notice = ""
+    } else if text == "/code" || text.starts_with("/code view ") || text.starts_with("/notebook view ") {
+        let view = if text == "/code" { "" } else if text.starts_with("/code ") { text[11..text.len()].trim() } else { text[15..text.len()].trim() }
         if !open_sheet(mut s, e.defaults.modes, view) { s.notice = "Code mode unavailable"; return .Redraw }
     } else if expand_prompt(s.commands, text) is .Some(expanded) {
         if priority && s.started is .Some(_) {
@@ -220,7 +233,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     else if text.starts_with("/code ") {
         let previous = route_name(e.defaults.modes)
         s.notice = switch_mode(mut e, text[6..text.len()].trim()) ?? "Code mode unavailable"
-        if route_name(e.defaults.modes) != previous { s.sheets.clear(); s.selected_sheet = .None; s.tabs.clear() }
+        if route_name(e.defaults.modes) != previous { s.sheets.clear(); s.dock.folded.clear(); s.selected_sheet = .None; s.tabs.clear() }
     } else {
         session_command(mut e, mut s, text) catch {
             std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
@@ -244,6 +257,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             else if s.processes.open { process_key(mut s.processes, code); return .Redraw }
             else { context_key(mut e, mut s, code); return .Redraw }
         } else { return .None }
+    }
+    if !s.sid.is_empty() && s.pending is .None {
+        if s.notebook && dock_input(mut s.dock, mut s.feed, ev, rx) { return .Redraw }
+        if feed_input(mut s.feed, ev) { return .Redraw }
     }
     if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {
         let at = span.off.to_u64()
@@ -355,7 +372,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     let cwd = if resume is .Some(row) { row.cwd.clone() } else { here.clone() }
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
-    let chat = Chat { cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
+    let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let config = tui.RunConfig { title: "Freehands" }

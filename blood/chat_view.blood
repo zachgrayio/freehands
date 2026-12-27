@@ -6,12 +6,16 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     match move msg {
         .Frame { .. } => return .None
         .Steering { live, notice } => { s.live = live; s.notice = notice }
-        .Steered { text } => { s.feed.push("› $text"); s.streaming = .None; s.notice = "" }
+        .Steered { text } => { feed_push(mut s.feed, "› $text"); s.streaming = .None; s.notice = "" }
         .Text { text, thought } => {
-            if s.streaming != .Some(thought) { s.feed.push(""); s.streaming = .Some(thought) }
-            s.feed[s.feed.len() - 1].push(text)
+            if s.streaming != .Some(thought) { feed_push(mut s.feed, ""); s.streaming = .Some(thought) }
+            feed_append(mut s.feed, text)
         }
-        .Tool { title } => { s.activity = title; s.streaming = .None }
+        .Tool { id, mode, title, code } => {
+            feed_start(mut s.feed, id, mode, title, code)
+            s.activity = title
+            s.streaming = .None
+        }
         .Preview { text } => s.preview = text
         .Foreground { sample } => observe_foreground(mut s.processes, move sample)
         .Checked { id, status } => {
@@ -20,28 +24,24 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
                 s.sheets[i].check = .None
             }
         }
-        .ToolEnd { title, output, cell } => {
+        .ToolEnd { id, title, output, cell } => {
             ensure_sheets(mut s, e.defaults.modes)
             let i = cell.index
             s.activity = "Thinking"
             s.preview = ""
-            s.feed.push(title)
-            if cell.completed is .Some(done) && done.table is .Some(table) {
-                let rows: Vec<str> = []
-                table_lines(table, std.num.max(1u64, s.width.saturating_sub(3)), mut rows)
-                s.feed.push(std.text.join(rows, "\n"))
-            } else if !output.is_empty() { s.feed.push(output.clone()) }
+            feed_complete(mut s.feed, id, title, output, cell.completed)
             record_sheet(mut s.sheets[i], move cell, output)
         }
         .Usage { used, size } => s.context = "$used / $size context"
         .Finished { error, stopped, final_text } => {
-            if !final_text.is_empty() { s.feed.push(final_text) }
+            feed_finish(mut s.feed)
+            if !final_text.is_empty() { feed_push(mut s.feed, final_text) }
             let failed = stopped || !error.is_empty()
             let elapsed = std.sys.Clock.now().saturating_sub(s.started ?? 0) / 1_000_000_000
             if s.direct.take() is .Some(request) {
                 finish_user_cell(mut s.sheets[request.index], request.pop, error, stopped)
             } else {
-                s.feed.push(if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
+                feed_push(mut s.feed, if !error.is_empty() { error } else if stopped { "Interrupted" } else { "Worked for ${elapsed}s" })
             }
             s.started = .None
             s.stopping = false
@@ -52,7 +52,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             s.notice = ""
             if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
             let unknown = e.priority.with_mutex(|mut q: Priority| -> bool { q.reserved != 0 })
-            if unknown { s.feed.push("Steer outcome unknown. Check before resubmitting.") }
+            if unknown { feed_push(mut s.feed, "Steer outcome unknown. Check before resubmitting.") }
             if !failed && !unknown {
                 let next = e.priority.with_mutex(|mut q: Priority| -> Option<str> { q.queue.pop_front() }) ?? s.followups.pop_front() ?? return .Redraw
                 if start_chat_turn(mut e, mut s, next) { return .Redraw }
@@ -107,11 +107,15 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
         }
         return
     }
-    let width = std.num.max(1u64, v.width().to_u64().saturating_sub(1))
     let height = v.height().to_u64()
+    let count = std.num.min(height / 2, s.draft.line_count())
+    let page = height.saturating_sub(count + 1)
+    let document = dock_layout(mut s.dock, s.notebook, s.width, page)
+    let width = std.num.max(1u64, document.saturating_sub(1))
+    let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, s.sheets) } else { [] }
     let rows: Vec<str> = ["Freehands  v0.1.0", s.model.clone(), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
-    for item in s.feed { chat_tail(item, width, mut rows) }
+    feed_layout(mut s.feed, s.notebook, width, mut rows)
     if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
     if !s.activity.is_empty() { rows.push(s.activity.clone()) }
     if !s.notice.is_empty() { chat_tail(s.notice, width, mut rows) }
@@ -132,15 +136,30 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
         let key = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
         rows.push(if s.live { "↗ Steer      $key" } else { "↗ Next step  $key" })
     }
-    let count = std.num.min(height / 2, s.draft.line_count())
-    let page = height.saturating_sub(count + 1)
-    s.draft.sync_scroll(width.to_u16(), count.to_u16())
+    let (first, last) = feed_viewport(mut s.feed, rows.len(), page)
+    s.draft.sync_scroll(std.num.max(1u64, s.width.saturating_sub(1)).to_u16(), count.to_u16())
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
-        for i in rows.len().saturating_sub(page)..rows.len() {
-            let banner = i == 0
-            let color = if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
-                else if rows[i].starts_with("› ") { t.link.foreground } else { t.text.foreground }
-            v.text_untrusted(rows[i], width: .Fill, foreground: color, background: if banner { t.raised } else { t.base }, bold: banner)
+        v.row(width: .Fill, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
+            v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+                for y in 0..page {
+                    let i = first + y
+                    let banner = i == 0
+                    let text = if i < last { rows[i].clone() } else { "" }
+                    let color = if banner { t.title.foreground } else if i < 3 { t.quiet.foreground }
+                        else if text.starts_with("› ") { t.link.foreground }
+                        else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
+                        else { t.text.foreground }
+                    if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1) / 2 {
+                        v.row(width: .Fill) { mut v =>
+                            v.text_untrusted(text, width: .Fill, foreground: color)
+                            v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
+                        }
+                    } else {
+                        v.text_untrusted(text, width: .Fill, foreground: color, background: if banner { t.raised } else { t.base }, bold: banner)
+                    }
+                }
+            }
+            if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
         }
         tui.text_input(mut v, "composer", mut s.draft, "Ask anything", tui.TextInputOptions { foreground: t.text.foreground, background: t.raised, placeholder_color: t.quiet.foreground, height: .Fixed { cells: count.to_u16() } })
         v.text_untrusted(s.context, foreground: t.quiet.foreground)
