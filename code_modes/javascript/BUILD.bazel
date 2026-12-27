@@ -1,6 +1,7 @@
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@crates//freehands_javascript:data.bzl", "aliases", "all_crate_deps")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("//code_modes:providers.bzl", "OPT_STRIP_RUSTC_FLAGS")
 
 # V8 requests the static CRT by default; the Rust host uses the dynamic CRT.
 _FLAGS = select({
@@ -13,7 +14,7 @@ rust_binary(
     srcs = glob(["src/**/*.rs"]),
     compile_data = glob(["*.txt"]) + ["src/prelude.js"],
     aliases = aliases(),
-    rustc_flags = _FLAGS,
+    rustc_flags = _FLAGS + OPT_STRIP_RUSTC_FLAGS,
     deps = all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
 )

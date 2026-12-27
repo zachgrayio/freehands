@@ -88,6 +88,8 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "terminal::queued_prompts_expand_once_and_interrupt_restores_the_draft",
         "notebook::ripgrep_subcommand_respects_gitignore_in_exported_trees",
         "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
+        "notebook::blood_alone_uses_bgrep_when_rg_is_missing",
+        "notebook::blood_resident_vm_helpers_and_isolation",
         "notebook::bash_ripgrep_fallback_preserves_pipes_and_arguments",
         "notebook::starlark_ripgrep_fallback_in_foreground_and_managed_job",
         "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",

@@ -3,10 +3,10 @@
 | Comparison | Protocol and results | Trial data |
 |---|---|---|
 | Rust and Blood preview hosts | [Linux process and build measurements](host-benchmarks.md) | [380 trials](results/host-linux-216fe22.csv) |
-| SQL and Auto vs Python Freehand and Codex | [DABstep](../docs/benchmarks.md#dabstep) | [36 trials](results/dabstep.csv) |
-| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [112 trials](results/harbor-code-modes.csv) |
-| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [21 groups](results/peerbench-code-modes.csv) |
-| Peering on vs off | [CooperBench pairs](../docs/benchmarks.md#peering-on-vs-off) | [30 groups](results/peering.csv) |
+| SQL, Bash, Blood and Auto vs Python Freehand and Codex | [DABstep](../docs/benchmarks.md#dabstep) | [54 trials](results/dabstep.csv) |
+| Single-agent code modes vs Codex | [Harbor](../docs/benchmarks.md#single-agent-tasks) | [128 trials](results/harbor-code-modes.csv) |
+| Shared-checkout code modes vs Codex | [PeerBench](../docs/benchmarks.md#peerbench) | [24 groups](results/peerbench-code-modes.csv) |
+| Peering on vs off | [CooperBench pairs](../docs/benchmarks.md#peering-on-vs-off) | [55 groups](results/peering.csv) |
 
 For SQL data analysis, use [DABstep](#dabstep-with-sql). For concurrent tasks, use the [PeerBench guide](peerbench/README.md). The [16-task matrix](#published-harbor-matrix) and the [26-task paired runner](#harbor-preflight) use different task selections.
 
@@ -23,11 +23,11 @@ mkdir -p "$RUNS"
 bazel build -c opt //evals
 ```
 
-Both suites default to the optimized Bazel bundle: headless host, all six workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
+Both suites default to the optimized Bazel bundle: headless host, bundled workers, and bundled `clang_resources` (headers, sysroot and notices). Task containers do not need a host C++ SDK. The first build compiles LLVM; the host-only login helper is never copied into a task container.
 
 Use `--binary PATH` or `FREEHANDS_BINARY` to override the host (keep workers, manifests and `clang_resources` beside it). An explicit `--tool cpp` never falls back to another mode.
 
-For [auto mode](../docs/code-modes.md#auto-mode), add `--tool auto` to any matrix or runner below. This runs one Freehands arm with all six providers (verified at startup). `usage.jsonl` logs ordered `routes` per response (provider and action), while Harbor's `events.jsonl` records completed cells with exit code and duration.
+For [auto mode](../docs/code-modes.md#auto-mode), add `--tool auto` to any matrix or runner below. This runs one Freehands arm with all seven bundled providers (verified at startup). `usage.jsonl` logs ordered `routes` per response (provider and action), while Harbor's `events.jsonl` records completed cells with exit code and duration.
 
 Set `CODEX_VENDOR` to `vendor/x86_64-unknown-linux-musl` from `@openai/codex@0.178.0-linux-x64`. Both suites [verify](distribution.py) the Codex CLI, host and `rg` against pinned hashes when comparing against Codex.
 

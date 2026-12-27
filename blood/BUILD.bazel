@@ -2,11 +2,12 @@ load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("//code_modes:providers.bzl", "MODES")
+load("//code_modes:providers.bzl", "NATIVE_MODES")
 load(":build.bzl", "blood_build")
 
 alias(
     name = "seed",
+    visibility = ["//code_modes/blood:__pkg__"],
     actual = select({
         "//bazel:linux_x86_64": "@blood_seed_linux//file",
         "//bazel:macos_aarch64": "@blood_seed_macos//file",
@@ -208,7 +209,7 @@ native_test(
 native_test(
     name = "workers_test",
     size = "medium",
-    args = ["workers", "$(rlocationpath //tools/distribution:blood_preview)"] + MODES,
-    data = ["//tools/distribution:blood_preview"],
+    args = ["workers", "$(rlocationpath //tools/distribution:blood_archive)"] + sorted(NATIVE_MODES),
+    data = ["//tools/distribution:blood_archive"],
     src = ":driver",
 )

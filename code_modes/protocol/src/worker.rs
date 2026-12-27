@@ -25,7 +25,7 @@ pub fn launch(cmd: &mut std::process::Command) -> io::Result<std::process::Child
         let mut command = String::new();
         for arg in std::iter::once(cmd.get_program()).chain(cmd.get_args()) {
             let arg = arg.to_string_lossy();
-            let arg = arg.strip_prefix(include_str!("../rg.bash")).unwrap_or(&arg);
+            let arg = arg.strip_prefix(rg_bash()).unwrap_or(&arg);
             if command.len().saturating_add(arg.len()) > 2048 {
                 command.clear();
                 break;
@@ -59,12 +59,37 @@ pub fn take_launches() -> Vec<wire::Launch> {
         .unwrap_or_default()
 }
 
+const RG_BASH: &str = include_str!("../rg.bash");
+static LOCAL_RG: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Opt in only for a worker that implements its own `rg` subcommand.
+/// Keep FREEHANDS_EXE pointing to the actual host in all child processes.
+pub fn use_local_rg() -> Result<()> {
+    let exe = std::env::current_exe()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Worker path is not UTF-8"))?;
+    let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
+    let script = RG_BASH.replace("\"$FREEHANDS_EXE\"", &quoted);
+    let _ = LOCAL_RG.set((exe, script));
+    Ok(())
+}
+
+fn rg_bash() -> &'static str {
+    LOCAL_RG
+        .get()
+        .map_or(RG_BASH, |(_, script)| script.as_str())
+}
+
 // Resolve both foreground commands and host-owned jobs the same way. Bash
 // must check its own PATH after startup files, not the worker's PATH.
 pub fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<String>)> {
     if program == "rg" {
         if which::which(program).is_err() {
             args.insert(0, "rg".into());
+            if let Some((exe, _)) = LOCAL_RG.get() {
+                return Ok((exe.clone(), args));
+            }
             return Ok((
                 std::env::var("FREEHANDS_EXE").context("Missing Freehands path")?,
                 args,
@@ -80,7 +105,7 @@ pub fn resolve(program: &str, mut args: Vec<String>) -> Result<(String, Vec<Stri
                     && (s.eq_ignore_ascii_case("bash.exe") || s.eq_ignore_ascii_case("bash"))
         })
     {
-        script.insert_str(0, include_str!("../rg.bash"));
+        script.insert_str(0, rg_bash());
     }
     Ok((program.into(), args))
 }

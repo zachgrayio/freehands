@@ -1,6 +1,7 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//bazel:ocaml_sdk.bzl", "ocaml_bytecode")
+load("//code_modes:providers.bzl", "OPT_STRIP_LINKOPTS")
 
 exports_files([
     "plugin.toml",
@@ -55,6 +56,6 @@ cc_binary(
         ],
         "@platforms//os:linux": ["-lm", "-lpthread", "-ldl"],
         "//conditions:default": ["-lm", "-lpthread"],
-    }),
+    }) + OPT_STRIP_LINKOPTS,
     visibility = ["//visibility:public"],
 )

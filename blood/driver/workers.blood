@@ -8,6 +8,7 @@ priv fn script(mode: str) -> str fails { std.sys.IoError } {
             [{"action":"inspect","code":"echo 42; echo 42 > result.txt","editing":["result.txt"]},
              {"action":"eval","code":"echo 42; echo 42 >> result.txt"}]
             """
+        "blood" => return r#"[{"action":"eval","code":":import std.text.split"},{"action":"eval","code":"let words = std.text.split(\"red blue\", \" \")"},{"action":"eval","code":"words[1]"}]"#
         "cpp" | "starlark" => "6 * 7"
         "ocaml" => "6 * 7;;"
         "sql" => "SELECT 42 AS answer, NULL AS missing;"
@@ -26,7 +27,8 @@ priv fn script(mode: str) -> str fails { std.sys.IoError } {
 
 priv fn verify(mode: str, text: str) -> bool {
     let lines = text.trim().split("\n")
-    if lines.len() != (if mode == "javascript" { 5u64 } else { 2u64 }) { return false }
+    let count = match mode { "javascript" => 5u64, "blood" => 3u64, _ => 2u64 }
+    if lines.len() != count { return false }
     for i in 0..lines.len() {
         let row = std.json.decode<std.json.Value>(lines[i]) ?? return false
         let done = row.get_view("completed") ?? return false
@@ -45,6 +47,9 @@ priv fn verify(mode: str, text: str) -> bool {
             let depth = std.json.encode(done.get_view("depth") ?? return false)
             if depth != ["1", "0", "2", "2", "1"][i] { return false }
             if i == 1 && !output.contains("undefined") || i == 2 && !output.contains("42") { return false }
+        } else if mode == "blood" {
+            if i == 1 && !std.json.encode(done.get_view("bindings") ?? return false).contains("[\"Values\",\"words\",\"std.Vec<str>\"]") { return false }
+            if i == 2 && output.trim() != "blue" { return false }
         } else if !output.contains("42") { return false }
         if mode == "sql" && i == 1 {
             let table = done.get_view("table") ?? return false
@@ -55,7 +60,7 @@ priv fn verify(mode: str, text: str) -> bool {
 }
 
 priv fn smoke(dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.sys.Nonzero } {
-    let exe = std.path.join(dir, "freehands-blood.exe")
+    let exe = std.path.join(dir, if std.os.target() is .Windows { "freehands.exe" } else { "freehands" })
     let cmd = std.sys.command(exe)
     cmd.cwd = dir.clone()
     // Bazel does not guarantee a user profile or writable system temp. Git

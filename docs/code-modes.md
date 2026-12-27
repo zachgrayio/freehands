@@ -75,6 +75,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
 | [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
+| [Blood](../code_modes/blood/README.md) | `/code blood` | Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 **Optional and custom modes:** Freehands also ships [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.
@@ -89,7 +90,7 @@ The Auto label shows how many providers are ready out of those requested. For ex
 
 ![The optional /code worksheet with all six language tabs and a live OCaml binding](images/code-auto.png)
 
-`freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the six bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
+`freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
 - `/code` opens **Code**. Click a language tab, scroll over the tab strip, press **Alt+1** through **Alt+9**, or cycle with **Ctrl+PageUp** / **Ctrl+PageDown**. `/code view NAME` opens an enabled provider directly, even during a turn (read-only). Switching tabs does not start an interpreter, change the agent's tools, or clear another draft. With one provider the strip is hidden.
 - **○** means unused, **●** shows the live cell count, **◇** marks inspection or command results without a live interpreter, and **↺** marks saved results from a previous session. A spinner means running and **!** marks a failed evaluation or reset. Each tab has its own worksheet, bindings (when supported) and **F6** history. Switching languages in History keeps History open. You can follow the agent during a turn and run cells with **Ctrl+Enter** between turns. **Tab** still completes code.

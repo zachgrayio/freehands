@@ -6,11 +6,7 @@ load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
-load("//code_modes:providers.bzl", "MODES")
-
-_WORKERS = ["//code_modes/%s:freehands_%s" % (m, m) for m in MODES]
-
-_MANIFESTS = ["//code_modes/%s:plugin.toml" % m for m in MODES]
+load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "WORKERS", "distribution_env", "with_blood")
 
 _NOTICES = [
     "//:LICENSE",
@@ -27,6 +23,8 @@ _NOTICES = [
     "//gui:assets/OFL-geist.txt",
 ]
 
+_BLOOD_NOTICES = ["//code_modes/blood:NOTICES.md"]
+
 # Map files directly, never a staging directory named ".": Windows Explorer
 # rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
 pkg_files(
@@ -37,15 +35,15 @@ pkg_files(
 
 pkg_files(
     name = "workers",
-    srcs = _WORKERS,
+    srcs = WORKERS,
     attributes = pkg_attributes(mode = "0755"),
 )
 
 pkg_files(
     name = "manifests",
-    srcs = _MANIFESTS,
+    srcs = MANIFESTS,
     prefix = "code_modes",
-    renames = {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in MODES},
+    renames = MANIFEST_RENAMES,
 )
 
 pkg_files(
@@ -55,21 +53,22 @@ pkg_files(
 
 pkg_files(
     name = "notices",
-    srcs = _NOTICES + ["//src/bin:llvm_license"],
+    srcs = _NOTICES + with_blood(_BLOOD_NOTICES, []) + ["//src/bin:llvm_license"],
     prefix = "notices",
     renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
     strip_prefix = strip_prefix.from_root(),
 )
 
 _SHARED = [":workers", ":manifests", ":resources", ":notices"]
-_CONTENTS = [":executables"] + _SHARED
 
-# Non-release test fixture, with exactly the same workers and resources but
-# no dependency on the Rust host. Keep this outside the release name patterns.
 pkg_files(
-    name = "preview_host",
+    name = "blood_host",
     srcs = ["//blood:host"],
     attributes = pkg_attributes(mode = "0755"),
+    renames = select({
+        "@platforms//os:windows": {"//blood:host": "freehands.exe"},
+        "//conditions:default": {"//blood:host": "freehands"},
+    }),
 )
 
 pkg_files(
@@ -89,57 +88,53 @@ pkg_files(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-pkg_tar(
-    name = "blood_preview",
-    srcs = [":preview_host", ":rustls_notices"] + _SHARED + select({
+# Same entrypoint and payload for both hosts. The Blood archive name stays
+# outside the release glob until cutover. No staging tree or repacking.
+_HOSTS = {
+    "": [":executables"],
+    "blood_": [":blood_host", ":rustls_notices"] + select({
         "//bazel:linux_x86_64": [":linux_gpu_notices"],
         "//conditions:default": [],
     }),
-    tags = ["manual"],
-    visibility = ["//blood:__pkg__"],
-)
+}
 
-pkg_zip(
-    name = "freehands-windows-x64",
-    srcs = _CONTENTS,
+[pkg_zip(
+    name = prefix + "freehands-windows-x64",
+    srcs = host + _SHARED,
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
-)
+) for prefix, host in _HOSTS.items()]
 
 [pkg_tar(
-    name = name,
-    srcs = _CONTENTS,
+    name = prefix + name,
+    srcs = host + _SHARED,
     extension = "tar.gz",
     tags = ["manual"],
     target_compatible_with = constraints,
-) for name, constraints in {
+) for prefix, host in _HOSTS.items() for name, constraints in {
     "freehands-linux-x86_64": ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     "freehands-macos-arm64": ["@platforms//os:macos", "@platforms//cpu:aarch64"],
 }.items()]
 
-alias(
-    name = "archive",
+[alias(
+    name = prefix + "archive",
     actual = select({
-        "//bazel:linux_x86_64": ":freehands-linux-x86_64",
-        "//bazel:macos_aarch64": ":freehands-macos-arm64",
-        "//bazel:windows_x86_64": ":freehands-windows-x64",
+        "//bazel:linux_x86_64": ":" + prefix + "freehands-linux-x86_64",
+        "//bazel:macos_aarch64": ":" + prefix + "freehands-macos-arm64",
+        "//bazel:windows_x86_64": ":" + prefix + "freehands-windows-x64",
     }),
     tags = ["manual"],
-)
+    visibility = ["//blood:__pkg__"],
+) for prefix in _HOSTS]
 
 rust_library(
     name = "distribution",
     srcs = ["lib.rs"],
     crate_root = "lib.rs",
     compile_data = ["//code_modes/cpp:licenses.json"],
-    rustc_env = {
+    rustc_env = distribution_env({
         "FH_PROFILE": "$(COMPILATION_MODE)",
-        "FH_PROVIDERS": ",".join(MODES),
-        "FH_NOTICES": ",".join(["LLVM-LICENSE.txt"] + [
-            notice.removeprefix("//").replace(":", "/").lstrip("/")
-            for notice in _NOTICES
-        ]),
-    },
+    }, _NOTICES, _BLOOD_NOTICES),
     tags = ["manual"],
     deps = ["@rules_rust//rust/runfiles"] + all_crate_deps(normal = True, cargo_only = True),
 )
@@ -164,8 +159,8 @@ py_test(
     name = "zip_paths_test",
     size = "small",
     srcs = ["zip_paths_test.py"],
-    args = ["$(rlocationpath :archive)"],
-    data = [":archive"],
+    args = ["$(rlocationpath :%sarchive)" % prefix for prefix in _HOSTS],
+    data = [":" + prefix + "archive" for prefix in _HOSTS],
     target_compatible_with = ["@platforms//os:windows"],
     deps = ["@rules_python//python/runfiles"],
 )

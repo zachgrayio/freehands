@@ -6,6 +6,13 @@ exports_files(glob(["*.patch"]) + ["duckdb.BUILD.bazel"])
     constraint_values = ["@platforms//os:" + os, "@platforms//cpu:" + cpu],
 ) for os, cpu in [("linux", "x86_64"), ("macos", "aarch64"), ("windows", "x86_64")]]
 
+[config_setting(
+    name = os + "_opt",
+    constraint_values = ["@platforms//os:" + os],
+    values = {"compilation_mode": "opt"},
+    visibility = ["//visibility:public"],
+) for os in ["linux", "macos"]]
+
 alias(
     name = "v8_archive",
     actual = select({

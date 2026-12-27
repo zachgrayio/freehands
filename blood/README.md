@@ -76,11 +76,11 @@ installed or executed by discovery.
 by `//blood:workers_test` on a Unix host:
 
 ```sh
-bazel build //tools/distribution:blood_preview
+bazel build //tools/distribution:blood_archive
 preview=$(mktemp -d)
-tar -xf bazel-bin/tools/distribution/blood_preview.tar -C "$preview"
+tar -xf "$(bazel cquery --output=files //tools/distribution:blood_archive)" -C "$preview"
 printf '%s\n' '[{"action":"eval","code":"const x = 21"},{"action":"eval","code":"x * 2"}]' |
-  "$preview/freehands-blood.exe" --home "$preview/profile" notebook javascript
+  "$preview/freehands" --home "$preview/profile" notebook javascript
 ```
 
 `notebook NAME` reads a JSON array of up to 512 cells (8 MiB) before running any.
@@ -109,7 +109,7 @@ With the extracted preview, a trusted Responses server, and a test API key
 in `OPENAI_API_KEY` for this loopback example:
 
 ```sh
-"$preview/freehands-blood.exe" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --tool bash tui
+"$preview/freehands" --home "$preview/profile" --auth api --base-url http://127.0.0.1:8080/v1 --tool bash tui
 ```
 
 The folder trust prompt controls project guidance, **not** sandboxing. Tools
@@ -259,7 +259,7 @@ session outputs (or the temporary directory).
 Use the extracted host with a **trusted** local Responses WebSocket server:
 
 ```sh
-OPENAI_API_KEY=local-test-only OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands-blood.exe" \
+OPENAI_API_KEY=local-test-only OPENAI_BASE_URL=http://127.0.0.1:8080/v1 "$preview/freehands" \
   --auth api --memory self --tool javascript --self-continuation=true exec 'Task'
 ```
 

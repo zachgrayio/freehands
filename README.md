@@ -25,7 +25,7 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets you add a new interpreter as a standalone executable without modifying the host.
 - **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files **eliminating the need for worktrees**, unless you prefer them, in which case they're fully supported.
-- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
+- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, Blood, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
 The architecture behind all of this is described in the [Visual Guide to Freehands](docs/visual-guide.md).
@@ -48,7 +48,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, `optional_code_modes/`, and `clang_resources/`.
 
-Every release bundles the terminal, desktop GUI and all six code modes (Bash, C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md))—no external OCaml, Node.js, DuckDB or C++ toolchain is required.
+Every release bundles the terminal, desktop GUI and all seven code modes (Bash, [Blood](code_modes/blood/README.md), C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)). None require an external language runtime or compiler.
 
 #### Windows support
 
@@ -96,7 +96,7 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Code Modes
 
-In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
+In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md), [Blood](code_modes/blood/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
 
 **Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Open a cell to inspect its code and output, use **Environment** and **Cells** in the right pane to inspect live bindings or jump to earlier steps, or choose a language from **Ask ▾** and press **Enter** to run your own cell locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent's tools or resetting live bindings, or `/code` for a dedicated worksheet with language tabs.
 
@@ -114,23 +114,24 @@ In **Context** (`/context`), remove noisy tool calls and outputs from the model'
 
 Single-run comparisons with GPT-6.3-Astra (high reasoning effort). Times exclude setup and grading; costs are API-price estimates. See [docs/benchmarks.md](docs/benchmarks.md) for full methodology, caveats and per-task breakdowns.
 
-### Code modes vs Codex (16 SWE-bench Verified & SWE-Gen Rust tasks)
+### Code modes vs Codex (14 shared SWE-bench Verified & SWE-Gen Rust completions)
 
-Pass rates cover all 16 tasks; time, calls, input tokens and cost cover the 14 tasks all configurations finished.
+All columns cover the 14 tasks completed by every configuration (excluding two tasks with single-run timeouts or provider refusals; full 16-task outcomes are in [docs/benchmarks.md](docs/benchmarks.md#single-agent-tasks)). Blood, Bash and Codex ran at commit `29ffa7c`; the other five modes come from earlier runs.
 
 | Code mode | Pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
-| Bash | 10/16 (62.5%) | 2502.3 s | 221 | **5.78M** | $9.39 |
-| Starlark | 11/16 (68.75%) | 2321.9 s | 286 | 7.94M | $9.67 |
-| OCaml | **13/16 (81.25%)** | **2138.6 s** | **211** | 6.14M | $8.93 |
-| JavaScript | 10/16 (62.5%) | 2275.6 s | 239 | 7.29M | $9.72 |
-| C++ | 10/16 (62.5%) | 2385.9 s | 252 | 6.53M | $8.78 |
-| Auto | 11/16 (68.75%) | 2259.7 s | 226 | 6.11M | **$8.66** |
-| Codex | 10/16 (62.5%) | 2504.8 s | 339 | 14.22M | $13.29 |
+| Bash | 10/14 (71.4%) | 2514.9 s | 249 | 6.66M | $9.70 |
+| Starlark | 10/14 (71.4%) | 2321.9 s | 286 | 7.94M | $9.67 |
+| OCaml | **11/14 (78.6%)** | **2138.6 s** | **211** | 6.14M | $8.93 |
+| JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7.29M | $9.72 |
+| C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6.53M | $8.78 |
+| Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6.59M | $8.81 |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6.11M** | **$8.66** |
+| Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15.34M | $14.33 |
 
-- **[SQL data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all four configurations passed 8/9 questions; Auto was fastest (**224.1 s** vs 306.5 s for Codex) and SQL/Auto cut input tokens by 51–69%.
-- **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** all pairs passed 9/10 checks; peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and reasoning tokens by **27.0%** in C++.
-- **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all modes passed 9/10 checks; OCaml cut input tokens by **50.0%** and estimated cost by **20.5%** vs Codex.
+- **[SQL data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all six configurations passed 8/9 questions; Auto was fastest (**224.1 s** vs 273.7 s for Codex), Blood had the lowest estimated cost (**$0.91** vs $1.43), and Freehands modes cut input tokens by 51–69%.
+- **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and cut reasoning tokens by **14–27%** across all five modes (OCaml, C++, Auto, Bash and Blood).
+- **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all eight modes passed 9/10 checks; Blood was fastest (**1149.5 s** vs 1296.5 s for Codex) and OCaml cut input tokens by **54.8%** and estimated cost by **27.5%** vs Codex.
 
 ## Code Mode Overhead
 
