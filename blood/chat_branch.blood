@@ -50,9 +50,13 @@ priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.s
                 .Err(.Full { .. }) => ()
             }
         }
+        // The watcher's kernel wait has no cancellation handle. Put the
+        // existing 50 ms refresh budget on the stop channel instead, so a
+        // quiet repository cannot delay switching workspaces or exiting.
+        if !(t.stop.recv_timeout(50_000_000) is .Err(.Timeout)) { return }
         events.clear()
         overflow.clear()
-        let _ = w.next_batch(mut events, 50) ?? return
+        let _ = w.next_batch(mut events, 0) ?? return
         if w.take_overflow(mut overflow) != 0 { dirty = true }
         for ev in events {
             if ev.path == "HEAD" || ev.path.ends_with("/HEAD") || ev.path.ends_with("\\HEAD") { dirty = true; break }

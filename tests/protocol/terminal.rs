@@ -790,6 +790,30 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     term.type_keys("/export history.md\r");
     term.until("Saved").await;
     assert!(fs::read_to_string(there.path().join("history.md"))?.contains("Second workspace"));
+    // A slash command belongs to the session that accepted it, including
+    // /resume itself. Picker keystrokes are not slash commands.
+    let commands = |id: &str| -> anyhow::Result<Vec<Value>> {
+        let log = fs::read_to_string(home.join("sessions").join(id).join("events.jsonl"))?;
+        let mut commands = Vec::new();
+        for line in log.lines() {
+            let event: Value = serde_json::from_str(line)?;
+            if event["kind"] == "slash_command" {
+                commands.push(event["data"].clone());
+            }
+        }
+        Ok(commands)
+    };
+    assert_eq!(
+        commands(&ids[0])?,
+        [
+            json!({"name": "rename", "args": "Orchid"}),
+            json!({"name": "resume", "args": ""}),
+        ]
+    );
+    assert_eq!(
+        commands(&ids[1])?,
+        [json!({"name": "export", "args": "history.md"})]
+    );
     term.type_keys("/resume\r");
     term.until("back").await;
     term.type_keys("\x01");

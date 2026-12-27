@@ -231,19 +231,19 @@ priv fn commit_mode(mut e: Dispatcher, mut s: Chat, move modes: Route) -> str ne
     "Code mode · $mode · live bindings reset"
 }
 
-/// Built-ins always win, even for commands not yet implemented in the preview.
+/// Use the same registry as completion. Aliases are accepted but hidden.
+priv fn builtin(name: str) -> bool {
+    if name == "subprocesses" { return true }
+    for (key, _) in slash_catalog() { if key == name { return true } }
+    false
+}
+
 /// Expand once, at submission, never when a queued prompt is delivered.
 priv fn expand_prompt(commands: Map<str, str>, text: str) -> Option<str> {
     if !text.starts_with("/") { return .Some(text.clone()) }
     let end = text.find(" ") ?? text.len()
     let name = text[1..end]
-    match name {
-        "help" | "usage" | "context" | "diff" | "copy" | "thinking" | "model" | "effort" | "mode" |
-        "theme" | "settings" | "trust" | "undo" | "skills" | "mcp" | "peers" | "outbox" | "code" |
-        "notebook" | "edits" | "trace" | "processes" | "subprocesses" | "worktree" | "resume" |
-        "fork" | "rename" | "export" | "reset" | "quit" => return .None
-        _ => ()
-    }
+    if builtin(name) { return .None }
     let template = commands.get_cloned_str(name) ?? return .None
     let args = if end == text.len() { "" } else { text[end+1..text.len()].clone() }
     .Some(template.replace("$$ARGUMENTS", args))
@@ -275,6 +275,20 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     let text = s.draft.text().trim()
     if text.is_empty() { s.draft.clear(); return .Redraw }
     if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
+    // Idle commands are logged before dispatch: /resume, /reset and /fork
+    // still belong to the source session. Live views and custom prompts are
+    // not command telemetry (ui/chat/commands/mod.rs).
+    if s.started is .None && text.starts_with("/") && !e.ready.is_empty_linear() {
+        let end = text.find(" ") ?? text.len()
+        let name = text[1..end]
+        if builtin(name) {
+            let args = text[end..text.len].trim()
+            let row = "{\"name\":${std.json.encode(name)},\"args\":${std.json.encode(args)}}"
+            event_row(e.ready.view_linear()[0].record.dir, "slash_command", row) catch {
+                std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
+            }
+        }
+    }
     if page_for_command(text) is .Some(page) {
         show_inspector(mut e, mut s, page) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
     } else if text == "/help" {
