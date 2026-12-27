@@ -142,7 +142,10 @@ Esc returns to your draft. For images, use `1` for actual size, `0` for fit,
 `+`/`-` to zoom and the arrow keys or wheel to pan. Markdown image captions
 are searchable. Only visible local previews are decoded, on a background
 reader; Markdown never downloads remote images. Closed SVG fences can also
-render inline. The desktop uses GPU textures, the console uses half blocks.
+render inline. The desktop uses GPU textures. With measured cell dimensions,
+the console can upload Kitty, iTerm2 or Sixel images; other terminals use
+half blocks. Set `FREEHANDS_IMAGES=blocks` for text-only rendering, or
+`FREEHANDS_IMAGES=probe` to allow graphics negotiation over SSH.
 Set `FREEHANDS_IMAGES=off` to disable console image previews (also disabled
 under tmux and screen). Text previews still work with images off.
 

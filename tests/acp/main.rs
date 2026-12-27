@@ -12,6 +12,7 @@ mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
 mod reconnect;
+mod responses;
 mod sessions;
 mod stored;
 

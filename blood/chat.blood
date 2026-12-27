@@ -546,6 +546,7 @@ priv fn saved_hint(home: str, sid: str, here: bool) needs { std.sys.Fs, std.sys.
 }
 
 priv linear struct Console {
+    priv graphics: Graphics = Graphics {}
     priv editor: Dispatcher
     priv chat: Chat
 }
@@ -621,8 +622,12 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
         rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
         prepare_panel(mut panel)?
         let depth = rt.theme().depth
-        let result = tui.run_decorated(mut rt, mut panel.app, config, wake, panel.inbox,
-            { mut state, mut v => draw_chat(mut state.editor, mut state.chat, mut v, screen) },
+        if allow_graphics() && (try std.Uuid.v4()) is .Ok(id) {
+            panel.app.graphics.enabled = true
+            panel.app.graphics.counter = (id.lo & 0xffff_ffff).to_u32()
+        }
+        let result = tui.run_layered(mut rt, mut panel.app, config, wake, panel.inbox,
+            { mut state, mut v => draw_chat(mut state.editor, mut state.chat, mut v, screen, graphics_metrics(state.graphics)) },
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx =>
                 let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
@@ -632,6 +637,9 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
             { mut state, mut grid =>
                 paint_drag(mut state.chat, mut grid, depth)
                 if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text); true } else { false }
+            },
+            { mut state, mut grid, caps, form, mut out, closing =>
+                image_layer(mut state.graphics, state.chat, mut grid, caps, form, mut out, closing)
             })
         if !panel.app.chat.startup_error.is_empty() { fail provider_error(panel.app.chat.startup_error.clone()) }
         (result, panel.app.chat.sid.clone(), panel.app.chat.cwd.clone())
