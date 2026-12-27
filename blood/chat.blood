@@ -12,6 +12,7 @@ priv struct Chat {
     priv resume: Option<str> = .None
     priv picker: Option<SessionPicker> = .None
     priv pending: Option<Meta> = .None
+    priv install: Option<InstallDialog> = .None
     priv preferences: Option<Preferences> = .None
     priv pending_auto: Option<Route> = .None
     priv warnings: bool = false
@@ -175,6 +176,15 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     if !initial.is_empty() { let _ = start_chat_turn(mut e, mut s, initial) }
 }
 
+priv fn change_code_mode(mut e: Dispatcher, mut s: Chat, name: str) -> str needs { rustls.Native,
+    std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.os.Libc,
+} fails { std.sys.IoError } {
+    let previous = route_name(e.defaults.modes)
+    let result = switch_mode(mut e, mut s, name)?
+    if route_name(e.defaults.modes) != previous { s.sheets.clear(); s.dock.folded.clear(); s.selected_sheet = .None; s.tabs.clear() }
+    result
+}
+
 priv fn switch_mode(mut e: Dispatcher, mut s: Chat, mode: str) -> str needs { rustls.Native,
     std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.os.Libc,
 } fails { std.sys.IoError } {
@@ -295,11 +305,10 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         return .Redraw
     } else if text == "/quit" { return .Quit }
     else if text.starts_with("/code ") || text.starts_with("/notebook ") {
-        let previous = route_name(e.defaults.modes)
         let offset = if text.starts_with("/code ") { 6u64 } else { 10u64 }
-        let result = switch_mode(mut e, mut s, text[offset..text.len()].trim()) catch { std.sys.IoError { path, .. } => path }
-        s.notice = result
-        if route_name(e.defaults.modes) != previous { s.sheets.clear(); s.dock.folded.clear(); s.selected_sheet = .None; s.tabs.clear() }
+        let name = text[offset..text.len()].trim()
+        if pending_dialog(registry(e.defaults.home) ?? [], name) is .Some(dialog) { s.install = .Some(dialog) }
+        else { s.notice = change_code_mode(mut e, mut s, name) catch { std.sys.IoError { path, .. } => path } }
     } else {
         session_command(mut e, mut s, text) catch {
             std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
@@ -312,6 +321,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    if s.install is .Some(_) { return install_keys(mut e, mut s, ev) }
     if s.preferences is .Some(_) { return preferences_keys(mut e, mut s, ev, rx) }
     if s.warnings {
         if ev is .Key { kind, .. } && kind != terminal.KEY_RELEASE { s.warnings = false }

@@ -87,6 +87,15 @@ priv fn apply_preferences(mut e: Dispatcher, mut s: Chat, page: Preferences) nee
 } fails { std.sys.IoError } {
     let cfg = std.json.Value.parse(page.json.text()) ?? fail provider_error("Invalid JSON")
     let entries = registry(e.defaults.home)?
+    let requested = std.json.decode<Vec<str>>(std.json.encode(cfg.get("auto_providers") ?? .Null)) ?? []
+    requested.push(field(cfg, "tool"))
+    for name in requested {
+        if pending_dialog(entries, name) is .Some(dialog) {
+            s.preferences = .Some(page.clone())
+            s.install = .Some(dialog)
+            return
+        }
+    }
     validate_preferences(cfg, entries)?
     let next: Option<Route> = .None
     if e.defaults.modes.auto && !pinned_auto(e.defaults.options) && std.json.encode(page.original.get("auto_providers") ?? .Null) != std.json.encode(cfg.get("auto_providers") ?? .Null) {

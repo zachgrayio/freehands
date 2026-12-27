@@ -104,3 +104,14 @@ test "replay recognizes historical notebook markers and bounds the last preview 
     assert saved.count == 2 && saved.output == "é".repeat(1024) && saved.code == "🍎".repeat(512)
     assert historical_tool(Entry { role: "tool", output: "[cell 1]\n\n" }) == "bash"
 }
+
+test "a non-stack worksheet counts successes even after previews roll over" {
+    let b = Sheet {}
+    for i in 0..80 {
+        let result = Completed { status: if i == 5 { 1 } else { 0 }, depth: if i == 0 { .None } else { .Some(999) } }
+        record_sheet(mut b, CellDisplay { index: 0, checkpoints: false, action: .Eval, code: "x", completed: .Some(result), reset: false }, "")
+    }
+    assert b.depth == 79 && b.cells.len() == 64
+    record_sheet(mut b, CellDisplay { index: 0, checkpoints: false, action: .Eval, code: "exit()", completed: .None, reset: true }, "")
+    assert b.depth == 0
+}

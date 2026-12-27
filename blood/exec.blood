@@ -219,7 +219,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             }
             if jobs.editor is .Some(u) {
                 if u.console {
-                    let display = CellDisplay { index, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
+                    let display = CellDisplay { index, checkpoints: p.capabilities.stack || p.capabilities.pop, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
                     emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
                 } else {
                     let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }

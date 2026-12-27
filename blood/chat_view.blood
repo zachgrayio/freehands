@@ -6,6 +6,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     match move msg {
         .Frame { .. } => return .None
         .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
+        .Verified { stage, error } => finish_install(mut e, mut s, stage, error)
         .Files { cwd, files } => {
             if cwd != s.cwd { return .None }
             s.files = files
@@ -115,6 +116,12 @@ priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen
     v.set_title(tab_title(s, elapsed, screen))
     s.width = v.width().to_u64()
     s.height = v.height().to_u64()
+    if s.install.take() is .Some(dialog) {
+        let d = dialog
+        draw_install(mut d, appearance(s.theme, v.color_depth()), mut v)
+        s.install = .Some(d)
+        return
+    }
     if s.preferences.take() is .Some(page) {
         let menu = page
         draw_preferences(mut menu, appearance(s.theme, v.color_depth()), mut v)

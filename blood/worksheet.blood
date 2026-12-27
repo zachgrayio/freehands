@@ -5,6 +5,7 @@ namespace freehands
 priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
 priv struct PendingCell { priv index: u64, priv pop: bool }
 priv struct CellDisplay {
+    priv checkpoints: bool = true
     priv index: u64
     priv code: str
     priv action: CellAction
@@ -70,8 +71,13 @@ priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
     if cell.completed is .Some(done) {
         if !isolated {
             b.failed = cell.reset || done.status != 0
-            b.depth = done.depth ?? 0
-            b.bindings = done.bindings.clone()
+            // A non-stack provider can omit depth, or report a private VM
+            // depth. Count only committed live cells, not the bounded log.
+            if !cell.reset {
+                if cell.checkpoints { b.depth = done.depth ?? 0 }
+                else if done.status == 0 && cell.action == .Eval { b.depth += 1 }
+                b.bindings = done.bindings.clone()
+            }
         }
         preview.table = done.table.clone()
     }
