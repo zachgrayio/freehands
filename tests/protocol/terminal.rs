@@ -1760,11 +1760,70 @@ async fn worksheet_retry_and_pop_keep_the_correct_draft() -> anyhow::Result<()> 
     term.click_label("Pop");
     term.until("Pop last cell?").await;
     term.type_keys("y");
-    term.until("Bindings restored · file and process effects remain").await;
+    term.until("Bindings restored · file and process effects remain")
+        .await;
     term.until_gone("int = 42").await;
     term.type_keys("73");
     term.until("after_pop = 73").await;
     term.click_label("Run cell");
     term.until("int = 73").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_tabs_keep_drafts_and_resume_as_offline_previews() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (dir, home) = (dir.path(), home.path());
+    fs::create_dir(dir.join(".git"))?;
+    fs::write(
+        home.join("config.json"),
+        r#"{"auto_providers":["bash","starlark"]}"#,
+    )?;
+    let (server, mut term) = super::pty::launch_terminal(dir, home, &[]).await?;
+    term.skip_project().await;
+    term.type_keys("/code view bash\r");
+    term.until("Run cmd").await;
+    term.type_keys("echo parked");
+    term.until("echo parked").await;
+    term.click_label("Starlark");
+    term.until("Run cell").await;
+    term.type_keys("star_parked = 17");
+    term.until("star_parked").await;
+    term.type_keys("\x1b[5;5~");
+    term.until("echo parked").await;
+    term.type_keys("\x1b[6;5~");
+    term.until("star_parked").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code\r");
+    term.until("star_parked").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("save a value\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "bash");
+    assert_eq!(first["tools"][1]["name"], "starlark");
+    let args = json!({"action":"eval", "code":"saved_number = 198 * 2\nprint(saved_number)"});
+    let call = json!({"type":"function_call","call_id":"s","name":"starlark","arguments":args.to_string()});
+    send(&mut ws, done("cell", json!([call]))).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("Saved."))).await;
+    term.until("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(&mut term).await?;
+    let id = freehands::session::browse(home, None)?[0].id.clone();
+    let journal = home.join("sessions").join(&id).join("journal.jsonl");
+    let original = fs::read(&journal)?;
+    let (_server, mut resumed) = super::pty::launch_terminal(dir, home, &["--resume", &id]).await?;
+    resumed.until("Resumed").await;
+    resumed.type_keys("/code\r");
+    resumed.until("Previous session · not re-executed").await;
+    resumed.type_keys("\x1b");
+    resumed.until("Ask anything").await;
+    resumed.type_keys("/code\r");
+    resumed.until("396").await;
+    assert_eq!(fs::read(journal)?, original);
     Ok(())
 }

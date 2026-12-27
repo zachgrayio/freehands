@@ -49,15 +49,35 @@ priv fn table_lines(t: Table, width: u64, mut rows: Vec<str>) {
     rows.push("  $range   1–$end/${t.total_columns} cols")
 }
 
-priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
+priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, active: u64, busy: bool, pending: bool, theme: str, mut v: tui.View<TurnEvent>) {
     let t = appearance(theme, v.color_depth())
     b.cols = v.width().to_u64()
     b.rows = v.height().to_u64()
     let env = if p.capabilities.bindings && b.cols >= 58 { std.num.clamp(b.cols / 3, 22, 42) } else { 0u64 }
     let h = std.num.clamp(b.editor.line_count(), 1, std.num.clamp(b.rows / 3, 1, 8))
-    b.page = b.rows.saturating_sub(h + 5)
+    b.page = b.rows.saturating_sub(h + if tabs.is_empty() { 5 } else { 6 })
     let width = std.num.max(1u64, b.cols.saturating_sub(env + 2))
     let lines: Vec<str> = []
+    let offline = b.cells.len() == 0 && b.saved.count > 0
+    if offline {
+        let calls = if b.saved.count == 1 { "1 call" } else { "${b.saved.count} calls" }
+        lines.push("  Saved preview · $calls · F6 full history")
+        lines.push("  Previous session · not re-executed")
+        lines.push("")
+        chat_tail(b.saved.code, width, mut lines)
+        lines.push("")
+        chat_tail(b.saved.output, width, mut lines)
+    } else if b.cells.len() == 0 {
+        if p.capabilities.persistent {
+            lines.push("  No live cells yet")
+            lines.push("")
+            lines.push("  Run a cell below or let the agent start the notebook.")
+            lines.push("  History is saved. Bindings only live in this runtime.")
+        } else {
+            lines.push("  Run a command below. Each command starts fresh.")
+            lines.push("  F6 opens saved commands and output.")
+        }
+    }
     for i in 0..b.cells.len() {
         let c = b.cells.get(i) ?? continue
         lines.push("  ${c.label}")
@@ -77,9 +97,15 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, pending: bool, theme: st
         lines.push("")
     }
     b.offset = std.num.min(b.offset, lines.len().saturating_sub(b.page))
-    let last = lines.len() - b.offset
-    let status = if b.history { "History" } else if !p.capabilities.persistent { "Stateless" } else if b.depth == 0 { "Ready" } else { "Live" }
+    let last = if offline { std.num.min(b.page, lines.len()) } else { lines.len() - b.offset }
+    let status = if b.history { "History" } else if !p.capabilities.persistent { "Stateless" }
+        else if b.evaluated { "Live" } else if b.reads != 0 { "Inspections only" }
+        else if offline { "Saved · offline" } else { "Ready" }
     let cells = if b.depth == 1 { "1 cell" } else { "${b.depth} cells" }
+    let title = "  ${provider_label(p)}  $status"
+    if p.capabilities.persistent && (b.evaluated || b.reads == 0 && !offline) { title.push("  ·  $cells") }
+    if b.reads != 0 { title.push(if b.reads == 1 { "  ·  1 inspection" } else { "  ·  ${b.reads} inspections" }) }
+    else if !p.capabilities.persistent { title.push("  ·  fresh process per command") }
     let hint = if pending { "Running…" }
         else if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if b.confirm { "Pop last cell? Y confirms · files and mutations stay changed" }
@@ -89,8 +115,9 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, pending: bool, theme: st
         else if b.check is .Some(_) { "Checking…" } else { "" }
     b.editor.sync_scroll(std.num.max(1u64, b.cols.saturating_sub(2)).to_u16(), h.to_u16())
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        draw_tabs(tabs, count, active, t, mut v)
         v.row(width: .Fill, background: t.raised) { mut v =>
-            v.text_untrusted("  ${provider_label(p)}  ·  $status  ·  $cells", width: .Fill, foreground: t.title.foreground, bold: true)
+            v.text_untrusted(title, width: .Fill, foreground: t.title.foreground, bold: true)
             if env > 0 { v.text("Environment    ", foreground: t.accent.foreground) }
             if p.capabilities.pop && b.cols >= 32 { v.text(if b.confirm { " Confirm pop " } else { " Pop " }, foreground: if b.depth > 0 { t.accent.foreground } else { t.quiet.foreground }) }
         }
@@ -103,6 +130,11 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, busy: bool, pending: bool, theme: st
             }
             if env > 0 {
                 v.col(width: .Fixed { cells: env.to_u16() }, height: .Fill, background: t.raised, clip: true) { mut v =>
+                    if offline {
+                        v.text("  Saved results only.", foreground: t.quiet.foreground)
+                        v.text("  Bindings do not survive", foreground: t.quiet.foreground)
+                        v.text("  a restart.", foreground: t.quiet.foreground)
+                    }
                     for i in 0..std.num.min(b.bindings.len(), b.page / 2) {
                         let item = b.bindings[i]
                         v.text_untrusted("  ${item[1]}", foreground: t.accent.foreground, bold: true)

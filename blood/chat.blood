@@ -16,6 +16,8 @@ priv struct Chat {
     priv sheets: Vec<Sheet> = []
     priv transcript: Option<ContextView> = .None
     priv processes: ProcessPage = ProcessPage {}
+    priv selected_sheet: Option<u64> = .None
+    priv tabs: Vec<LanguageTab> = []
     priv worksheet: Option<u64> = .None
     priv direct: Option<PendingCell> = .None
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
@@ -79,14 +81,25 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { rustls.
         errdefer release_lane(move saved)
         resume_notebooks(mut saved, d.modes)
         let feed: Vec<str> = []
+        let archive: Vec<SavedSheet> = []
+        for _ in d.modes.modes { archive.push(SavedSheet {}) }
         replay(saved.record.dir, |entry, _| {
             match entry.role {
                 "user" => feed.push("› ${entry.text}")
-                "assistant" | "tool" => feed.push(entry.text.clone())
+                "assistant" => feed.push(entry.text.clone())
+                "tool" => {
+                    feed.push(entry.text.clone())
+                    let tool = historical_tool(entry)
+                    for i in 0..d.modes.modes.len() {
+                        if d.modes.modes[i].name == tool { archive_sheet(mut archive[i], entry); break }
+                    }
+                }
                 _ => ()
             }
             true
         })?
+        ensure_sheets(mut s, d.modes)
+        for i in 0..archive.len() { s.sheets[i].saved = archive[i].clone() }
         if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {
             feed.push("Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
         }
@@ -207,7 +220,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     else if text.starts_with("/code ") {
         let previous = route_name(e.defaults.modes)
         s.notice = switch_mode(mut e, text[6..text.len()].trim()) ?? "Code mode unavailable"
-        if route_name(e.defaults.modes) != previous { s.sheets.clear() }
+        if route_name(e.defaults.modes) != previous { s.sheets.clear(); s.selected_sheet = .None; s.tabs.clear() }
     } else {
         session_command(mut e, mut s, text) catch {
             std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }

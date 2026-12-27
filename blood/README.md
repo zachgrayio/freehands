@@ -378,6 +378,11 @@ real code execution, not a sandbox. The next model turn receives the reference
 harness notice about possible changes, not a made-up model call. F6 toggles
 history, Page Up/Down reads previous cells, and Esc returns to chat. During a
 model turn the sheet is read-only; Ctrl+C interrupts the turn.
+In Auto, switch providers with Alt+1–9, Ctrl+Page Up/Down or the tab bar.
+Drafts stay with each provider. Failed cells keep the original draft; Pop
+requires confirmation and restores bindings only, not files or subprocesses.
+Reopening a session shows the last saved command and output per provider,
+without replaying the commands or recreating any bindings.
 
 [Chat](../docs/images/blood/chat.png) · [Starlark](../docs/images/blood/worksheet.png) ·
 [DuckDB](../docs/images/blood/sql.png) · [Desktop journal](../docs/images/blood/desktop.png).

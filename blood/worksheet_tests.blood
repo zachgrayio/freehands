@@ -68,3 +68,39 @@ test "only a committed evaluation clears the editor; pop and cancellation preser
     finish_user_cell(mut sheet, false, "", false)
     assert sheet.diagnostic.is_empty() && sheet.editor.is_empty()
 }
+
+test "parked tabs keep their own editor and clipped titles stay selectable" {
+    let s = Chat { cwd: "/w", folder: Project { root: "/w", trusted: .Some(false), git: false } }
+    let modes = Route { auto: true, modes: [editor_plugin("ml", ""), editor_plugin("sql", ""), editor_plugin("東京", "")] }
+    ensure_sheets(mut s, modes)
+    s.sheets[2].saved.count = 5
+    assert first_sheet(s) == 2
+    s.sheets[1].reads = 1
+    assert first_sheet(s) == 1
+    s.sheets[0].evaluated = true
+    assert first_sheet(s) == 0
+    assert open_sheet(mut s, modes, "sql") && first_sheet(s) == 1
+    assert visible_tabs(s, modes, 1, 10, 1).is_empty()
+    let tabs = visible_tabs(s, modes, 2, 7, 12)
+    assert tabs.len() == 1 && tabs[0].index == 2 && tabs[0].width == 7
+    let click = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 6, row: 0, mods: 0, sub_x: 128, sub_y: 128 }
+    assert tab_event(tabs, 0, 3, click) == .Some(2)
+    let prev = terminal.Event.Key { code: terminal.KEY_PAGE_UP, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+    assert tab_event(tabs, 0, 3, prev) == .Some(2)
+    let alt = terminal.Event.Key { code: 50, mods: terminal.MOD_ALT, kind: terminal.KEY_PRESS }
+    assert tab_event(tabs, 2, 3, alt) == .Some(1)
+}
+
+test "replay recognizes historical notebook markers and bounds the last preview by characters" {
+    let saved = SavedSheet {}
+    let row = Entry { role: "tool", output: "value\n[cell 1]\r\n" }
+    assert historical_tool(row) == "ocaml"
+    archive_sheet(mut saved, row)
+    row.tool = .Some("starlark")
+    assert historical_tool(row) == "starlark"
+    row.command = "🍎".repeat(513)
+    row.output = "é".repeat(1025)
+    archive_sheet(mut saved, row)
+    assert saved.count == 2 && saved.output == "é".repeat(1024) && saved.code == "🍎".repeat(512)
+    assert historical_tool(Entry { role: "tool", output: "[cell 1]\n\n" }) == "bash"
+}

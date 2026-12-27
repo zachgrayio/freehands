@@ -79,7 +79,8 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
 priv fn draw_chat(e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>) {
     s.width = v.width().to_u64()
     if s.worksheet is .Some(i) {
-        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
+        s.tabs = visible_tabs(s, e.defaults.modes, i, v.width().to_u64(), v.height().to_u64())
+        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.tabs, s.sheets.len(), i, s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
         return
     }
     if s.picker is .Some(picker) { draw_picker(picker, s.sid.is_empty(), s.theme, mut v); return }

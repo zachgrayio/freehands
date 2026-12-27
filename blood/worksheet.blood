@@ -21,6 +21,10 @@ priv struct Sheet {
     priv editor: tui.TextInputState = tui.TextInputState.multiline()
     priv bindings: Vec<Vec<str>> = []
     priv depth: u64 = 0
+    priv saved: SavedSheet = SavedSheet {}
+    priv evaluated: bool = false
+    priv reads: u64 = 0
+    priv failed: bool = false
     priv cells: std.VecDeque<CellPreview> = std.VecDeque.new()
     priv check: Option<u64> = .None
     priv diagnostic: str = ""
@@ -38,8 +42,10 @@ priv fn ensure_sheets(mut s: Chat, modes: Route) {
 
 priv fn open_sheet(mut s: Chat, modes: Route, name: str) -> bool {
     ensure_sheets(mut s, modes)
+    let preferred = first_sheet(s)
     for i in 0..modes.modes.len() {
-        if !name.is_empty() && modes.modes[i].name != name { continue }
+        if name.is_empty() && i != preferred || !name.is_empty() && modes.modes[i].name != name { continue }
+        s.selected_sheet = .Some(i)
         s.worksheet = .Some(i)
         s.notice = ""
         return true
@@ -57,9 +63,12 @@ priv fn clipped(text: str, limit: u64) -> str {
 priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
     let isolated = cell.action == .Inspect
     let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(output, 8192), label: "" }
+    if isolated { b.reads += 1 }
+    else { b.evaluated = true; b.failed = cell.reset }
     if cell.reset { b.depth = 0; b.bindings.clear() }
     if cell.completed is .Some(done) {
         if !isolated {
+            b.failed = cell.reset || done.status != 0
             b.depth = done.depth ?? 0
             b.bindings = done.bindings.clone()
         }
@@ -174,6 +183,18 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
 } {
     let p = e.defaults.modes.modes[i].clone()
     let busy = s.started is .Some(_)
+    if tab_event(s.tabs, i, s.sheets.len(), ev) is .Some(next) {
+        if next != i && next < s.sheets.len() {
+            s.sheets[i].confirm = false
+            s.sheets[i].check = .None
+            s.sheets[next].history = s.sheets[i].history
+            s.worksheet = .Some(next)
+            s.selected_sheet = .Some(next)
+            if s.sheets[next].diagnostic.is_empty() { check_sheet(mut e, mut s.sheets[next], e.defaults.modes.modes[next], true) }
+        }
+        return .Redraw
+    }
+    let header = if s.tabs.is_empty() { 0u32 } else { 1u32 }
     let before = s.sheets[i].editor.rev()
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
@@ -219,7 +240,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
     } else if s.sheets[i].confirm {
         if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
             s.sheets[i].confirm = false
-            if !busy && row == 0 && col.to_u64() >= s.sheets[i].cols.saturating_sub(13) { start_user_cell(mut e, mut s, i, true) }
+            if !busy && row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(13) { start_user_cell(mut e, mut s, i, true) }
         } else if ev is .Paste { .. } { s.sheets[i].confirm = false }
         return .Redraw
     } else if !busy && !s.sheets[i].history && ev is .Paste { span } {
@@ -230,7 +251,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
         }
     } else if !busy && !s.sheets[i].history && ev is .Mouse { kind: 0, button: 0, row, col, .. } {
-        if row == 0 && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
+        if row == header && col.to_u64() >= s.sheets[i].cols.saturating_sub(5) && s.sheets[i].cols >= 32 && p.capabilities.pop && s.sheets[i].depth > 0 {
             s.sheets[i].confirm = true
         } else if row.to_u64() + 1 == s.sheets[i].rows && col < 10 { start_user_cell(mut e, mut s, i, false) }
     }

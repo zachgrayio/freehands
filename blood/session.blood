@@ -42,6 +42,7 @@ priv struct Entry {
     priv role: str
     priv text: str = ""
     priv command: str = ""
+    priv tool: Option<str> = .None
     priv output: str = ""
     priv images: Vec<str> = []
     priv exit: i32 = 0
