@@ -212,8 +212,10 @@ impl Owner {
                     }
                     // Join acknowledges our own slot immediately. The other owners
                     // can finish the epoch before this batch reaches refresh().
-                    if s.peer.others.len() + 1 != usize::from(roster.count) {
-                        s.peer.readers(&roster)?;
+                    if s.peer.others.len() + 1 != usize::from(roster.count)
+                        && !s.peer.current_readers(&roster)?
+                    {
+                        return Ok(None);
                     }
                     let seen = s.peer.observe()?;
                     s.refresh_view()?;

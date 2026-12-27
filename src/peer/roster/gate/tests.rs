@@ -34,6 +34,26 @@ fn simultaneous_joins_require_coverage_of_the_current_roster() -> Result<()> {
 }
 
 #[test]
+fn departing_peer_closes_board_before_reader_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut a = start(dir.path())?;
+    let mut b = start(dir.path())?;
+    let snapshot = a.roster()?;
+    // A broken board with no corresponding departure is still an error.
+    let mut broken = snapshot;
+    broken.members[1].session = *Uuid::new_v4().as_bytes();
+    assert!(a.current_readers(&broken).is_err());
+    assert!(b.leave()?);
+    drop(b);
+    assert!(!a.current_readers(&snapshot)?);
+    assert!(!a.roster()?.ready());
+    assert!(a.reconcile()?);
+    assert!(a.observe()?.others.is_empty());
+    assert!(a.leave()?);
+    Ok(())
+}
+
+#[test]
 fn idle_membership_changes_do_not_invalidate_tool_requests() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();

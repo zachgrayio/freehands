@@ -196,6 +196,38 @@ test "overlapping teardown excludes every opener until the last pinned handle cl
     }
 }
 
+test "departing peer closes board before reader open" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
+        let path = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(path) }
+        let home = std.sys.Fs.resolve(path)?
+        let root = ipc_root(home)
+        std.sys.Fs.make_dir_all(root)?
+        let alias = state_root(root, std.enc.hex_32(std.crypto.sha256(root)))?
+        defer { if alias != root { let _ = try std.sys.Fs.remove(alias) } }
+        let a = open_ports(home, home, repeated(1), std.sys.Env.vars())?
+        defer drop_ports(move a)
+        assert join(mut a)?
+        let snapshot = {
+            let b = open_ports(home, home, repeated(2), std.sys.Env.vars())?
+            defer drop_ports(move b)
+            assert join(mut b)?
+            let snapshot = directory(a)?
+            let broken = snapshot.clone()
+            broken.members[1].session = repeated(3)
+            let result: Option<bool> = try current_views(mut a, broken)
+            assert result is .None
+            depart(b)?
+            snapshot
+        }
+        assert !current_views(mut a, snapshot)?
+        assert !settled(directory(a)?)
+        assert reconcile(mut a)?
+        assert directory(a)?.members.len() == 1
+        depart(a)?
+    }
+}
+
 test "joining and leaving an idle peer revalidates tools but never a fixed workspace guard" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, WriterSys, Iox } {
         let path = fixture_home()?

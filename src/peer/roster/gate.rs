@@ -356,7 +356,9 @@ impl Participant {
     pub fn reconcile(&mut self) -> Result<bool> {
         let r = self.roster()?;
         let i = r.position(self.me.instance)?;
-        self.readers(&r)?;
+        if !self.current_readers(&r)? {
+            return Ok(false);
+        }
         if r.members[i].joining == 1 {
             let Some(gate) = self.try_gate()? else {
                 return Ok(false);
@@ -368,6 +370,17 @@ impl Participant {
         }
         let current = self.roster()?;
         Ok(current.epoch == r.epoch && current.ready())
+    }
+
+    // A peer can publish leave and close its state board between the
+    // roster read and open. Only discard errors for a superseded epoch;
+    // never acknowledge a missing board or skip recovery evidence.
+    fn current_readers(&mut self, r: &Roster) -> Result<bool> {
+        match self.readers(r) {
+            Ok(()) => Ok(true),
+            Err(_) if self.roster()?.epoch != r.epoch => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn readers(&mut self, r: &Roster) -> Result<()> {

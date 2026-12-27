@@ -126,10 +126,22 @@ priv fn settled(r: Directory) -> bool {
     true
 }
 
+/// Opening ports runs outside the gate. A failed open after a departure
+/// invalidates the snapshot, not the owner. Never grant on stale evidence.
+priv fn current_views(mut p: Participant, r: Directory) -> bool needs { Iox } fails { IpcError, WireError, Invalid } {
+    try { rebuild_views(mut p, r)? } catch {
+        e => {
+            if directory(p)?.epoch != r.epoch { return false }
+            fail e
+        }
+    }
+    true
+}
+
 priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { IpcError, WireError, Invalid } {
     let r = directory(p)?
     let i = position(r, p.state.instance)?
-    rebuild_views(mut p, r)?
+    if !current_views(mut p, r)? { return false }
     if r.members[i].membership == .Joining {
         let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return false, _ => ? }
         defer close_writer(move gate)
