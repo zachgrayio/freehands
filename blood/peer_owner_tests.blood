@@ -55,7 +55,7 @@ test "Windows recovery checks both the writer job and the persistent session umb
         assert jobs.len() == 2 && !jobs[0].exclusive && !jobs[1].exclusive
         assert writer_jobs(sid, 0).len() == 1
         if !(std.os.target() is .Windows) { return }
-        let group = new_writers(id)?
+        let group = new_writers(sid, id)?
         defer release_writers(.Some(move group), id)
         let cmd = std.sys.command(std.sys.Env.var_non_empty("COMSPEC") ?? "cmd.exe")
         cmd.args = ["/d", "/c", "set /p held="]
@@ -68,6 +68,13 @@ test "Windows recovery checks both the writer job and the persistent session umb
             assert !quiet(id, sid)? && !quiet(later, sid)?
         }
         assert quiet(id, sid)? && quiet(later, sid)?
+        // Sequential Git operations have no overlap. The nested command
+        // must still admit a second child after all IoChild handles close.
+        {
+            let next = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), jobs)?
+            defer std.sys.IoChild.abort(move next)
+            assert !quiet(id, sid)? && !quiet(later, sid)?
+        }
         {
             let child = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), writer_jobs(sid, 0))?
             defer std.sys.IoChild.abort(move child)

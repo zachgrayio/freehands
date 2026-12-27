@@ -144,13 +144,18 @@ priv fn wide_name(name: str) -> WideName fails { std.sys.IoError } {
 
 priv linear enum WriterGroup {
     Unix(std.SharedReadWriteMap)
-    Windows(u64)
+    Windows { session: u64, command: u64 }
 }
 
-priv fn new_writers(id: u64) -> WriterGroup needs { WriterSys, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn new_writers(sid: std.Uuid, id: u64) -> WriterGroup needs { WriterSys, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if std.os.target() is .Windows {
         // Create exclusively once, before admission. All children in this
         // grant join that same command job, even when a wave is bounded.
+        // Reusing a nested job requires the same parent, even if all earlier
+        // child processes have exited. Pin both handles for the full grant.
+        let parent = WriterSys.create(0, wide_name(session_job(sid))?)
+        if parent == 0 { fail std.sys.io(.Denied, session_job(sid)) }
+        errdefer { let _ = WriterSys.close(parent) }
         let name = command_job(id)
         let wide = wide_name(name)?
         WriterSys.clear(0)
@@ -158,7 +163,7 @@ priv fn new_writers(id: u64) -> WriterGroup needs { WriterSys, std.sys.Fs, std.o
         let err = WriterSys.error()
         if job == 0 { fail std.sys.io(.Denied, name) }
         if err == 183 { let _ = WriterSys.close(job); fail std.sys.io(.Invalid, name) }
-        return .Windows(job)
+        return .Windows { session: parent, command: job }
     }
     .Unix(new_mapping("/fh-w-${serial(id)}")?)
 }
@@ -169,7 +174,9 @@ priv fn release_writers(move group: Option<WriterGroup>, id: u64) needs { Writer
             if id != 0 { retire_mapping("/fh-w-${serial(id)}") }
             let _ = try std.SharedReadWriteMap.close(move map)
         }
-        .Some(.Windows(job)) => { if std.os.target() is .Windows { let _ = WriterSys.close(job) } }
+        .Some(.Windows { session, command }) => {
+            if std.os.target() is .Windows { let _ = WriterSys.close(command); let _ = WriterSys.close(session) }
+        }
         .None => ()
     }
 }

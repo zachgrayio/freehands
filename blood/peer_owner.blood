@@ -56,7 +56,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             if id == 0 || ep.peer.state.command != id { fail Invalid.Command }
             match ep.writers {
                 .Some(.Unix(map)) => .Writers(map.handle())
-                .Some(.Windows(_)) => .Writers(std.SharedRwHandle.empty())
+                .Some(.Windows { .. }) => .Writers(std.SharedRwHandle.empty())
                 .None => fail IpcError.Layout
             }
         }
@@ -71,7 +71,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             if ep.peer.state.command != 0 { fail Invalid.Busy }
             let tracked = id >> 56 == TRACKED >> 56
             if tracked {
-                let group = new_writers(id)?
+                let group = new_writers(ep.peer.state.session, id)?
                 release_writers(std.mem.replace(mut ep.writers, .Some(move group)), 0)
             }
             errdefer { if ep.peer.state.command == 0 { release_writers(ep.writers.take(), id) } }

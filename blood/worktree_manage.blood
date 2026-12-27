@@ -122,7 +122,9 @@ priv fn remove_checkout(mut runner: ProjectGit, home: str, main: str, linked: st
     if std.sys.Fs.exists(linked)? { fail provider_error("Git left files at $linked. Check for open files before cleaning up. The branch was kept.") }
     forget_checkout(home, linked) ?? fail provider_error("Worktree removed, but could not clear its trust decision")
     if delete {
-        let _ = project_git(mut runner, main, ["branch", "-d", "--", branch]) ?? fail provider_error("Worktree removed; Git refused safe branch deletion")
+        try { let _ = project_git(mut runner, main, ["branch", "-d", "--", branch])? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, "Worktree removed; Git refused safe branch deletion: $path")
+        }
     }
 }
 
