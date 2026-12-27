@@ -116,3 +116,32 @@ test "worktree fence sees unregistered nodes and survives the returning editor l
         assert alone(prepare(joined)?.0)
     }
 }
+
+test "worktree refusal releases every partial lease and aliases reserve only once" {
+    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let roots: Vec<str> = [std.path.join_in(std.path.host_flavor(), home, "a"), std.path.join_in(std.path.host_flavor(), home, "b")]
+        for path in roots { std.sys.Fs.create_dir(path)? }
+        roots.sort_by(|a, b| std.Ord.cmp(std.enc.hex_32(std.crypto.sha256(a)), std.enc.hex_32(std.crypto.sha256(b))))
+        let second = roots[1]
+        {
+            let owner = acquire_leases(home, [second.clone()])?
+            defer { let _ = try release_leases(move owner) }
+            fence_root(owner, second)?
+            let refused = try {
+                let both = acquire_leases(home, [second.clone(), roots[0].clone()])?
+                release_leases(move both) ?? ()
+                false
+            } catch { _ => true }
+            assert refused
+            let other = acquire_leases(home, [roots[0].clone(), std.path.join(roots[0], ".")])?
+            defer { let _ = try release_leases(move other) }
+            assert grants(other)?.len() == 1
+            fence_root(other, roots[0])?
+        }
+        let all = acquire_leases(home, roots)?
+        defer { let _ = try release_leases(move all, [roots[0].clone()], "merge") }
+        assert grants(all)?.len() == 2
+    }
+}

@@ -9,13 +9,7 @@ priv fn git_policy(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Pro
     cmd.cwd = root.clone()
     cmd.args = ["--no-optional-locks", "-c", "core.fsmonitor=false"]
     for arg in args { cmd.args.push(arg.clone()) }
-    let env: Vec<str> = []
-    for (key, value) in std.sys.Env.vars() {
-        let k = std.text.ascii_upper_str(key)
-        if k.is_empty() || k.contains("=") || k.starts_with("GIT_") || k == "OPENAI_API_KEY" { continue }
-        env.push("$key=$value")
-    }
-    cmd.env = .Some(move env)
+    cmd.env = .Some(git_environment())
     let out = std.sys.run_bytes(cmd, 1 << 20) ?? return .None
     if out.timed_out || out.truncated || out.status != (.Code { code: 0 }) { return .None }
     (try out.stdout.into_str()).ok()
@@ -96,4 +90,14 @@ priv fn worktree_report(home: str, cwd: str) -> str needs { std.sys.Fs, std.os.L
         lines.push("[$name] $root · $state · ${ids.len()} active ${std.text.join(ids, " ")}$suffix")
     }
     "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn git_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        let k = std.text.ascii_upper_str(key)
+        if k.is_empty() || k.contains("=") || k.starts_with("GIT_") || k == "OPENAI_API_KEY" { continue }
+        env.push("$key=$value")
+    }
+    env
 }

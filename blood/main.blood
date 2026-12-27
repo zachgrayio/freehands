@@ -9,6 +9,9 @@ Freehands · Blood preview
   freehands [--gui]                         Browse local sessions
   freehands peer list | context ID | diff ID | say [--to ID] MESSAGE
   freehands worktree [list]                 Show checkout status, open and recent sessions
+  freehands worktree add BRANCH [--base REF]
+  freehands worktree merge [target]
+  freehands worktree rm|finish TARGET [-d]
   freehands sessions [list] [--all] [--limit N]
   freehands sessions export ID [--html] [-o FILE]
   freehands sessions rename ID TITLE        Rename a closed session
@@ -61,6 +64,8 @@ priv struct Options {
     priv mise: bool = false
     priv html: bool = false
     priv mcp: Mcp = .List
+    priv worktree: WorktreeAction = .List
+    priv base: Option<str> = .None
     priv save: bool = false
     priv port: u16 = 0
     priv allow_tool: str = ""
@@ -94,6 +99,11 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
             "--" => {
                 if words.len() != 3 || words[0] != "mcp" || words[1] != "add" || i == args.len() { fail Usage {} }
                 while i < args.len() { tail.push(args[i].clone()); i += 1 }
+            }
+            "--base" => {
+                if i >= args.len() || o.base is .Some(_) || args[i].starts_with("-") { fail Usage {} }
+                o.base = .Some(args[i].clone())
+                i += 1
             }
             "--home" | "--limit" => {
                 if i >= args.len() || args[i] == "" { fail Usage {} }
@@ -139,7 +149,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         o.command = .Peer
         o.peer = freehands.peer.parse_command(words) ?? fail Usage {}
     }
-    else if words == ["worktree"] || words == ["worktree", "list"] { o.command = .Worktrees }
+    else if words[0] == "worktree" { o.command = .Worktrees; o.worktree = parse_worktree(words)? }
     else if words.len() == 2 && words[0] == "notebook" && valid_id(words[1]) {
         o.command = .Notebook
         o.prefix = words[1].clone()
@@ -180,6 +190,7 @@ priv fn parse(args: Vec<str>) -> Options fails { Usage } {
         } else if words.len() != 3 { fail Usage {} }
         o.prefix = words[2].clone()
     } else { fail Usage {} }
+    if o.base is .Some(_) && !(o.worktree is .Add(_)) { fail Usage {} }
     if o.mise && o.command != .AddMode { fail Usage {} }
     if o.yes && o.command != .Remove && o.command != .AddMode && o.command != .InstallMode { fail Usage {} }
     if o.output is .Some(_) && o.command != .Export { fail Usage {} }
@@ -222,7 +233,13 @@ priv fn run(o: Options, home: str) -> u8 needs { freehands.peer.Iox, freehands.p
         return 0
     }
     if o.command == .Worktrees {
-        let _ = std.sys.Stdio.write_out_or_broken_pipe(worktree_report(home, std.sys.Fs.resolve(".")?)?)?
+        let cwd = std.os.physical_path(".") ?? fail provider_error("Missing current directory")
+        let report = match o.worktree {
+            .List => worktree_report(home, cwd)?
+            .Add(branch) => "${add_checkout(home, cwd, branch, o.base)?}\n"
+            .Manage { target, integrate, remove, delete } => manage_checkout(home, cwd, target, integrate, remove, delete)?
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
         return 0
     }
     if o.command == .Mcp {
@@ -290,6 +307,7 @@ pub fn main() -> u8 {
         if !(std.os.target() is .Windows) && args.len() > 0 {
             provide { JobSys, std.sys.ProcSys, std.os.KqueueSys } {
                 let verb = args[0].view_of()
+                if std.bytes.eq(verb, b"--internal-git") { return internal_git(std.os.args()) }
                 if std.bytes.eq(verb, b"--internal-job") { return internal_job(std.os.args()) }
                 if std.bytes.eq(verb, b"--internal-worker") { return internal_worker(std.os.args(), false) }
                 if std.bytes.eq(verb, b"--internal-probe") { return internal_worker(std.os.args(), true) }

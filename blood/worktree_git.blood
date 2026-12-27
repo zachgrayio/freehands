@@ -1,0 +1,79 @@
+/// src/session/undo/git.rs::project_git. Let Git own registration, ref
+/// locking and merge transactions. Never invoke project filters or hooks.
+namespace freehands
+
+priv struct ProjectGit {
+    priv writers: Vec<freehands.peer.Grant>
+    priv slot: u64 = 0
+}
+
+/// POSIX spawn cannot run a pre-exec hook. Start ourselves as the new
+/// session leader. EOF before publication exits without executing Git.
+priv fn internal_git(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+    let go = std.bytes.Bytes.new()
+    if (std.sys.Stdio.read_in_max(mut go, 1) ?? 0) != 1 || go.view_of()[0] != 1 { return 1 }
+    let path = std.sys.which("git", .BinaryOnly) ?? return 1
+    let argv: Vec<str> = ["git"]
+    for i in 1..args.len() { argv.push(args[i].clone()) }
+    std.sys.exec_replace(path, argv, std.sys.Env.snapshot()) ?? return 1
+    1
+}
+
+priv fn launch_git(mut runner: ProjectGit, root: str, move args: Vec<str>) -> std.sys.Output needs {
+    std.sys.Process, std.os.Libc, std.sys.Env,
+} fails { std.sys.IoError } {
+    if runner.writers.is_empty() || runner.slot >= 1024 { fail provider_error("Missing Git writer group") }
+    let windows = std.os.target() is .Windows
+    let cmd = std.sys.command("git")
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 30_000_000_000
+    cmd.env = .Some(git_environment())
+    cmd.args = move args
+    let io = std.sys.SpawnOptions.piped()
+    io.own_group = true
+    let child = if windows {
+        let jobs: Vec<std.sys.WindowsJob> = []
+        for g in runner.writers { for job in freehands.peer.writer_jobs(g.session, g.command) { jobs.push(job.clone()) } }
+        std.sys.spawn_io_in_jobs(cmd, io, jobs)?
+    } else {
+        cmd.program = std.os.self_path() ?? fail provider_error("Missing Freehands executable")
+        cmd.args.insert(0, "--internal-git") ?? fail provider_error("Missing Git arguments")
+        io.detached = true
+        let child = std.sys.spawn_io(cmd, io)?
+        errdefer std.sys.IoChild.abort(move child)
+        for g in runner.writers {
+            freehands.peer.attach(g, runner.slot, child.pid()) ?? fail provider_error("Could not register Git writer")
+        }
+        child.write_all(b"\x01")?
+        move child
+    }
+    runner.slot += 1
+    std.sys.IoChild.close(move child)?
+}
+
+priv fn project_git(mut runner: ProjectGit, root: str, args: Vec<str>) -> str needs {
+    std.sys.Process, std.os.Libc, std.sys.Env,
+} fails { std.sys.IoError } {
+    let options: Vec<str> = []
+    for key in ["core.fsmonitor=false", "core.quotePath=false", "core.hooksPath=/dev/null", "commit.gpgsign=false", "maintenance.auto=false"] {
+        options.push("-c")
+        options.push(key.clone())
+    }
+    // Ask Git itself to include system, global and conditional settings. Only
+    // names are needed: never copy user config values into diagnostics/argv.
+    let names = git_policy(root, ["config", "--includes", "--name-only", "--null", "--list"]) ?? fail provider_error("Cannot read Git configuration")
+    for key in names.split("\0") {
+        let value = if key.starts_with("merge.") && key.ends_with(".driver") { "false" }
+        else if !key.starts_with("filter.") { continue }
+        else if key.ends_with(".required") { "false" }
+        else if key.ends_with(".smudge") || key.ends_with(".clean") || key.ends_with(".process") { "" }
+        else { continue }
+        if key.contains("=") || key.contains("\n") { fail provider_error("Invalid Git config key") }
+        options.push("-c")
+        options.push("$key=$value")
+    }
+    for arg in args { options.push(arg.clone()) }
+    let result = launch_git(mut runner, root, move options)?
+    if result.status != (.Code { code: 0 }) { fail provider_error("git ${args[0]}: ${preview_chars(result.stderr.trim(), 500)}") }
+    result.stdout
+}

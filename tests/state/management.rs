@@ -257,3 +257,98 @@ async fn worktree_report_matches_registered_roots_and_nested_session_locks() -> 
     assert_eq!(report.matches("· dirty · 0 active").count(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn worktree_cli_fences_nested_sessions_and_aborts_conflicting_merges() -> anyhow::Result<()> {
+    use freehands::workspace::{self, worktree::Layout};
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("home");
+    let main = tmp.path().join("main");
+    fs::create_dir_all(&main)?;
+    let git = |root: &Path, args: &[&str]| -> anyhow::Result<String> {
+        Ok(success(
+            Command::new("git").current_dir(root).args(args).output()?,
+        ))
+    };
+    let cli = |root: &Path, args: &[&str]| {
+        Command::new(crate::host::executable())
+            .current_dir(root)
+            .env("FREEHANDS_HOME", &home)
+            .env_remove("OPENAI_API_KEY")
+            .arg("worktree")
+            .args(args)
+            .output()
+    };
+    git(&main, &["init", "-q", "-b", "trunk"])?;
+    for (name, value) in [
+        ("user.name", "Example"),
+        ("user.email", "user@example.org"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&main, &["config", name, value])?;
+    }
+    let main = Layout::discover(&main)?.main;
+    fs::create_dir_all(&home)?;
+    workspace::set_trust(&home, &main, true)?;
+    fs::write(main.join(".gitignore"), "local/\n")?;
+    fs::write(main.join(".worktreeinclude"), "local/*\n!local/skip\n")?;
+    fs::create_dir(main.join("local"))?;
+    fs::write(main.join("local/keep"), [0, 1, 255])?;
+    fs::write(main.join("local/skip"), "not included")?;
+    fs::write(main.join("file"), "base\n")?;
+    git(&main, &["add", "."])?;
+    git(&main, &["commit", "-qm", "base"])?;
+    git(&main, &["tag", "start"])?;
+    for bad in ["HEAD", "trunk", "bad..name", "CON.txt"] {
+        assert!(!cli(&main, &["add", bad])?.status.success(), "{bad}");
+    }
+    fs::write(main.join(".worktreeinclude"), "../escape\n")?;
+    assert!(!cli(&main, &["add", "broken"])?.status.success());
+    assert_eq!(Layout::discover(&main)?.branches()?.len(), 1);
+    assert!(git(&main, &["branch", "--list", "broken"])?.is_empty());
+    git(&main, &["restore", ".worktreeinclude"])?;
+    fs::write(main.join("file"), "main\n")?;
+    git(&main, &["commit", "-qam", "main"])?;
+    let path = success(cli(&main, &["add", "feat/one", "--base", "start"])?);
+    let linked = Path::new(path.trim());
+    assert!(linked.ends_with("feat-one"));
+    assert!(linked.starts_with(main.parent().expect("parent").join("home/worktrees")));
+    assert_eq!(workspace::trust(&home, linked)?, Some(true));
+    assert_eq!(fs::read(linked.join("local/keep"))?, [0, 1, 255]);
+    assert!(!linked.join("local/skip").exists());
+    assert_eq!(fs::read_to_string(linked.join("file"))?, "base\n");
+    assert!(!cli(linked, &["rm", "feat/one"])?.status.success());
+    fs::write(linked.join("file"), "linked\n")?;
+    assert!(!cli(&main, &["finish", "feat/one"])?.status.success());
+    git(linked, &["commit", "-qam", "linked"])?;
+    assert!(!cli(linked, &["merge"])?.status.success());
+    assert!(!main.join(".git/MERGE_HEAD").exists());
+    assert_eq!(fs::read_to_string(main.join("file"))?, "main\n");
+    git(linked, &["restore", "--source=trunk", "file"])?;
+    git(linked, &["commit", "-qam", "resolve"])?;
+    let nested = linked.join("nested");
+    fs::create_dir(&nested)?;
+    let mut live = Session::open(
+        &home,
+        &nested,
+        Mode::Local,
+        "model".into(),
+        "medium".into(),
+        None,
+    )?;
+    live.save().await?;
+    let before = git(&main, &["rev-parse", "HEAD"])?;
+    assert!(!cli(&main, &["finish", "feat/one", "-d"])?.status.success());
+    assert_eq!(git(&main, &["rev-parse", "HEAD"])?, before);
+    drop(live);
+    assert_eq!(
+        success(cli(&main, &["finish", "feat/one", "-d"])?),
+        format!("Merged feat/one into trunk Removed {}\n", linked.display())
+    );
+    assert!(!linked.exists());
+    assert!(git(&main, &["branch", "--list", "feat/one"])?.is_empty());
+    assert_eq!(workspace::trust(&home, linked)?, None);
+    assert_eq!(workspace::trust(&home, &main)?, Some(true));
+    Ok(())
+}
