@@ -329,7 +329,7 @@ def seed(home, cwd, name):
     )
 
 
-def capture(binary, home, cwd, name, width, height, out, endpoint):
+def capture(binary, home, cwd, name, width, height, out, endpoint, *, after_ready=None):
     args = [
         binary,
         "--auth",
@@ -433,6 +433,8 @@ def capture(binary, home, cwd, name, width, height, out, endpoint):
         }.get("resume" if name.startswith("resume_") else name, "Resumed")
         if ready not in "\n".join(screen.display):
             record(ready)
+        if after_ready is not None:
+            return after_ready(master, stream, screen, decode)
         for i, key in enumerate(CASES[name]):
             expected = ""
             if name == "viewer_end" and key == "\x1b[F":

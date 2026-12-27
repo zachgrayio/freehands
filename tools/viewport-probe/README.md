@@ -1,5 +1,37 @@
 # Conversation rendering performance
 
+## Recorded comparison
+
+[Download the paired terminal atlas](../../docs/images/blood/terminal-comparison.zip)
+from the repository (use **Download raw file**), unzip it and open
+`index.html` locally. No server or account is required. Select a state, toggle
+**Stack** for smaller screens, or **Highlight** to inspect differences.
+`frames.csv` has the underlying counts. The archive contains no raw PTY logs.
+
+Linux, Midnight, disposable profiles, host revision `9539ed2`. The same
+94 scenarios ran on each host at each geometry. This is a sample of reachable
+states, not every possible state or a pixel-equivalence test.
+
+| Columns × rows | Identical characters | Identical characters and visible styles | Median cells with visible style differences |
+| --- | ---: | ---: | ---: |
+| 80×24 | 63 / 94 | 19 / 94 | 12.5 |
+| 100×30 | 65 / 94 | 20 / 94 | 9.5 |
+| 140×42 | 63 / 94 | 15 / 94 | 12 |
+
+No values were masked. All three sizes matched text for chat, the slash tray,
+Settings, worktree actions, peer activity and the open process tree. Differences
+include the extra Phosphor Red entry, a long provider label separator,
+compact path truncation, draft checking, elapsed times and frame rates. Text
+matches can still have different cursors, borders and source colors. Some
+visible glyphs (including emoji) also depend on the renderer and system fonts.
+
+Desktop captures, same Midnight profile and 1344×756 window, on software Vulkan:
+
+| Rust | Blood |
+| --- | --- |
+| ![Rust chooser](../../docs/images/blood/rust-chooser.png) | ![Blood chooser](../../docs/images/blood/chooser.png) |
+| ![Rust chat](../../docs/images/blood/rust-chat.png) | ![Blood chat](../../docs/images/blood/midnight.png) |
+
 ## Compare Rust and Blood terminal frames
 
 `compare.py` opens both real binaries on controlling PTYs. It creates disposable
@@ -81,6 +113,51 @@ reconstructs arguments from saved child telemetry. See
 [`cell_processes_tests.blood`](../../blood/cell_processes_tests.blood) and
 `replay_joins_reversed_samples_by_output_file_without_process_arguments` in
 [`terminal.rs`](../../tests/protocol/terminal.rs).
+
+The [worksheet tests](../../blood/worksheet_tests.blood) also exercise folded
+cells, relative SQL hit boxes, separate environment scroll offsets, and a
+1,000-binding filter across 160 warm redraws. The dock retains the sorted rows
+on the interpreter and only copies visible labels. Worksheet and JSON views
+retain token runs across reflow; the lexer stops at the Rust limits of 16 KiB
+per physical line and 128 KiB of preceding source, leaving later text readable.
+The [pinned TUI renderer](https://github.com/zachgrayio/blood/blob/df558167c964c2394d530b4fddb61adf48802b4f/pkg/tui/view.blood#L785)
+can reuse styled single-row rasters, bounded at 32K cells. Its regression test
+checks scroll, text, style, width and pool invalidation. These are guardrails
+against repeat work, not a measured Rust/Blood frame-time comparison.
+
+## Paired input latency
+
+[Raw Linux samples](../../evals/results/viewport-linux-6f37078.csv), commit
+`6f37078`. Use the virtual environment from the capture instructions above.
+The benchmark never submits a prompt. It drives real PTYs, **not** the GPU
+window or a terminal emulator's display loop.
+
+```sh
+bazel build -c opt //src/bin:freehands //:freehands
+/tmp/fh-vt/bin/python tools/viewport-probe/latency.py \
+  bazel-bin/src/bin/freehands bazel-bin/src/bin/freehands-blood.exe > /tmp/fh-keys.csv
+```
+
+Each host resumes the same synthetic conversation with 1, 100 or 1,000 copies
+of a user question and Markdown answer. The terminal is 120×40, Midnight,
+with the Starlark and SQL dock. After readiness and eight warm-up keystrokes,
+we time 160 unique double-width characters, one at a time. The clock starts
+before writing the key and stops when the corresponding UTF-8 glyph arrives
+on the PTY. Echo is off. We verify the character in the decoded lower screen
+outside the timed interval. Four rounds alternate host order (640 samples per
+host and length). Median and nearest-rank p95 in microseconds:
+
+| Saved turns | Rust median | Rust p95 | Blood median | Blood p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 502 | 807 | 289 | 608 |
+| 100 | 539 | 773 | 270 | 528 |
+| 1,000 | 510 | 808 | 286 | 567 |
+
+This checks for history-dependent work in **warm typing**, not first layout,
+scrolling, startup or presentation time. Per-process variation is substantial:
+at 1,000 turns Rust round medians spanned 186–695 µs and Blood 268–299 µs.
+The samples within each process are correlated. Don't treat the pooled ratio
+as a general speedup or impose a timing threshold in CI.
 
 ## Rust reference renderer
 

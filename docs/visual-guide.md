@@ -2,9 +2,9 @@
 
 > This walkthrough illustrates the original Rust host. The [Blood host](../blood/README.md) now builds by default, with the same session and worker protocols and a seventh bundled provider, Blood. The source counts and architecture cards below describe the reference revision.
 
-[![Phosphor Red desktop with workspace sidebar and an expanded SQL cell](images/blood/window.png)](../blood/README.md#interactive-chat-and-notebooks)
+[![Phosphor Red desktop with workspace sidebar, chat and notebook environment](images/blood/window.png)](../blood/README.md#interactive-chat-and-notebooks)
 
-[Terminal chat](images/blood/chat.png) · [Desktop worksheet](images/blood/window-worksheet.png) · [Starlark notebook](images/blood/worksheet.png) · [SQL notebook](images/blood/sql.png)
+[Rust/Blood UI comparisons](../tools/viewport-probe/README.md#recorded-comparison) · [Terminal chat](images/blood/chat.png) · [Command tray](images/blood/slash.png) · [Settings](images/blood/settings.png) · [Desktop worksheet](images/blood/window-worksheet.png) · [Starlark notebook](images/blood/worksheet.png) · [SQL notebook](images/blood/sql.png)
 
 Put the same frontier reasoning model inside two different agent harnesses and you get two completely different agents. The model weights stay stateless—it is the harness around the model that decides how context is shaped, how tools execute, how processes are cleaned up, and whether multiple agents can work in the same checkout without stepping on each other.
 

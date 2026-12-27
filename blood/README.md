@@ -108,11 +108,12 @@ in `OPENAI_API_KEY` for this loopback example:
 
 With no subcommand, Freehands opens terminal chat. Use `--gui` for the
 workspace chooser, or `--gui -c` to continue here. The chooser needs neither
-an API key nor an installed worker. Click a folder to start a session or a
-conversation to open it. F8 focuses the sidebar (type to filter by folder or
+an API key nor an installed worker. Click a folder to collapse or expand it,
+**+** to start a session, or a conversation to open it. F8 focuses the sidebar (type to filter by folder or
 title, ↑/↓ and Enter to select); F9 refreshes the list. Drag the divider to
-resize the sidebar or click it to fold; F8 reopens it. ◆ marks a working
-session, ● an idle local one and Elsewhere an external lock. Ctrl+N creates a session in the active folder. Ctrl+W or `/quit`
+resize the sidebar. Use the toolbar toggle to collapse or reopen it.
+Live sessions show a dot, colored by whether a turn is running. Ctrl+N
+creates a session in the active folder. Ctrl+W or `/quit`
 closes just the current session. Ctrl+Q or closing the window stops all
 sessions, including turns running in the background.
 
@@ -123,9 +124,17 @@ Folder cleanup previews the affected histories before asking for confirmation.
 Removing an empty managed checkout keeps its branch and commits. F7 shows
 or hides leftover folders that no longer have a registered worktree.
 
-The desktop sidebar also opens Chat, Peers, Context, Edits, Trace, Notebook,
-Processes, Settings and Theme. Switching views keeps your unsent question and
-worksheet drafts. Theme changes apply to all sessions in this window.
+The native desktop frame draws the sidebar, Chat / Peers / Context / Edits /
+Trace tabs, palette menu, settings gear and Subprocesses button in Blood’s
+`ui` scene. Only the session content uses the shared terminal grid. Switching
+views keeps your unsent question and worksheet drafts. Theme changes apply
+to all sessions in this window. Type `/` to open suggestions **below** the input;
+`/code` opens a worksheet. The worksheet history and Environment binding
+list respond to the wheel independently.
+
+[Compare with Rust](../tools/viewport-probe/README.md#recorded-comparison) ·
+[Command tray](../docs/images/blood/slash.png) · [Settings](../docs/images/blood/settings.png) ·
+[Desktop theme menu](../docs/images/blood/appearance.png)
 
 Both interfaces use the same dispatcher, session, worksheets,
 rendered grid and keyboard handlers; the window does not run a PTY. Use
