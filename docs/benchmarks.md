@@ -2,6 +2,8 @@
 
 Evaluations comparing Freehands code modes, [Auto](code-modes.md#auto-mode), [peering](peering.md), Python Freehand and Codex CLI 0.178.0. Raw trial CSVs live under [evals/results/](../evals/results/).
 
+[Blood](../code_modes/blood/README.md) is bundled. [Freehands Python](../code_modes/optional/python/README.md) is an optional worker, distinct from Microsoft’s Python Freehand. Both have [single-agent](#single-agent-tasks) and [DABstep](#dabstep) results. The two multi-agent datasets include Blood but not Python. For measurements without a model, see [v0.2.0 worker latency and throughput](code-mode-protocol.md#protocol-benchmarks).
+
 All runs used GPT-6.3-Astra at high reasoning effort with one trial per configuration and task, so these numbers do not measure run-to-run variance.
 
 - **Time** excludes setup and grading.
