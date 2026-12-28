@@ -64,6 +64,13 @@ priv fn concurrent_posts(endpoint: ApiEndpoint, roots: Option<[u8]>) -> bool nee
     let body = r#"{"prompt_cache_key":"warmup","stream":true}"#
     let parts = post_response(pool, target, "warmup", "test-only", body, jobs, mut state, false, roots) ?? return false
     if parts.len() != 1 || field(parts[0].response, "id") != "warmup" { return false }
+    // Simulate the tool deadline explicitly. The next two requests and the
+    // ping acknowledgement have to share this connection: only one accept.
+    let sent = with_plan(pool) { mux =>
+        ping_plan(mut mux)
+        mux.link is .Some(link) && link.h2.ping_pending()
+    }
+    if !sent { return false }
     let task = TestPost { pool: share_plan_pool(pool), url: url.clone(), id: "first" }
     let worker = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, send_concurrent) {
         .Ok(t) => move t
@@ -75,7 +82,9 @@ priv fn concurrent_posts(endpoint: ApiEndpoint, roots: Option<[u8]>) -> bool nee
         }
     }
     let second = send_concurrent(TestPost { pool: share_plan_pool(pool), url, id: "second" })
-    std.sys.Thread.join(move worker) && second
+    let both = std.sys.Thread.join(move worker) && second
+    let ack = with_plan(pool) { mux => mux.link is .Some(link) && !link.h2.ping_pending() }
+    both && ack
 }
 
 test "plan HTTP/2 multiplexes sequential and concurrent responses on one verified connection" {
