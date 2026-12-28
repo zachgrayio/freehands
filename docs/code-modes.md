@@ -76,7 +76,7 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [Python](../code_modes/optional/python/README.md) | `/code python` | Optional via mise. Persistent CPython with native helpers, NumPy and Polars. Browse or export DataFrames and 2-D arrays. | — |
 | [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
 | [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
-| [Blood](../code_modes/blood/README.md) | `/code blood` | Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
+| [Blood](../code_modes/blood/README.md) | `/code blood` | Persistent bytecode VM with typed bindings, a [file and command prelude](../code_modes/blood/README.md#host-helpers) and an embedded standard library. No Pop. | — |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
 **Optional and custom modes:** Freehands also ships [Python](../code_modes/optional/python/README.md), [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.

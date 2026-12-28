@@ -4,6 +4,8 @@ Third-party code, headers, libraries and other materials retain their own
 copyrights and license terms. The Freehands project license does not replace
 those terms. Keep the applicable notices with redistributed copies.
 
+See the [Blood notebook notices](code_modes/blood/NOTICES.md) for Blood and Unicode data.
+
 See the [C++ notebook notices](code_modes/cpp/NOTICES.md) for LLVM, Clang and the bundled platform SDK.
 
 See [JavaScript provider notices](code_modes/javascript/NOTICES.md) for V8, rusty_v8 and Oxc.

@@ -126,17 +126,79 @@ priv fn check(code: str) {
     provide { Bridge } { Bridge.checked(start, end, message) }
 }
 
+/// Ordinary Blood declarations, evaluated once without loading the std store.
+priv const FREEHANDS_PRELUDE: str = r#"
+fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }
+fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }
+fn read_lines(path: str, start: u64, count: u64) -> str { fh_read_lines("$start:$count\x00$path") }
+
+fn fh.argv(args: [str]) -> str {
+    let json = "["
+    for arg in args {
+        if json.len > 1 { std.text.push(mut json, ",") }
+        std.text.push(mut json, fh_quote(arg))
+    }
+    std.text.concat(json, "]")
+}
+fn fh.commands(commands: [[str]]) -> str {
+    let json = "["
+    for cmd in commands {
+        if json.len > 1 { std.text.push(mut json, ",") }
+        std.text.push(mut json, fh.argv(cmd))
+    }
+    std.text.concat(json, "]")
+}
+fn read_many(paths: [str]) -> str { fh_read_many(fh.argv(paths)) }
+fn fh.parallel(commands: [[str]]) -> str { fh_parallel(fh.commands(commands)) }
+
+struct fh.Result { code: i32, output: str }
+// The store-free VM has no numeric casts. Accumulate decimal fields in both
+// widths, keeping the signed value negative to include the full i32 range.
+fn fh.decimal(data: str, mut at: u64) -> (i32, u64) {
+    let signed = 0i32
+    let size = 0u64
+    while std.text.byte(data, at) != 58 {
+        let digit = std.text.byte(data, at) - 48
+        signed *= 10
+        size *= 10
+        for _ in 0..digit { signed -= 1; size += 1 }
+        at += 1
+    }
+    at += 1
+    (signed, size)
+}
+fn fh.result(data: str, mut at: u64) -> fh.Result {
+    let negative = std.text.byte(data, at) == 45
+    if negative { at += 1 }
+    let code = fh.decimal(data, mut at).0
+    let size = fh.decimal(data, mut at).1
+    let output = data[at..at + size].clone()
+    at += size
+    fh.Result { code: if negative { code } else { -code }, output }
+}
+fn fh.parallel_capture(commands: [[str]]) -> buf<fh.Result> {
+    let data = fh_capture(fh.commands(commands))
+    let results = std.buf.new<fh.Result>()
+    let at = 0u64
+    while at < data.len { std.buf.push(mut results, fh.result(data, mut at)) }
+    results
+}
+fn fh.run(cmd: [str]) -> fh.Result { fh.parallel_capture([cmd])[0].clone() }
+"#
+
 priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error } {
     let s = blood.repl.Session.new()?
     let host = Host {}
-    for name in ["read", "fh_field", "fh_write", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
+    for name in [
+        "read", "print", "fh_field", "fh_write", "fh_read_lines", "fh_read_many",
+        "fh_quote", "fh_parallel", "fh_capture", "run", "shell", "capture", "parallel",
+        "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel",
+    ] {
         s.bind_host(name)?
     }
     s.bind_host("count_matches", .Measure)?
     s.bind_host("replace_once", .Edit)?
-    // Only write and spawn_for need a NUL-delimited field for the Rust bridge.
-    let _ = s.eval("fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }")?
-    let _ = s.eval("fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }")?
+    let _ = s.eval(FREEHANDS_PRELUDE)?
     let project = blood.repl.Project {}
     defer project.close()
     let loaded = false

@@ -25,7 +25,7 @@ let answer = double(numbers[1]) + 2
 answer
 ```
 
-The last result is `42`. Top-level bindings and declarations persist together
+The last result is `42`. Use `print(text)` to display intermediate strings. Top-level bindings and declarations persist together
 when the cell succeeds. Use `{ ... }` for temporary locals. A failed cell leaves
 notebook state unchanged but does not undo file writes or commands. Each
 inspection runs in a fresh worker. A timeout, cancellation or reset can discard
@@ -53,28 +53,57 @@ describes the supported language subset.
 These functions run inside guest control flow. They have the user's permissions;
 inspection is a scheduling convention, not a sandbox.
 
+The built-in prelude takes Blood arrays of literal strings. No imports, shell
+quoting or JSON encoding are needed. Use `.clone()` when putting a saved string in
+an array so the notebook retains the original binding.
+
+```blood
+let file = "README.md"
+read_many([file.clone(), "Cargo.toml"])
+fh.parallel([["git", "status", "--short"], ["rg", "-nF", "code mode", file.clone()]])
+```
+
+Save results to work with them in later cells:
+
+```blood
+let checks = fh.parallel_capture([["git", "diff", "--check"], ["git", "diff", "--stat"]])
+if checks[0].code == 0 { checks[1].output } else { checks[0].output }
+```
+
+- `read_many(paths)` prints labeled files in order, including per-file errors.
+  `read_lines(path, 20, 30)` returns up to 30 lines starting at line 20 (1-based).
 - `read(path)` returns UTF-8 text. `write(path, text)` overwrites the file.
   Example: `write("notes.txt", replace_once(read("notes.txt"), "old", "new"))`.
   The pattern must match exactly once, including overlaps.
 - `count_matches(text, pattern)` returns a `u64` count of non-overlapping literal
   matches. Both it and `replace_once` reject empty patterns. They run in
   [native Blood](../../docs/native-blood.md), not through the Rust bridge.
+- `fh.run(["git", "status"])` returns a result with `.code` (signed exit status)
+  and `.output` (combined stdout and stderr). A nonzero exit is a result, not an error.
+- `fh.parallel` prints labeled results in input order, up to eight commands at once.
+  `fh.parallel_capture` returns an indexable buffer of results. Limit each command
+  to 4 MiB and each captured batch to 16 MiB. Printed output is limited to 4 MiB
+  per cell. Keep large values in bindings and display excerpts.
+- An installed `rg` wins. If missing, Blood command helpers use bgrep built into
+  `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
+- In an unpeered live eval without edits, `let id = spawn(fh.argv(["git", "status"]))`
+  returns a string job ID. The default timeout is 120 seconds. Set a timeout with
+  `spawn_for(fh.argv(["git", "status"]), "30")`. `poll(id)` returns the string
+  `"true"` or `"false"`.
+  Collect with `wait(id)` or `await(id)` for JSON text, or stop with `cancel(id)`.
+  The host stops outstanding jobs at turn end.
+
+### String commands (compatibility)
+
 - `run("git status --short")` returns stdout or fails on nonzero exit.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
-  a JSON array, e.g. `run(r#"["git","diff","--","my file.txt"]"#)`.
-- An installed `rg` wins. If missing, Blood command helpers use bgrep built into
-  `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
+  `fh.argv(["git", "diff", "--", "my file.txt"])` to encode the JSON array.
 - `shell(script)` passes a complete script to Bash on Unix or PowerShell on
   Windows without JSON encoding. Like `run`, it returns stdout or fails on a
   nonzero exit. Use it for shell syntax, not for untrusted arguments.
 - `parallel(r#"[["git","status"],["git","diff"]]"#)` returns labeled output.
   `parallel_capture` takes the same JSON text and returns a JSON list of captures.
-- In an unpeered live eval without edits, `let id = spawn("git status")` returns
-  a string job ID. The default timeout is 120 seconds. Set a timeout with
-  `spawn_for("git status", "30")`. `poll(id)` returns the string `"true"` or `"false"`.
-  Collect with `wait(id)` or `await(id)` for JSON text, or stop with `cancel(id)`.
-  The host stops outstanding jobs at turn end.
 
 ## Build and validation
 

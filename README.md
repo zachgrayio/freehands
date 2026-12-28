@@ -138,7 +138,7 @@ All columns cover the 14 tasks completed by every configuration (excluding two t
 
 Interpreters and JIT have overhead, one of the tradeoffs of code mode, but when managed carefully, it's negligible against long API calls.
 
-Persistent code modes keep their runtime resident in memory avoidiing per-call process spawn and compiler startup, and speculative pooling prepares disposable instances where needed while waiting on the model.
+Persistent code modes keep their runtime resident in memory, avoiding per-call process spawn and compiler startup, and speculative pooling prepares disposable instances where needed while waiting on the model.
 
 Wire-protocol medians (`-c opt` release workers, Windows x64, Intel Core i9-14900K):
 

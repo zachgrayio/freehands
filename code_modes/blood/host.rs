@@ -19,11 +19,31 @@ const CAPS: Capabilities = Capabilities {
     diagnostics: true,
 };
 
+// The VM can print repeatedly inside loops. Bound all such writes together
+// and keep room to report a failed cell instead of burying it under output.
+#[derive(Default)]
+struct Printed(Vec<u8>);
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > worker::OUTPUT_LIMIT - self.0.len() {
+            self.0.clear();
+            return Err(io::Error::other("Cell output exceeds 4 MiB"));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Notebook {
     initialized: bool,
     check_only: bool,
     output: Option<File>,
+    printed: Printed,
     env: Vec<(String, String)>,
     bindings: Vec<Binding>,
     buffer: Vec<u8>,
@@ -135,6 +155,34 @@ impl Notebook {
     fn call(&mut self, op: &str, arg: &str) -> Result<String> {
         match op {
             "read" => worker::read_text(arg),
+            "fh_read_lines" => {
+                let (range, path) = arg.split_once('\0').context("Expected range and path")?;
+                let (start, count) = range.split_once(':').context("Expected start:count")?;
+                worker::read_lines(path, start.parse()?, count.parse()?)
+            }
+            "fh_quote" => Ok(serde_json::to_string(arg)?),
+            "fh_read_many" | "fh_parallel" | "print" => {
+                let out = &mut self.printed;
+                match op {
+                    "fh_read_many" => {
+                        worker::read_many(&serde_json::from_str::<Vec<String>>(arg)?, out)?
+                    }
+                    "fh_parallel" => worker::parallel(commands(arg)?, &self.env, out)?,
+                    _ => writeln!(out, "{arg}")?,
+                }
+                Ok(String::new())
+            }
+            "fh_capture" => {
+                // The VM only accepts text callbacks. Length-prefix each output so
+                // the prelude can retain arbitrary text (including NUL) without imports.
+                use std::fmt::Write as _;
+                let mut frames = String::new();
+                for (code, output) in worker::parallel_capture(commands(arg)?, &self.env)? {
+                    write!(frames, "{code}:{}:", output.len())?;
+                    frames.push_str(&output);
+                }
+                Ok(frames)
+            }
             "fh_field" => {
                 ensure!(!arg.contains('\0'), "NUL in path or timeout");
                 Ok(format!("{arg}\0"))
@@ -191,6 +239,8 @@ impl Notebook {
 
     fn finish(&mut self, status: i32, text: &str) -> Result<()> {
         let mut output = self.output.take().context("No active cell")?;
+        output.write_all(&self.printed.0)?;
+        self.printed.0.clear();
         if !text.is_empty() {
             output.write_all(text.as_bytes())?;
             if !text.ends_with('\n') {
