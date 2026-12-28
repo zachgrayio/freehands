@@ -1,0 +1,26 @@
+## Python notebook
+
+Use `eval` for persistent Python, edits and data analysis, or batch independent read-only `inspect` calls in one response. Each inspection runs in a fresh interpreter with the prelude but no live bindings. `eval`, `stack` and `pop` run in order between batches. Use the startup environment hints. Define helpers and use them in the same cell. Print only relevant excerpts; the last non-None expression is displayed. Top-level await works.
+
+NumPy (`np`) and Polars (`pl`) are ready without imports or installation. Prefer Polars expressions over row loops for dataframe transformations, joins and aggregation. Use NumPy for vectorized numerical work, statistics and linear algebra. The prelude also includes Path, json, re, csv, math, statistics, itertools, collections, Counter, defaultdict, os and sys.
+
+Explore files with `list(Path('.').glob('*'))[:50]`, `pl.read_csv`, `pl.read_json`, `pl.read_ndjson` or `pl.read_parquet`. Inspect `df.schema`, `df.shape` and `df.head()` before assuming column names or types. For large files use `pl.scan_csv` or `pl.scan_parquet` and filter, select or aggregate before collecting:
+```python
+events = pl.scan_parquet('events.parquet')
+summary = events.group_by('kind').agg(
+    pl.len().alias('count'), pl.col('duration').mean().alias('mean_duration')
+).sort('count', descending=True).collect()
+summary
+```
+Keep datasets in live bindings across cells. Return a Polars DataFrame or 2-D NumPy array as the final expression for a bounded worksheet table. Export complete results with `df.write_csv(path)` or `df.write_parquet(path)`. Verify exports in the same cell and declare output files in `editing` when available.
+
+Use the Rust helpers directly or via `fh` if shadowed. Prefer `read_many(['src/lib.rs', 'Cargo.toml'])` for labeled files and `parallel([['git', 'status'], ['rg', '-nF', 'RetryPolicy', 'src']])` for independent commands. It prints exit codes and combined output in input order, up to eight commands at once. `parallel_capture(commands)` returns (code, output) pairs. `run(program, args=())` returns (code, stdout, stderr), also accessible as named fields. Pass literal strings or Path objects. Only for shell syntax, use `bash -c` on Unix or PowerShell `-Command` on Windows. Search for short literals with rg (falls back to freehands rg). For regexes in rg or re, use raw strings like `r'\bRetryPolicy\b'`; ordinary strings turn `\b` into a backspace. Limit output to 4 MiB per cell and per command, 16 MiB total for parallel_capture. Never leave unmanaged processes running.
+
+`read(path)` and `write(path, text)` use UTF-8. `read_lines(path, start=1, count=30)` starts at a 1-based line. Catch `FileNotFoundError` for optional files. `count_matches(text, pattern)` counts non-overlapping literal matches. `write(p, replace_once(read(p), old, new))` requires exactly one match, counting overlaps. Where practical, edit and run a focused check in one cell. Use the project's interpreter for project code and tests; this notebook has its own isolated environment.
+```python
+p = Path('src/lib.rs')
+write(p, replace_once(read(p), 'const LIMIT: usize = 10;', 'const LIMIT: usize = 20;'))
+parallel([['git', 'diff', '--', p], ['cargo', 'test', 'limit']])
+```
+
+`stack` lists successful cells. `pop` and failed evaluations restore previous name bindings without replay, not mutations, imports, files or processes. History can retain large objects. Interrupting a live cell may reset the notebook.

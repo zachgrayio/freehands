@@ -82,6 +82,26 @@ class ExecTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.context.cost_usd)
         self.assertEqual(self.context.metadata['transcript_edits'], 1)
 
+    async def test_python_only_stages_cli_and_locked_archive(self):
+        agent = RustAgent(**self.options, tool='python')
+        bundle = self.worker.with_name('python.tar.gz')
+        with patch('evals.harbor.agent.PYTHON_BUNDLE', bundle):
+            with self.assertRaisesRegex(ValueError, 'python_bundle'):
+                await agent.setup(self.env)
+            bundle.symlink_to(self.worker)
+            with self.assertRaisesRegex(ValueError, 'python_bundle'):
+                await agent.setup(self.env)
+            self.assertFalse(self.files)
+            bundle.unlink()
+            bundle.write_bytes(b'locked runtime')
+            self.env.exec.side_effect = [result(), result('freehands 0.1.0'), result()]
+            await agent.setup(self.env)
+        self.assertCountEqual(self.files.values(), [b'production-cli', b'locked runtime'])
+        install, _, check = self.env.exec.call_args_list
+        for option in ('--without-pip', '--no-index', '--require-hashes', '--no-deps'):
+            self.assertIn(option, install.args[0])
+        self.assertTrue(check.args[0].endswith('code_mode check python'))
+
     def stage_cpp_resources(self):
         resources = self.worker.parent / 'clang_resources'
         headers = resources / 'include'
@@ -99,7 +119,7 @@ class ExecTests(IsolatedAsyncioTestCase):
         return headers, licenses
 
     async def test_auto_installs_and_checks_each_real_provider(self):
-        modes = ('bash', 'ocaml', 'javascript', 'starlark', 'cpp', 'sql')
+        modes = ('bash', 'ocaml', 'javascript', 'starlark', 'cpp', 'sql', 'blood')
         agent = RustAgent(**self.options, tool='auto')
         with self.assertRaisesRegex(ValueError, 'Missing bundled manifest'):
             await agent.setup(self.env)

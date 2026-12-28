@@ -47,21 +47,32 @@ pub(super) fn wait_events(pid: i32, deadline: Option<Instant>, control: bool) ->
     let registered = changes.len() - usize::from(!control);
     // Register before testing the interrupt flag. Otherwise a signal
     // between the flag check and kevent could leave an idle worker asleep.
-    // SAFETY: no output events requested; changes remains live throughout.
-    if unsafe {
-        libc::kevent(
-            queue.as_raw_fd(),
-            changes.as_ptr(),
-            registered as _,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    } < 0
-    {
+    let mut filters = &changes[..registered];
+    loop {
+        // SAFETY: no output events requested; filters remains live throughout.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                filters.as_ptr(),
+                filters.len() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        } >= 0
+        {
+            break;
+        }
         let error = io::Error::last_os_error();
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
+        }
+        // Darwin can stop accepting NOTE_EXIT before the child is waitable.
+        // Register the remaining filters and let the WNOWAIT loop below
+        // observe the exit. ESRCH alone is not permission to reap the leader.
+        if error.raw_os_error() == Some(libc::ESRCH) && filters[0].filter == libc::EVFILT_PROC {
+            filters = &filters[1..];
+            continue;
         }
         return Err(io::Error::other(format!(
             "registering exit events: {error}"

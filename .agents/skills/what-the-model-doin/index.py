@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-NOTEBOOKS = {'ocaml', 'javascript', 'starlark', 'cpp', 'sql'}
+NOTEBOOKS = {'ocaml', 'javascript', 'starlark', 'cpp', 'sql', 'python'}
 
 
 def records(path):

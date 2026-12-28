@@ -54,6 +54,15 @@ fn verify(dir: &Path) -> Result<()> {
         "nbb/worker.mjs",
         "nbb/notebook.cljs",
         "nbb/prompt.md",
+        "python/mise.lock",
+        "python/requirements.txt",
+        "python/worker.py",
+        "python/prelude.py",
+        "python/tables.py",
+        #[cfg(windows)]
+        "python/_freehands.pyd",
+        #[cfg(not(windows))]
+        "python/_freehands.so",
     ] {
         ensure!(
             optional.join(file).is_file(),
@@ -126,7 +135,7 @@ fn verify_list(exe: &Path, cwd: &Path) -> Result<()> {
     let mut expected: Vec<String> = env!("FH_PROVIDERS").split(',').map(str::to_owned).collect();
     // Optional providers must be discoverable without installing mise or
     // running any unapproved code when verifying an archive.
-    for id in ["babashka", "nbb"] {
+    for id in ["babashka", "nbb", "python"] {
         expected.push(format!("{id} (pending: code_mode install {id})"));
     }
     expected.sort();

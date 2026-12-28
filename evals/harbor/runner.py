@@ -15,7 +15,8 @@ import harbor
 from dotenv import dotenv_values
 from harbor.models.task.task import Task
 
-from ..distribution import CODEX_FILES, digest, distribution_files, installed_binary
+from ..distribution import CODEX_FILES, digest, installed_binary
+from .agent import harbor_files
 from .export import arms_for, extract
 from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 
@@ -71,14 +72,14 @@ def preflight(args, checks=None):
             if digest(HERE / 'selection.json') != checks['selection_sha256']:
                 raise SystemExit('Frozen selection changed')
         check_tasks(args, checks)
-    if not is_dabstep or args.codex:
+    if args.codex:
         for name, expected in CODEX_FILES.items():
             if digest(args.codex / name) != expected:
                 raise SystemExit(f'Wrong Codex distribution: {name}')
         if is_dabstep:
             checks['codex_version'] = '0.178.0'
     try:
-        files = distribution_files(args.binary, args.tool)
+        files = harbor_files(args.binary, args.tool)
     except (OSError, ValueError) as exc:
         raise SystemExit(f'{exc}. Use bazel build -c opt //evals') from exc
     checks.update(tool=args.tool, self_continuation=args.self_continuation,
@@ -87,10 +88,10 @@ def preflight(args, checks=None):
     checks['override_cpus'] = args.override_cpus
     check_helper(args, checks)
     bridge = gateway()
-    comparison = 'vs Codex 0.178.0' if args.codex else ''
+    comparison = ' vs Codex 0.178.0' if args.codex and not checks.get('matrix') else ''
     if is_dabstep:
-        comparison = (comparison + ' on DABstep').strip()
-    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}) {comparison}, Docker bridge {bridge}')
+        comparison += ' on DABstep'
+    print(f'{MODEL} {EFFORT}, Rust self ({args.tool}){comparison}, Docker bridge {bridge}')
     if args.include_python:
         from .pinned_freehand import VERSION
 
@@ -245,7 +246,7 @@ def main():
         '--chatgpt-helper', type=Path, metavar='PATH',
         help='Use a trusted host pilot_plan binary and shared ChatGPT quota instead of an API key',
     )
-    parser.add_argument('--tool', help='Bundled code mode ID (default: ocaml, or sql for DABstep)')
+    parser.add_argument('--tool', help='Freehands code mode ID (default: ocaml, or sql for DABstep)')
     parser.add_argument(
         '--self-continuation', action=argparse.BooleanOptionalAction, default=True,
         help='Reuse the previous SELF response on a live WebSocket (default: enabled)',

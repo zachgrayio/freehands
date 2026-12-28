@@ -84,9 +84,9 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [protocol v1 reference](docs/code-mode-protocol.md).
 
-Freehands also ships optional [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
+Freehands also ships optional [Python](code_modes/optional/python/README.md) (NumPy and Polars), [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
 
 ### Peering
 
@@ -116,7 +116,7 @@ Single-run comparisons with GPT-6.3-Astra (high reasoning effort). Times exclude
 
 ### Code modes vs Codex (14 shared SWE-bench Verified & SWE-Gen Rust completions)
 
-All columns cover the 14 tasks completed by every configuration (excluding two tasks with single-run timeouts or provider refusals; full 16-task outcomes are in [docs/benchmarks.md](docs/benchmarks.md#single-agent-tasks)). Blood, Bash and Codex ran at commit `29ffa7c`; the other five modes come from earlier runs.
+All columns cover the 14 tasks completed by every configuration (excluding two tasks with single-run timeouts or provider refusals; full 16-task outcomes are in [docs/benchmarks.md](docs/benchmarks.md#single-agent-tasks)). Python used the worker at `10da908`; Blood, Bash and Codex ran at `29ffa7c`. The other five modes come from earlier runs.
 
 | Code mode | Pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
@@ -126,10 +126,11 @@ All columns cover the 14 tasks completed by every configuration (excluding two t
 | JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7.29M | $9.72 |
 | C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6.53M | $8.78 |
 | Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6.59M | $8.81 |
-| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6.11M** | **$8.66** |
+| Python | 10/14 (71.4%) | 2228.8 s | 250 | **6.09M** | **$8.17** |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6.11M | $8.66 |
 | Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15.34M | $14.33 |
 
-- **[SQL data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all six configurations passed 8/9 questions; Auto was fastest (**224.1 s** vs 273.7 s for Codex), Blood had the lowest estimated cost (**$0.91** vs $1.43), and Freehands modes cut input tokens by 51–69%.
+- **[Data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all eight configurations passed 8/9 questions. Freehands Python had the lowest total time (**210.9 s**) and estimated cost (**$0.90**). OCaml used the fewest calls (**45**) and SQL the fewest output tokens (**5,428**).
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and cut reasoning tokens by **14–27%** across all five modes (OCaml, C++, Auto, Bash and Blood).
 - **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all eight modes passed 9/10 checks; Blood was fastest (**1149.5 s** vs 1296.5 s for Codex) and OCaml cut input tokens by **54.8%** and estimated cost by **27.5%** vs Codex.
 

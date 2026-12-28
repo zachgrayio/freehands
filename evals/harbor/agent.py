@@ -13,6 +13,20 @@ from harbor.agents.base import AgentCapabilities, BaseAgent
 from ..distribution import distribution_files, installed_binary, providers
 
 
+PYTHON_BUNDLE = Path(__file__).resolve().parents[2] / 'bazel-bin/evals/python.tar.gz'
+
+
+def harbor_files(binary, tool):
+    if tool != 'python':
+        return distribution_files(binary, tool)
+    # An optional provider needs more than the bundled providers' single executable.
+    # Never copy a developer's installed interpreter or site-packages.
+    archive = PYTHON_BUNDLE
+    if not binary.is_file() or not os.access(binary, os.X_OK) or archive.is_symlink() or not archive.is_file():
+        raise ValueError('Expected the Bazel terminal and //evals:python_bundle')
+    return {'freehands': binary.resolve(), 'python.tar.gz': archive}
+
+
 class RustAgent(BaseAgent):
     SUPPORTS_ATIF = False
     capabilities = AgentCapabilities(reasoning_effort=True)
@@ -45,7 +59,7 @@ class RustAgent(BaseAgent):
         return '0.1.0'
 
     async def setup(self, environment):
-        files = distribution_files(installed_binary(), self.tool)
+        files = harbor_files(installed_binary(), self.tool)
         commands = [f'install -d -m755 {self.bin_dir}/code_modes']
         for name, path in files.items():
             tmp = f'/tmp/freehands-{uuid4().hex}'
@@ -59,6 +73,16 @@ class RustAgent(BaseAgent):
                 commands.append(f'tar xf {tmp} -C {self.bin_dir} && rm {tmp}')
                 continue
             await environment.upload_file(path, tmp)
+            if name == 'python.tar.gz':
+                # Like mise, install into a fresh venv at its final location, before metering.
+                commands.extend([
+                    f'cd {self.bin_dir}', f'tar xzf {tmp}', f'rm {tmp}',
+                    'runtime/bin/python3 -I -m venv --without-pip venv',
+                    'runtime/bin/python3 -I -m pip --isolated --disable-pip-version-check --python venv/bin/python '
+                    'install --no-input --no-index --find-links wheels --no-deps --only-binary=:all: '
+                    '--require-hashes -r code_modes/requirements.txt',
+                ])
+                continue
             mode = '644' if name.endswith('.toml') else '755'
             commands.append(f'install -m{mode} {tmp} {self.bin_dir}/{name} && rm {tmp}')
         result = await environment.exec(' && '.join(commands), user='root')

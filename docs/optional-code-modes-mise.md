@@ -1,8 +1,8 @@
 # Optional code modes, provider registry & mise
 
-**The seven bundled modes need no mise or extra setup.** Freehands also ships two optional modes—[Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript)—and lets you register your own third-party workers without rebuilding Freehands.
+**The seven bundled modes need no mise or extra setup.** Freehands also ships three optional modes—[Python](../code_modes/optional/python/README.md) (NumPy and Polars), [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript)—and lets you register your own third-party workers without rebuilding Freehands.
 
-> **Trust boundary:** Workers run as your user without a sandbox, and approving a mise install downloads locked tools and runs the worker handshake as your user. Review any third-party worker, launcher, and `mise.toml`/`mise.lock` first, and keep providers outside workspaces the agent edits.
+> **Trust boundary:** Workers run as your user without a sandbox, and approving a mise install downloads locked tools and runs the worker handshake as your user. Review any third-party worker, launcher, and locks (including Python's `requirements.txt`) first, and keep providers outside workspaces the agent edits.
 
 ---
 
@@ -17,7 +17,7 @@ Lookup locations, in precedence order (top wins):
 | 1 | `<exe_dir>/code_modes/` | **Bundled modes** shipped with Freehands. Cannot be shadowed by user registrations. |
 | 2 | `$FREEHANDS_HOME/code_modes/<name>/` | **User drop-in provider** (`plugin.toml` + worker files; default home `~/.freehands`). Folder name must match `name` in `plugin.toml`. Takes precedence over shipped optional definitions with the same ID. |
 | 3 | `$FREEHANDS_HOME/code_modes/<name>.toml` | **Managed registration** written by `code_mode add` or `code_mode install`. Stores resolved absolute paths only; original worker files stay in place. |
-| 4 | `<exe_dir>/optional_code_modes/<name>/` | **Shipped optional modes** (`babashka`, `nbb`). Discoverable as *pending*; never enabled in Auto or run without explicit approval. |
+| 4 | `<exe_dir>/optional_code_modes/<name>/` | **Shipped optional modes** (`babashka`, `nbb`, `python`). Discoverable as *pending*; never enabled in Auto or run without explicit approval. |
 
 - A drop-in folder whose `plugin.toml` points directly to an existing executable (no `{tool:NAME}` placeholders) is **immediately ready**—no `add` or `install` step needed.
 - A provider with `mise.toml` and `{tool:NAME}` placeholders stays **pending** until you approve installation, which saves a resolved `<name>.toml` in `$FREEHANDS_HOME/code_modes/`.
@@ -25,17 +25,17 @@ Lookup locations, in precedence order (top wins):
 
 ---
 
-## Enable shipped optional modes (`babashka`, `nbb`)
+## Enable shipped optional modes (`babashka`, `nbb`, `python`)
 
-Install a current [mise](https://mise.jdx.dev/) on `PATH` (tested with 2026.12.16+ for lockfile v5 and native npm locks). Neither mode is downloaded or added to Auto by default.
+Install a current [mise](https://mise.jdx.dev/) on `PATH` (tested with 2026.12.16+ for lockfile v5 and native npm locks). No optional runtime is downloaded or added to Auto by default.
 
-- **Switch this session (`/code`):** Type `/code ` (with a space) or click the mode label in the composer, then pick `/code babashka` or `/code nbb` (marked **Install via mise**). Choose **Yes** to download the locked runtime, run a handshake check, and switch this session. Declining or canceling leaves your current mode and live bindings intact. Switching does not edit `config.json` or Auto.
-- **Enable in Auto (`/settings`):** Open `/settings` (or **Settings** on desktop), check `babashka` and/or `nbb` under `auto_providers`, and choose **Apply**. Freehands prompts separately for each pending provider (**No** is default; **Cancel** or **Esc** stops the active install and returns to your draft without applying it). Already-completed installs remain available and are not reinstalled later.
+- **Switch this session (`/code`):** Type `/code ` (with a space) or click the mode label in the composer, then pick `/code python`, `/code babashka` or `/code nbb` (marked **Install via mise**). Choose **Yes** to download the locked runtime, run a handshake check, and switch this session. Declining or canceling leaves your current mode and live bindings intact. Switching does not edit `config.json` or Auto.
+- **Enable in Auto (`/settings`):** Open `/settings` (or **Settings** on desktop), check the desired providers under `auto_providers`, and choose **Apply**. Freehands prompts separately for each pending provider (**No** is default; **Cancel** or **Esc** stops the active install and returns to your draft without applying it). Already-completed installs remain available and are not reinstalled later.
 - **CLI:**
   ```sh
   freehands code_mode list                # Show installed and pending providers
-  freehands code_mode install babashka    # Or: freehands code_mode install nbb
-  freehands --tool babashka               # Start a session with it
+  freehands code_mode install python      # Or: babashka, nbb
+  freehands --tool python               # Start a session with it
   ```
   For unattended installs, pass `--yes` (`-y`) **only after reviewing the provider**.
 
@@ -43,7 +43,7 @@ Install a current [mise](https://mise.jdx.dev/) on `PATH` (tested with 2026.12.1
 
 ## Add a custom third-party code mode
 
-Start from the [Python starter template](../code_modes/examples/python/README.md) and the [wire protocol v1 reference](code-mode-protocol.md) to build your own worker, or clone an existing trusted provider outside your project workspace.
+Start from the [wire protocol v1 reference](code-mode-protocol.md) to build your own worker, or clone an existing trusted provider outside your project workspace.
 
 ### 1. Choose how to register it
 
@@ -92,8 +92,9 @@ If your custom provider needs a pinned runtime via mise, place `mise.toml` and `
 On approval (`code_mode install my-ruby`, `code_mode add ~/repos/my-ruby`, `/code my-ruby`, or `/settings`), Freehands:
 1. Runs `mise install --locked` in the provider directory (requiring checksums, with hooks/env disabled).
 2. Resolves each `{tool:NAME}` binary via `mise which NAME`.
-3. Runs `freehands code_mode check` in a temporary staging home.
-4. Publishes `$FREEHANDS_HOME/code_modes/<name>.toml` only if the check passes.
+3. For `python_requirements = true` only, creates a private virtual environment and installs hash-locked wheels from the provider’s `requirements.txt` using the resolved Python’s pip.
+4. Runs `freehands code_mode check` in a temporary staging home.
+5. Publishes `$FREEHANDS_HOME/code_modes/<name>.toml` only if the check passes.
 
 See [Author a provider with mise](code-mode-protocol.md#author-a-provider-with-mise) for lockfile generation (`mise lock --platform ...`), launcher argument patterns, and full manifest/protocol rules.
 
@@ -115,5 +116,5 @@ freehands --auto-providers bash,babashka # Override Auto providers for one sessi
 
 `auto_providers` replaces the default list. **Apply** updates a live Auto session between turns unless `--auto-providers` or `FREEHANDS_AUTO_PROVIDERS` pins it; after editing `config.json` by hand, run `/code auto` to reload.
 
-- **Remove:** First deselect the provider in `/settings`, then run `freehands code_mode remove <name>`. This deletes only `$FREEHANDS_HOME/code_modes/<name>.toml`—never your worker files or shared mise tools. A shipped optional mode or drop-in folder left in place becomes pending again; move a drop-in folder out of `code_modes/` to stop discovery.
+- **Remove:** First deselect the provider in `/settings`, then run `freehands code_mode remove <name>`. Close sessions using the provider first. This deletes `$FREEHANDS_HOME/code_modes/<name>.toml` and its Freehands-managed Python environment, if any. It leaves worker files, user-created environments and shared mise tools intact. A shipped optional mode or drop-in folder left in place becomes pending again; move a drop-in folder out of `code_modes/` to stop discovery.
 - **Update:** After moving a registered provider or changing its manifest or locked tools, run `freehands code_mode remove <name>`, re-run `add` or `install`, and restart Freehands.

@@ -870,9 +870,20 @@ async fn start_exec_in(
     }
     if tool == "python" {
         let props = &first["tools"][0]["parameters"]["properties"];
-        assert_eq!(props["action"]["enum"], json!(["eval"]));
+        if instructions.contains("Python notebook") {
+            assert_eq!(
+                props["action"]["enum"],
+                json!(["eval", "inspect", "stack", "pop"])
+            );
+            assert!(
+                instructions.contains("parallel_capture") && instructions.contains("wait(job)")
+            );
+        } else {
+            // Minimal third-party protocol fixture.
+            assert_eq!(props["action"]["enum"], json!(["eval"]));
+            assert!(instructions.contains("Evaluate Python"));
+        }
         assert!(!props.to_string().contains("OCaml"));
-        assert!(first["input"][0].to_string().contains("Evaluate Python"));
     }
     if tool == "ocaml" {
         ensure!(first["input"][0].to_string().contains("await job"));
