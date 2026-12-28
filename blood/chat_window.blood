@@ -13,7 +13,7 @@ priv fn open_window() -> ui.Window needs { ui.WindowHost } fails { std.sys.IoErr
 
 priv struct ChatWindow {
     priv cursor: Option<(bool,u64,u64)> = .None
-    priv textured: bool = false
+    priv placements: Vec<TexturePlacement> = []
     priv chrome: Chrome = Chrome {}
     priv width: f32 = WINDOW_WIDTH
     priv height: f32 = WINDOW_HEIGHT
@@ -202,13 +202,12 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     // Native chrome changes on events. An animation deadline alone need
     // not rebuild the entire GPU scene when the canvas stayed identical.
     let cursor = (rt.grid.cursor_visible,rt.grid.cursor_col,rt.grid.cursor_row)
-    let changed = redraw || tip_changed || w.cursor != .Some(cursor) || !inline.is_empty() || w.textured
+    let changed = redraw || tip_changed || w.cursor != .Some(cursor) || !same_textures(w.placements,inline)
     if !changed {
         for row in 0..rt.grid.rows { if terminal.row_differs(rt.grid,row) { changed = true; break } }
     }
     if changed { scene.invalidate() }
     w.cursor = .Some(cursor)
-    w.textured = !inline.is_empty()
     terminal.commit(mut rt.grid)
     let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
         view.stack("window",ui.Box.fixed(width,height)) { mut view =>
@@ -230,6 +229,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
             if expanded { view.stack("popup",ui.Box.fill()) { mut view => draw_chrome(mut view,popup,faces) } }
         }
     })
+    w.placements = move inline
     let _ = sh.present(mut scene, kind, false)
 }
 

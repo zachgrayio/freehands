@@ -20,11 +20,24 @@ priv struct WindowPicture {
 
 @derive(Copy)
 priv struct TexturePlacement {
+    priv key: TextureKey
     priv handle: ui.ImageId
     priv left: f32
     priv top: f32
     priv width: f32
     priv height: f32
+}
+
+// GPU slots may be reused after release. Compare the source key as well
+// as the assigned handle, order and exact destination rectangle.
+priv fn same_textures(a: Vec<TexturePlacement>, b: Vec<TexturePlacement>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.key != y.key || x.handle != y.handle || x.left != y.left || x.top != y.top || x.width != y.width || x.height != y.height { return false }
+    }
+    true
 }
 
 priv fn source_region(a: Axis, size: u64) -> (u64,u64) {
@@ -61,7 +74,7 @@ priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, tab: WindowTab
             if img.handle.is_none() { return .None }
             img.key = .Some(key)
         }
-        return .Some(TexturePlacement { handle: img.handle, left: p.x.start.to_f32(), top: step+p.y.start.to_f32(), width: p.x.size.to_f32(), height: p.y.size.to_f32() })
+        return .Some(TexturePlacement { key, handle: img.handle, left: p.x.start.to_f32(), top: step+p.y.start.to_f32(), width: p.x.size.to_f32(), height: p.y.size.to_f32() })
     }
     .None
 }
@@ -102,7 +115,7 @@ priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut 
                 active[i] = WindowPicture { key: .Some(key), handle }
             }
             let start = g.top + a.first.saturating_sub(g.first)
-            placements.push(TexturePlacement { handle: active[i].handle, left: (4+g.left).to_f32()*metrics.width,
+            placements.push(TexturePlacement { key, handle: active[i].handle, left: (4+g.left).to_f32()*metrics.width,
                 top: start.to_f32()*metrics.height, width: w.to_f32()/metrics.pixel_ratio, height: height.to_f32()/metrics.pixel_ratio })
         }
     }

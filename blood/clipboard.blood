@@ -11,16 +11,24 @@ priv fn copy_pipe(program: str, args: Vec<str>, data: [u8]) -> bool needs { std.
     (try std.sys.IoChild.close_exit(move child)) is .Ok(.Code { code: 0 })
 }
 
+priv fn clip_payload(text: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    // clip.exe otherwise guesses an OEM encoding for short or non-ASCII input.
+    bytes.push_u16_le(0xfeff)
+    for unit in std.utf16.utf8_to_utf16(text) { bytes.push_u16_le(unit) }
+    bytes
+}
+
 priv fn native_copy(text: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     // Remote sessions must target the user's terminal, not the remote desktop.
     for key in ["SSH_CLIENT","SSH_TTY","SSH_CONNECTION"] { if std.sys.Env.var_non_empty(key) is .Some(_) { return false } }
-    let bytes = std.bytes.Bytes.new()
     if std.os.target() is .Windows {
         let root = std.sys.Env.var_non_empty("SystemRoot") ?? return false
         if !absolute_dir(root) { return false }
-        for unit in std.utf16.utf8_to_utf16(text) { bytes.push_u16_le(unit) }
+        let bytes = clip_payload(text)
         return copy_pipe(child_path(child_path(root,"System32"),"clip.exe"),[],bytes.view_of())
     }
+    let bytes = std.bytes.Bytes.new()
     bytes.push_str(text)
     if std.os.target() is .MacOs { return copy_pipe("/usr/bin/pbcopy",[],bytes.view_of()) }
     if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) && std.sys.which("wl-copy",.BinaryOnly) is .Some(wl) {

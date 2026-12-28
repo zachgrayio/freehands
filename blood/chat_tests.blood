@@ -369,3 +369,21 @@ test "desktop face preferences match the Rust selector" {
     assert desk_font("SYSTEM MONO").is_empty()
     assert desk_font("unknown") == "JetBrainsMono"
 }
+
+
+test "Windows clipboard sends Unicode explicitly, including surrogate pairs" {
+    let bytes = clip_payload("a🧠")
+    assert bytes.view_of() == b"\xff\xfea\x00\x3e\xd8\xe0\xdd"
+}
+
+test "idle scenes reuse images but invalidate on pan, GPU slot reuse and removal" {
+    let key = TextureKey { tab: 1, request: 7, left: 0, top: 0, width: 12, height: 24 }
+    let old: Vec<TexturePlacement> = [TexturePlacement { key, handle: ui.ImageId.none(), left: 0.0, top: 30.0, width: 12.0, height: 24.0 }]
+    let next = old.clone()
+    assert same_textures(old,next)
+    next[0].top = 29.0
+    assert !same_textures(old,next)
+    next[0].top = 30.0
+    next[0].key.request = 8
+    assert !same_textures(old,next) && !same_textures(old,[])
+}
