@@ -359,7 +359,8 @@ priv fn composer_phase(s: Chat, now: u64, endpoint: str) -> str {
         return "Waiting for ${single(url.host)}…"
     }
     // This is a phase label, never the command title, reasoning or output.
-    if !s.feed.running.is_empty() || s.activity == "Recording workspace" { "Waiting" } else { "Thinking" }
+    if !s.feed.running.is_empty() { return tool_phase(s.feed.running.len()) }
+    match s.activity { "Writing" => "Writing", "Recording workspace" => "Waiting", _ => "Thinking" }
 }
 
 priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>, endpoint: str) {

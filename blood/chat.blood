@@ -714,22 +714,24 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
 
 /// Same boundary as the ACP stdout writer. Closing the inbox before joining
 /// the turn releases a producer even when its bounded queue is full.
+@derive(Copy)
+priv enum ChatWake { Terminal(terminal.Waker), Desktop(ui.WindowWaker) }
+
 priv linear struct ChatPump {
     priv input: std.sync.Channel<TurnEvent>
     priv output: std.sync.Sink<TurnEvent>
-    priv waker: terminal.Waker
-    priv window: Option<ui.WindowWaker>
+    priv waker: ChatWake
 }
 
 priv fn pump_chat(move pump: ChatPump) needs { terminal.TermWakeSys, ui.WindowWakeSys } {
-    let ChatPump { input, output, waker, window } = move pump
+    let ChatPump { input, output, waker } = move pump
     defer std.sync.Sink.release(move output)
     defer std.sync.Channel.release(move input)
     defer input.close()
     loop {
         let event = input.recv() ?? break
         if output.send(move event) is .Err(_) { break }
-        if window is .Some(view) { let _ = view.wake() } else { let _ = waker.wake() }
+        match waker { .Desktop(view) => { let _ = view.wake() }, .Terminal(term) => { let _ = term.wake() } }
     }
 }
 
@@ -770,21 +772,21 @@ priv fn close_panel(move panel: ChatPanel) needs { rustls.Native, std.sys.Proces
 }
 
 priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta>, picker: bool, fork: bool,
-    waker: terminal.Waker, window: Option<ui.WindowWaker>) -> ChatPanel needs { ui.WindowWakeSys, terminal.TermWakeSys,
+    waker: ChatWake) -> ChatPanel needs { ui.WindowWakeSys, terminal.TermWakeSys,
     std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native,
 } fails { std.sys.IoError } {
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
-    chat.modified_enter = window is .Some(_) || std.os.target() is .Windows
-    if window is .None { chat.images = console_images() }
+    chat.modified_enter = waker is .Desktop(_) || std.os.target() is .Windows
+    if waker is .Terminal(_) { chat.images = console_images() }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let inbox = std.sync.Channel.new<TurnEvent>(32)
     errdefer std.sync.Channel.release(move inbox)
     let lines = std.sync.Channel.new<TurnEvent>(4)
     let output = lines.sink()
-    let pump = ChatPump { input: move lines, output: inbox.sink(), waker, window }
+    let pump = ChatPump { input: move lines, output: inbox.sink(), waker }
     let handle = match std.sys.Thread.spawn(move pump, std.sys.Thread.Options {}, pump_chat) {
         .Ok(thread) => thread
         .Err(error) => {
@@ -821,7 +823,7 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let (status, sid, final_cwd) = {
-        let panel = start_panel(move defaults, cwd, resume, picker, fork, wake.waker(), .None)?
+        let panel = start_panel(move defaults, cwd, resume, picker, fork, .Terminal(wake.waker()))?
         defer close_panel(move panel)
         rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
         prepare_panel(mut panel)?

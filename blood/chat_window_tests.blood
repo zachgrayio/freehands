@@ -26,8 +26,6 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let scene = ui.Scene.new<u8>(w.width, w.height)
         let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), tui.RunConfig {})
         let rail = desktop_runtime()
-        let wake = terminal.WakeChannel.open()
-        defer terminal.WakeChannel.close(move wake)
         let mode = Plugin { name: "sql", label: "SQL", command: "sql", protocol: 1 }
         let defaults = EditorDefaults {
             home: "/home", options: ExecOptions {}, cfg: std.json.object().finish(),
@@ -43,7 +41,7 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         // present; the popup owns pointer events, including over chat.
         for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
             let right = ui.engine.HostEvent { kind,mods: 0x10000,a: 150*16,b: 192*16,t_ns: 1 }
-            assert window_input(sh,wake.waker(),mut w,mut scene,mut d,right) is .Redraw
+            assert window_input(sh,mut w,mut scene,mut d,right) is .Redraw
         }
         window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
         assert w.chrome.showing && hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
@@ -51,22 +49,22 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         // A mismatched release must never act on another row.
         for (kind,y) in [(ui.engine.EV_DOWN,212i32),(ui.engine.EV_UP,246i32)] {
             let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: y*16,t_ns: 1 }
-            let _ = window_input(sh,wake.waker(),mut w,mut scene,mut d,click)
+            let _ = window_input(sh,mut w,mut scene,mut d,click)
         }
         assert d.nav.menu is .Some(m) && m.form is .None && d.tabs.is_empty_linear()
         for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
             let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: 246*16,t_ns: 1 }
-            let _ = window_input(sh,wake.waker(),mut w,mut scene,mut d,click)
+            let _ = window_input(sh,mut w,mut scene,mut d,click)
         }
         assert d.nav.menu is .Some(m) && m.form == .Some(.Worktree) && !m.visible
         window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
         let outside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN,mods: 0,a: 10*16,b: 10*16,t_ns: 1 }
-        assert window_input(sh,wake.waker(),mut w,mut scene,mut d,outside) is .Redraw && d.nav.menu is .None
+        assert window_input(sh,mut w,mut scene,mut d,outside) is .Redraw && d.nav.menu is .None
         // The plus must not launch anything on press or release. The popup
         // keeps the reviewed folder through background catalog refreshes.
         for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
             let plus = ui.engine.HostEvent { kind,mods: 0,a: 246*16,b: 192*16,t_ns: 1 }
-            assert window_input(sh,wake.waker(),mut w,mut scene,mut d,plus) is .Redraw
+            assert window_input(sh,mut w,mut scene,mut d,plus) is .Redraw
         }
         assert d.tabs.is_empty_linear() && w.chrome.popup
         window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
@@ -80,7 +78,7 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let welcome = false
         for i in 0..rt.grid.rows { if window_row(rt.grid, i).contains("Choose a workspace") { welcome = true } }
         assert welcome && rt.title == "Freehands"
-        let panel = start_panel(defaults.clone(), "/work", .None, false, false, wake.waker(), .None)?
+        let panel = start_panel(defaults.clone(), "/work", .None, false, false, .Desktop(sh.waker()))?
         d.tabs.push_linear(WindowTab { id: 1, panel: move panel })
         desk_focus(mut d, 1)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 1)
@@ -96,14 +94,14 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         tab.panel.app.chat.folder.trusted = .Some(true)
         d.tabs.push_linear(move tab)
         let x = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }
-        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, x) is .Redraw
+        assert window_input(sh, mut w, mut scene, mut d, x) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         std.sys.Stdio.eprintln("editor warning")
         let f5 = terminal.Event.Key { kind: terminal.KEY_PRESS, code: terminal.KEY_F1 + 4, mods: 0 }
-        assert window_dispatch(sh, wake.waker(), mut d, f5, b"", w.rail) is .Redraw
+        assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
         assert window_row(rt.grid, 1).contains("editor warning")
-        assert window_dispatch(sh, wake.waker(), mut d, f5, b"", w.rail) is .Redraw
+        assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         // Check every label, then switch pages at their painted locations. This test
         // has no model endpoint and must never consume the chat draft.
@@ -111,22 +109,22 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         for (x,y,page) in [(58i32,730i32,ChatPage.Processes),(385i32,75i32,ChatPage.Peers),(310i32,75i32,ChatPage.Chat)] {
             for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
                 let click = ui.engine.HostEvent { kind,mods: 0,a: x*16,b: y*16,t_ns: 2 }
-                assert window_input(sh,wake.waker(),mut w,mut scene,mut d,click) is .Redraw
+                assert window_input(sh,mut w,mut scene,mut d,click) is .Redraw
             }
             assert current_page(d.tabs.view_linear()[0].panel.app.chat) == page
         }
-        let _ = desk_action(mut d, .View { id: 1, page: .Chat }, wake.waker(), sh.waker())
+        let _ = desk_action(mut d, .View { id: 1, page: .Chat }, sh.waker())
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
-        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
+        assert window_input(sh, mut w, mut scene, mut d, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
         assert w.font == 16 && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         let resize = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 15360, b: 11200, t_ns: 4 }
-        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, resize) is .Redraw
+        assert window_input(sh, mut w, mut scene, mut d, resize) is .Redraw
         let first = d.tabs.pop_linear()?
         assert open_sheet(mut first.panel.app.chat, first.panel.app.editor.defaults.modes, "sql")
         d.tabs.push_linear(move first)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 5)
         assert rt.cols == 70 && rt.rows == 26 && window_row(rt.grid, 0).contains("SQL")
-        let second = start_panel(move defaults, "/work", .None, false, false, wake.waker(), .None)?
+        let second = start_panel(move defaults, "/work", .None, false, false, .Desktop(sh.waker()))?
         d.tabs.push_linear(WindowTab { id: 2, panel: move second })
         desk_focus(mut d, 2)
         desk_theme(mut d, "light")
@@ -140,10 +138,10 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         assert d.tabs.view_linear()[foreground].panel.app.chat.branch == "" && d.tabs.view_linear()[foreground].panel.app.chat.draft.is_empty()
         // Closing the active tab returns to the chooser, not a different
         // session. Explicit refocus restores its worksheet and draft.
-        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
+        assert window_input(sh, mut w, mut scene, mut d, key) is .Redraw
         assert d.selected is .None && d.nav.browsing && d.tabs.len_linear() == 1 && d.tabs.view_linear()[0].panel.app.chat.worksheet is .Some(_)
         desk_focus(mut d, 1)
-        assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
+        assert window_input(sh, mut w, mut scene, mut d, key) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.worksheet is .None && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
     }
 }

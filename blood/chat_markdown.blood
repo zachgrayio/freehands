@@ -20,7 +20,7 @@ priv struct Ink {
 
 @derive(Copy)
 priv struct InkRange { priv end: u64, priv ink: Ink }
-priv struct Body { priv branches: Vec<u64> = [], priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
+priv struct Body { priv parsed: u64 = 0, priv branches: Vec<u64> = [], priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
 priv struct StyledRow { priv branch: bool = false, priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
@@ -178,6 +178,37 @@ priv fn markdown_table(mut b: Body, mut parser: md.Inlines, text: [u8], columns:
     }
     ink_text(mut b, "\n")
     table_rule(mut b, widths, "└", "┴", "┘")
+}
+
+/// Merge an independently flushed block. Link ids are one-based; zero
+/// denotes unlinked text (or an inline SVG). All text coordinates are bytes.
+priv fn append_block(mut b: Body, move next: Body) {
+    if next.text.is_empty() { return }
+    if !b.text.is_empty() { ink_text(mut b, "\n\n") }
+    let base = b.text.len()
+    let links = b.links.len()
+    b.branches.push(base)
+    b.text.push(next.text)
+    for link in move next.links { b.links.push(move link) }
+    for span in next.spans {
+        let part = span
+        part.end += base
+        if part.ink.link != 0 { part.ink.link += links }
+        b.spans.push(part)
+    }
+    for media in next.media {
+        let item = media
+        item.start += base
+        item.end += base
+        if item.link != 0 { item.link += links }
+        b.media.push(item)
+    }
+    for diagram in move next.diagrams {
+        if b.diagrams.len() >= 8 { break }
+        diagram.start += base
+        diagram.end += base
+        b.diagrams.push(move diagram)
+    }
 }
 
 priv fn markdown_body(source: str, starts: Vec<u64> = []) -> Body {
@@ -381,9 +412,9 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
     }
 }
 
-priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>, clip: u64 = 0xffff) {
+priv fn paint_body(text: str, row: StyledRow, t: tui.Theme, mut v: tui.View<TurnEvent>, clip: u64 = 0xffff, admit: bool = true) {
     let end = if clip == 0xffff { text.len() } else { cell_prefix(text,clip).len() }
-    v.cached_rich(row.row, width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
+    v.cached_rich_slice(row.row, 0, admit, width: .Fill, background: if row.prompt { t.raised } else { t.base }) { mut v =>
         let offset = 0u64
         for part in row.spans {
             let style = ink_style(part.ink,t)

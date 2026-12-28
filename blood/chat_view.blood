@@ -386,7 +386,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                         v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
                             let side = if selected { "│" } else { " " }
                             v.text(side,foreground: t.accent.foreground)
-                            if rich { paint_body(text, styles[styled], t,mut v) }
+                            if rich { paint_body(text, styles[styled], t, mut v,0xffff, !s.feed.cache.jumped) }
                             else { v.text_untrusted(text,width: .Fill,foreground: if selected { t.border } else { color }) }
                             if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1)/2 {
                                 v.text(" ‹ ",foreground: t.accent.foreground,background: t.raised)
@@ -394,11 +394,11 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                         }
                     } else if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1) / 2 {
                         v.row(width: .Fill) { mut v =>
-                            if rich { paint_body(text, styles[styled], t, mut v,document.saturating_sub(3)) }
+                            if rich { paint_body(text, styles[styled], t, mut v,document.saturating_sub(3), !s.feed.cache.jumped) }
                             else { v.text_untrusted(cell_prefix(text,document.saturating_sub(3)), width: .Fill, foreground: color) }
                             v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
                         }
-                    } else if rich { paint_body(text, styles[styled], t, mut v) }
+                    } else if rich { paint_body(text, styles[styled], t, mut v,0xffff, !s.feed.cache.jumped) }
                     else if text.starts_with("── • Resumed · ") {
                         v.rich(width: .Fill) { mut v =>
                             v.span("── ", tui.Style { foreground: t.border })

@@ -6,6 +6,12 @@ priv struct FeedSearch {
     priv query: tui.TextInputState = tui.TextInputState.single_line()
     priv scroll: u64 = 0
     priv count: u64 = 0
+    priv viewport: tui.Viewport = tui.Viewport.new()
+    priv matches: Vec<u64> = []
+    priv needle: str = ""
+    priv width: u64 = 0
+    priv offset: u64 = 0
+    priv rows: Vec<str> = []
     priv cached: Vec<(u64, str)> = []
     priv through: u64 = 0
 }
@@ -121,38 +127,80 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
 /// final answer can still be growing. Re-index it before appending new rows.
 priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>) -> (u64,u64) {
     let q = f.search.take() ?? return (0,0)
-    f.reflow = true
-    reset_flow(mut f)
-    prepare_messages(mut f)
-    rows.clear()
-    f.hits.clear()
-    f.highlight = .None
-    if q.through > f.lines.len() { q.through = 0; q.cached.clear() }
-    let start = q.through.saturating_sub(1)
-    if !q.cached.is_empty() && q.cached[q.cached.len()-1].0 >= start { let _ = try q.cached.pop() }
-    for i in start..f.lines.len() {
-        match f.lines[i] {
-            .Prompt { text, .. } => q.cached.push((i, terminal.sanitize(text).lower()))
-            .Answer { body, .. } if !body.text.is_empty() => q.cached.push((i, body.text.lower()))
-            _ => ()
-        }
-    }
-    q.through = f.lines.len()
     let needle = q.query.text().lower()
-    q.count = 0
-    for (i, key) in q.cached {
-        if !needle.is_empty() && !key.contains(needle) { continue }
-        q.count += 1
-        match f.lines[i] {
-            .Prompt { body, .. } => message_rows(mut f, body, width, i, false, needle, mut rows)
-            .Answer { body, .. } => message_rows(mut f, body, width, i, true, needle, mut rows)
-            _ => ()
+    let changed = q.through != f.lines.len() || !f.dirty_messages.is_empty()
+    let filter = needle != q.needle || q.through > f.lines.len()
+    let rebuild = filter || f.reflow || width != q.width
+    if rebuild { q.viewport.reflow() }
+    if q.through > f.lines.len() { q.through = 0; q.cached.clear() }
+    if changed || filter {
+        let start = if filter { 0u64 } else { q.through.saturating_sub(1) }
+        if changed {
+            prepare_messages(mut f)
+            let i = q.through.saturating_sub(1)
+            q.viewport.invalidate(i)
+            if !q.cached.is_empty() && q.cached[q.cached.len()-1].0 >= i { let _ = try q.cached.pop() }
+            for j in i..f.lines.len() {
+                match f.lines[j] {
+                    .Prompt { text, .. } => q.cached.push((j, terminal.sanitize(text).lower()))
+                    .Answer { body, .. } if !body.text.is_empty() => q.cached.push((j, body.text.lower()))
+                    _ => ()
+                }
+            }
         }
+        if filter { q.matches.clear(); q.viewport.window.reset(); q.scroll = 0; q.offset = 0 }
+        while !q.matches.is_empty() && q.matches[q.matches.len()-1] >= start { let _ = try q.matches.pop() }
+        let i = q.cached.len()
+        while i > 0 && q.cached[i-1].0 >= start { i -= 1 }
+        for j in i..q.cached.len() {
+            let (id,key) = q.cached[j]
+            if needle.is_empty() || key.contains(needle) { q.matches.push(id) }
+        }
+        q.count = q.matches.len()
+        q.through = f.lines.len()
+        q.needle = needle.clone()
     }
-    q.scroll = std.num.min(q.scroll, rows.len().saturating_sub(page))
-    let end = rows.len() - q.scroll
+    f.reflow = false
+    f.cache.searching = true
+    f.cache.measured = 0
+    let vp = std.mem.replace(mut q.viewport,tui.Viewport.new())
+    let win = vp.window
+    if q.scroll == 0xffff_ffff { win.scroll(.First,page.to_u16()) }
+    else if q.scroll == 0 { win.reset() }
+    else { win.scroll(.Lines { delta: q.offset.to_i64()-q.scroll.to_i64() },page.to_u16()) }
+    let old: Option<(u64,u64)> = if vp.visible.is_empty() { .None } else { .Some((vp.visible[0].index,vp.visible[vp.visible.len()-1].index)) }
+    let scratch: Vec<str> = []
+    f.cache.jumped = vp.update_filtered(mut win,q.count,width.to_u16(),page.to_u16(),|index| q.matches[index]) { id =>
+        reset_flow(mut f)
+        scratch.clear()
+        search_message(mut f,id,width,needle,mut scratch)
+        scratch.len()
+    }
+    vp.window = win
+    q.width = width
+    q.scroll = if vp.scrolled() { PINNED_SCROLL } else { 0u64 }
+    q.offset = q.scroll
+    let first = if vp.visible.is_empty() { 0u64 } else { vp.visible[0].cut }
+    if !rebuild && !changed && f.cache.measured == 0 && !vp.visible.is_empty() && old == .Some((vp.visible[0].index,vp.visible[vp.visible.len()-1].index)) {
+        rows = q.rows.clone()
+    } else {
+        reset_flow(mut f)
+        rows.clear()
+        for seg in vp.visible { search_message(mut f,seg.index,width,needle,mut rows) }
+        q.rows = rows.clone()
+    }
+    q.viewport = move vp
     f.search = .Some(q)
-    (end.saturating_sub(page), end)
+    (first,std.num.min(rows.len(),first+page))
+}
+
+priv fn search_message(mut f: ChatFeed, i: u64, width: u64, needle: str, mut rows: Vec<str>) {
+    f.cache.measured += 1
+    match f.lines[i] {
+        .Prompt { body, .. } => message_rows(mut f,body,width,i,false,needle,mut rows)
+        .Answer { body, .. } => message_rows(mut f,body,width,i,true,needle,mut rows)
+        _ => ()
+    }
 }
 
 priv fn draw_search(mut q: FeedSearch, t: tui.Theme, mut v: tui.View<TurnEvent>) {

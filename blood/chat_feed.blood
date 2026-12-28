@@ -59,6 +59,8 @@ priv struct ChatFeed {
     priv reveal_offset: u64 = 0
     priv reveal_end: u64 = 0
     priv jump: Option<u64> = .None
+    priv prompts: Vec<u64> = []
+    priv calls: Vec<u64> = []
     priv turns: Vec<u64> = []
 }
 
@@ -84,6 +86,7 @@ priv fn feed_prompt(mut f: ChatFeed, text: str) {
     feed_finish(mut f)
     f.description = ""
     f.dirty_messages.push(f.lines.len())
+    f.prompts.push(f.lines.len())
     f.lines.push(.Prompt { text: text.clone(), body: Body {} })
 }
 
@@ -123,6 +126,14 @@ priv fn end_stream(mut f: ChatFeed) {
     let rest = std.mem.replace(mut f.stream.partial, "")
     f.stream.block.push(rest)
     if !f.stream.block.is_empty() { flush_stream(mut f) }
+    // One final whole-document parse resolves forward link definitions,
+    // loose lists and other constructs that can cross block boundaries.
+    if f.stream.active && !f.lines.is_empty() {
+        let i = f.lines.len()-1
+        if f.lines[i] is .Answer { .. } {
+            if f.dirty_messages.is_empty() || f.dirty_messages[f.dirty_messages.len()-1] != i { f.dirty_messages.push(i) }
+        }
+    }
     f.stream = MarkdownStream {}
 }
 
@@ -154,11 +165,12 @@ priv fn feed_delta(mut f: ChatFeed, delta: str) {
 priv fn feed_append(mut f: ChatFeed, delta: str, section: bool = false) {
     let last = f.lines.pop() ?? return
     match move last {
-        .Answer { text, starts, .. } => {
+        .Answer { text, starts, body } => {
+            if !section && !delta.trim_view().is_empty() { body = Body {} }
             if section { starts.push(text.len()) }
             text.push(delta)
             if f.dirty_messages.is_empty() || f.dirty_messages[f.dirty_messages.len()-1] != f.lines.len() { f.dirty_messages.push(f.lines.len()) }
-            f.lines.push(.Answer { text, body: Body {}, starts })
+            f.lines.push(.Answer { text, body, starts })
         }
         other => f.lines.push(other)
     }
@@ -188,6 +200,7 @@ priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str, s
     if source.ends_with("\n") { source = source[0..source.len()-1].clone() }
     if source.is_empty() { source = "Details" }
     let index = f.cells.len()
+    f.calls.push(f.lines.len())
     f.lines.push(.Call { index })
     f.cells.push(FeedCell { started, group: f.active, mode: single(mode), title: single(title),
         description: f.description.clone(), label: if user { "You" } else { feed_label(title) }, code: source, expanded: user, classic: user })
@@ -432,21 +445,36 @@ priv fn dirty_from(indices: Vec<u64>, start: u64) -> u64 {
 priv fn prepare_messages(mut f: ChatFeed, from: u64 = 0) {
     let first = dirty_from(f.dirty_messages,from)
     for i in first..f.dirty_messages.len() {
-        let index = f.dirty_messages[i]
-        let old = std.mem.replace(mut f.lines[index], .Help)
-        f.lines[index] = match move old {
-            .Answer { text, starts, .. } => {
-                let body = markdown_body(text,starts)
-                mark_files(mut body, f.project)
-                bind_media(mut f.gallery, mut body, index)
-                .Answer { text, body, starts }
-            }
-            .Prompt { text, .. } => .Prompt { text, body: literal_body(text, f.project) }
-            .Text { text, .. } => .Text { text, body: literal_body(text, f.project) }
-            other => move other
-        }
+        prepare_message(mut f,f.dirty_messages[i])
     }
     f.dirty_messages.truncate(first)
+}
+
+priv fn prepare_message(mut f: ChatFeed, index: u64) {
+    let old = std.mem.replace(mut f.lines[index], .Help)
+    f.lines[index] = match move old {
+        .Answer { text, starts, body } => {
+            let first = 0u64
+            if f.stream.active && index+1 == f.lines.len() && body.parsed > 0 && body.parsed < text.len() {
+                first = body.media.len()
+                for j in dirty_from(starts,body.parsed)..starts.len() {
+                    let end = if j+1 < starts.len() { starts[j+1] } else { text.len() }
+                    let part = markdown_body(text[starts[j]..end])
+                    mark_files(mut part,f.project)
+                    append_block(mut body,move part)
+                }
+            } else {
+                body = markdown_body(text,starts)
+                mark_files(mut body, f.project)
+            }
+            body.parsed = text.len()
+            bind_media(mut f.gallery, mut body, index,first)
+            .Answer { text, body, starts }
+        }
+        .Prompt { text, .. } => .Prompt { text, body: literal_body(text, f.project) }
+        .Text { text, .. } => .Text { text, body: literal_body(text, f.project) }
+        other => move other
+    }
 }
 
 priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
@@ -467,8 +495,12 @@ priv fn reset_flow(mut f: ChatFeed) {
 
 priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mut rows: Vec<str>) {
     prepare_messages(mut f,from)
-    f.cache.measured += f.lines.len()-from
-    for i in from..f.lines.len() {
+    layout_range(mut f, notebook, width, from, f.lines.len(), mut rows)
+}
+
+priv fn layout_range(mut f: ChatFeed, notebook: bool, width: u64, from: u64, until: u64, mut rows: Vec<str>) {
+    f.cache.measured += until-from
+    for i in from..until {
         if i+1 == f.lines.len() { f.cache.tail = rows.len() }
         let start_row = rows.len()
         let line = f.lines[i]
@@ -540,6 +572,17 @@ priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mu
 
 priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
     let tail = total.saturating_sub(page)
+    if f.cache.pinned {
+        let first = std.num.min(f.cache.cut,tail)
+        f.scroll = PINNED_SCROLL
+        f.first = first
+        f.visible = std.num.min(total,page)
+        f.reveal = .None
+        f.reveal_offset = 0
+        f.reveal_end = 0
+        f.reveal_copy = false
+        return (first,first+f.visible)
+    }
     if f.jump.take() is .Some(n) && n > 0 && n <= f.turns.len() { f.scroll = tail.saturating_sub(f.turns[n-1]) }
     if f.reveal_patch.take() is .Some((index,file)) {
         for hit in f.hits {

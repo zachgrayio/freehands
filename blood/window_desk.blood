@@ -99,7 +99,7 @@ priv fn desk_stop(mut d: WindowDesk, id: u64) needs { std.os.Libc, rustls.Native
 }
 
 priv fn desk_open(mut d: WindowDesk, cwd: str, resume: Option<Meta>, picker: bool, fork: bool, initial: bool,
-    waker: terminal.Waker, window: ui.WindowWaker) needs { ui.WindowWakeSys, terminal.TermWakeSys, std.sys.Threads, std.sys.Clock, std.sys.Process,
+    window: ui.WindowWaker) needs { ui.WindowWakeSys, terminal.TermWakeSys, std.sys.Threads, std.sys.Clock, std.sys.Process,
     std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native, std.sys.Random,
 } fails { std.sys.IoError } {
     if !fork && resume is .Some(saved) {
@@ -120,7 +120,7 @@ priv fn desk_open(mut d: WindowDesk, cwd: str, resume: Option<Meta>, picker: boo
     defaults.modes = route(opts, defaults.cfg, registry(defaults.home)?)?
     defaults.modes.peered = opts.peer
     let target: Option<Meta> = if fork && resume is .Some(row) { .Some(fork_session(defaults.home, row)?) } else { resume.clone() }
-    let panel = start_panel(move defaults, cwd, target, picker, fork, waker, .Some(window))?
+    let panel = start_panel(move defaults, cwd, target, picker, fork, .Desktop(window))?
     errdefer close_panel(move panel)
     prepare_panel(mut panel)?
     let id = d.next

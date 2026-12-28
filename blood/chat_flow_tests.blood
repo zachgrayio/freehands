@@ -44,7 +44,8 @@ test "viewport: 1000 pages, resize, warm paint and stream reflow independent of 
     f.scroll = 0xffffffff
     let rows = take_flow(mut f,true,120,40,[])
     let first = feed_viewport(mut f,rows.len(),40)
-    assert f.dirty_messages.is_empty() && rows[first.0] == "page 0" && first.0 == 0
+    assert f.cache.measured <= 80 && !f.dirty_messages.is_empty()
+    assert rows[first.0] == "page 0" && first.0 == 0
     let k = rows.len()
     keep_flow(mut f, move rows, k)
     f.scroll = 0
@@ -118,4 +119,48 @@ test "viewport: revealing a visible task stays local and fits the whole fold bef
     assert f.cache.start == start && f.cache.measured <= 80
     assert f.hits[0].row-top == index && top+20 == end
     assert f.scroll == 3 && end+3 == rows.len()
+}
+
+
+test "anchored history and filtered search only wrap a viewport on distant jumps" {
+    let f = ChatFeed {}
+    for i in 0..4000 { feed_prompt(mut f,"prompt $i"); feed_answer(mut f,"**match** $i") }
+    f.jump = .Some(2010)
+    let rows = take_flow(mut f,true,64,20,[])
+    let (start,_) = feed_viewport(mut f,rows.len(),20)
+    assert rows[start].contains("prompt 2009") && f.cache.measured <= 40
+    let n = rows.len()
+    keep_flow(mut f,move rows,n)
+    f.selected = .Some(3)
+    f.reveal_copy = true
+    rows = take_flow(mut f,true,64,20,[])
+    assert f.highlight is .Some(_) && f.cache.measured <= 40
+    let q = FeedSearch {}
+    q.query.set_text("match")
+    f.search = .Some(q)
+    let (first,last) = search_layout(mut f,64,20,mut rows)
+    assert last-first == 20 && rows[last-1].contains("3999") && f.cache.measured <= 20
+    for _ in 0..20 {
+        let _ = search_layout(mut f,64,20,mut rows)
+        assert f.cache.measured == 0 && rows[last-1].contains("3999")
+    }
+    let filter = f.search.take() ?? fail std.NotFound {}
+    filter.scroll = 0xffff_ffff
+    f.search = .Some(filter)
+    let _ = search_layout(mut f,64,20,mut rows)
+    assert rows[1].contains("match 0") && f.cache.measured <= 20
+}
+
+test "streamed blocks preserve link IDs, image slots and forward references" {
+    let f = ChatFeed {}
+    feed_delta(mut f,"[one](one.md) [later][ref]\n\n")
+    prepare_messages(mut f)
+    feed_delta(mut f,"![two](two.png)\n\n**three**\n\n")
+    prepare_messages(mut f)
+    assert f.gallery.items.len() == 1 && f.gallery.items[0].source == "two.png"
+    assert f.lines[0] is .Answer { body, .. } && body.links == ["one.md","two.png"] && body.branches.len() == 2 && body.media[0].link == 2
+    feed_delta(mut f,"[ref]: /guide\n")
+    end_stream(mut f)
+    prepare_messages(mut f)
+    assert f.lines[0] is .Answer { body, .. } && body.links.contains("/guide")
 }

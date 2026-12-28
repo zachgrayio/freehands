@@ -283,7 +283,7 @@ test "live parallel commands tick inside cached headers and leave descriptions o
     let s = Chat { cwd: "work", folder: Project { root: "work",git: false,trusted: .None } }
     for id in ["a","b"] { feed_start(mut s.feed,id,"Bash","Read file $id","cat $id",.Some(100)) }
     s.activity = tool_phase(s.feed.running.len())
-    assert s.activity == "Running 2 commands" && composer_phase(s,100,"") == "Waiting"
+    assert s.activity == "Running 2 commands" && composer_phase(s,100,"") == "Running 2 commands"
     let banner: Vec<str> = []
     let rows = take_flow(mut s.feed,true,85,18,move banner)
     live_headers(mut s.feed,85,0,rows.len(),100,false,mut rows)
@@ -293,9 +293,13 @@ test "live parallel commands tick inside cached headers and leave descriptions o
     live_headers(mut s.feed,85,0,2,1_040_000_100,false,mut next)
     assert s.feed.cache.measured == 0 && !next[0].contains("⠋") && next[1].ends_with("1.0s")
     feed_complete(mut s.feed,"a","Read file a · exit 0 · 1.1s","first result",.None)
-    assert tool_phase(s.feed.running.len()) == "Running command"
+    assert composer_phase(s,100,"") == "Running command"
     assert !feed_snapshot(mut s.feed,true).contains("first result")
     feed_complete(mut s.feed,"b","Read file b · exit 0 · 1.1s","second result",.None)
+    s.activity = "Writing"
+    assert composer_phase(s,100,"") == "Writing"
+    s.activity = "private tool title"
+    assert composer_phase(s,100,"") == "Thinking"
     s.waiting = .Some(100)
     s.activity = "Thinking"
     append_summary(mut s.summary,"Read")

@@ -55,8 +55,8 @@ priv fn svg_label(info: str) -> bool {
     std.text.eq_ignore_ascii_case(info[0..n], "svg")
 }
 
-priv fn bind_media(mut g: Gallery, mut b: Body, owner: u64) {
-    for j in 0..b.media.len() {
+priv fn bind_media(mut g: Gallery, mut b: Body, owner: u64, first: u64 = 0) {
+    for j in first..b.media.len() {
         let m = b.media[j]
         let key = "$owner/$j"
         let svg = m.link == 0
