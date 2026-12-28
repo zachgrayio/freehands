@@ -40,7 +40,12 @@ priv fn mcp_process(spec: McpServer, cwd: str, vars: Vec<(str,str)>) -> std.sys.
 }
 
 priv fn rpc_result(reply: std.json.Value, id: u64) -> std.json.Value fails { std.sys.IoError } {
-    if field(reply,"jsonrpc") != "2.0" || count(reply,"id") != .Some(id) || reply.get_view("error") is .Some(_) { fail mcp_error() }
+    if field(reply,"jsonrpc") != "2.0" || count(reply,"id") != .Some(id) { fail mcp_error() }
+    if reply.get_view("error") is .Some(err) && !err.is_null() {
+        let code = (err.get_view("code") ?? fail mcp_error()).as_i64() ?? fail mcp_error()
+        let reason = single(clipped(field(err,"message"), 1024))
+        fail provider_error("MCP error $code: $reason")
+    }
     let result = reply.get("result") ?? fail mcp_error()
     if !result.is_object() { fail mcp_error() }
     result
@@ -53,10 +58,44 @@ priv fn mcp_step(end: u64, stop: || -> bool) -> u64 needs { std.sys.Clock } fail
     std.num.min(end-now, INTERRUPT_SLICE)
 }
 
+/// JSON-RPC is bidirectional. A server request can reuse the numeric ID
+/// of our own outstanding call; dispatch method before checking the ID.
+priv fn server_reply(msg: std.json.Value) -> Option<str> fails { std.sys.IoError } {
+    if field(msg,"jsonrpc") != "2.0" { fail mcp_error() }
+    let method = msg.get_view("method") ?? return .None
+    let name = method.as_str() ?? fail mcp_error()
+    let id = msg.get_view("id") ?? return .Some("")
+    if !id.is_str() && id.as_i64() is .None { fail mcp_error() }
+    let response = match name {
+        "ping" => r#""result":{}"#
+        "roots/list" => r#""result":{"roots":[]}"#
+        _ => r#""error":{"code":-32601,"message":"Method not found"}"#
+    }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},$response}")
+}
+
+priv fn mcp_write(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, line: [u8], end: u64, stop: || -> bool) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let at = 0u64
+    while at < line.len() {
+        let slice = mcp_step(end,stop)?
+        match try child.write_some(line[at..line.len()]) {
+            .Ok(n) if n > 0 => at += n
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                match try child.read_stdout_within(mut bytes,std.num.min(slice,2_000_000u64)) {
+                    .Err(std.sys.IoError { kind: .TimedOut, .. }) => ()
+                    .Ok(n) if n > 0 && bytes.len() <= MCP_BYTES => ()
+                    _ => fail mcp_error()
+                }
+            }
+            _ => fail mcp_error()
+        }
+    }
+}
+
 priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: str, id: u64, end: u64, stop: || -> bool) -> std.json.Value needs {
     std.sys.Clock,
 } fails { std.sys.IoError } {
-    child.write_all("$text\n") ?? fail mcp_error()
+    mcp_write(mut child,mut bytes,"$text\n",end,stop)?
     if id == 0 { return .Null }
     let start = 0u64
     loop {
@@ -67,7 +106,10 @@ priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: 
             let reply = std.json.Value.parse_bytes(bytes.view_of()[0..at]) ?? fail mcp_error()
             bytes.consume(at+1)
             start = 0
-            if field(reply,"jsonrpc") == "2.0" && reply.get_view("method") is .Some(_) && reply.get_view("id") is .None { continue }
+            if server_reply(reply)? is .Some(answer) {
+                if !answer.is_empty() { mcp_write(mut child,mut bytes,"$answer\n",end,stop)? }
+                continue
+            }
             return rpc_result(reply,id)?
         }
         start = bytes.len()
@@ -83,13 +125,21 @@ priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: 
 /// notifications. The matching event terminates this call even if the
 /// server keeps streaming. Never replay a POST on a broken connection.
 priv fn mcp_event(mut parser: http.SseParser, bytes: [u8], id: u64) -> Option<std.json.Value> fails { std.sys.IoError } {
+    let replies: Vec<str> = []
+    mcp_events(mut parser,bytes,id,mut replies)?
+}
+
+priv fn mcp_events(mut parser: http.SseParser, bytes: [u8], id: u64, mut replies: Vec<str>) -> Option<std.json.Value> fails { std.sys.IoError } {
     let at = 0u64
     loop {
         let next = parser.step(bytes, mut at) ?? fail mcp_error()
         let ev = next ?? return .None
         if ev.event != "message" || ev.data.is_empty() { continue }
         let reply = std.json.Value.parse(ev.data) ?? fail mcp_error()
-        if field(reply,"jsonrpc") == "2.0" && reply.get_view("method") is .Some(_) && reply.get_view("id") is .None { continue }
+        if server_reply(reply)? is .Some(answer) {
+            if !answer.is_empty() { replies.push(answer) }
+            continue
+        }
         return .Some(rpc_result(reply,id)?)
     }
 }
@@ -98,7 +148,7 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let url = http.parse_url(spec.url) ?? fail mcp_error()
-    if url.scheme == .Http && url.host != "127.0.0.1" && url.host != "localhost" { fail provider_error("Use HTTPS outside loopback") }
+    let _ = mcp_step(end,stop)?
     let headers = "Content-Type: application/json\r\n"
     for (key,value) in spec.headers {
         if key == "mcp-session-id" || key == "mcp-protocol-version" { fail mcp_error() }
@@ -109,7 +159,7 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     let request = http.format_request_head(.Post,url,"application/json, text/event-stream",headers,text.len(),false) ?? fail mcp_error()
     request.push(text)
     let connect_by = std.num.min(end, http.read_deadline(std.sys.Clock.now(),15_000))
-    let wire = connect_transport(url,connect_by,roots) ?? fail mcp_error()
+    let wire = connect_transport(url,connect_by,roots,"http/1.1",true) ?? fail mcp_error()
     defer abort_transport(move wire)
     let _ = mcp_step(end,stop)?
     write_transport(mut wire,request,end) ?? fail mcp_error()
@@ -126,11 +176,16 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     let bytes = std.bytes.Bytes.new()
     if media == "text/event-stream" {
         let parser = http.SseParser { max_line: MCP_BYTES, max_data: MCP_BYTES }
-        while read_reply_body(mut response,mut wire,mut bytes,std.u64.MAX,end,stop) ?? fail mcp_error() {
-            if mcp_event(mut parser,bytes.view_of(),id)? is .Some(data) { return data }
+        loop {
+            let more = read_reply_body(mut response,mut wire,mut bytes,std.u64.MAX,end,stop) ?? fail mcp_error()
+            if !more { bytes.push_str("\n\n") }
+            let replies: Vec<str> = []
+            let result = mcp_events(mut parser,bytes.view_of(),id,mut replies)?
+            for answer in replies { let _ = http_rpc(mut client,spec,answer,0,end,stop,roots)? }
+            if result is .Some(data) { return data }
+            if !more { fail mcp_error() }
             bytes.clear()
         }
-        fail mcp_error()
     }
     if media != "application/json" { fail mcp_error() }
     while read_reply_body(mut response,mut wire,mut bytes,MCP_BYTES,end,stop) ?? fail mcp_error() {}

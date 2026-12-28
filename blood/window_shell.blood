@@ -16,6 +16,7 @@ priv struct Chrome {
     priv hits: Vec<ChromeHit> = []
     priv hidden: Vec<str> = []
     priv pressed: Option<ChromeAction> = .None
+    priv button: u8 = 0
     priv hover: Option<ChromeAction> = .None
     priv rail: f32 = 0.0
     priv top: f32 = 0.0

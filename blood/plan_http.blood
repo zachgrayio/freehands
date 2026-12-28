@@ -29,6 +29,27 @@ priv fn plan_fallback(status: u16, raw: [u8]) -> bool {
     false
 }
 
+/// An upgrade rejection precedes response.create. It cannot be evidence
+/// of a bad transcript. Only an explicit upgrade refusal may select POST.
+priv fn upgrade_error(status: u16, raw: [u8], plan: bool) -> Option<ModelError> needs { std.sys.Clock } {
+    if status == 0 { return .Some(.Connect) }
+    let head = std.text.from_utf8_lossy(raw)
+    let end = head.find("\r\n\r\n") ?? return .Some(.Connect)
+    let body = head[end+4..head.len()]
+    if plan && refresh_reason(status, body) {
+        return .Some(post_rejection(status, 0, body, false))
+    }
+    if plan && plan_fallback(status, raw) { return .None }
+    if status == 429 || status >= 500 && status <= 599 {
+        let after = 0u64
+        for line in head[0..end].clone().split("\r\n") {
+            if line.lower().starts_with("retry-after:") { after = retry_after(line[12..line.len()].trim()) }
+        }
+        return .Some(post_rejection(status, after, body, false))
+    }
+    .Some(.Http { status })
+}
+
 priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> ModelError {
     let text = std.text.from_utf8_lossy(raw)
     if status == 401 { return .Auth { reason: .Unauthorized } }
@@ -45,7 +66,7 @@ priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> M
     }
     if status >= 400 && status < 500 && status != 403 {
         if context_overflow(text) { return .Overflow }
-        if status == 413 && !text.lower().contains("rate limit") && !text.lower().contains("throttl") && !text.lower().contains("too many requests") { return .Overflow }
+        if status == 413 && !text.lower().replace("_", " ").replace("-", " ").contains("rate limit") && !text.lower().contains("throttl") && !text.lower().contains("too many requests") { return .Overflow }
     }
     .Http { status }
 }

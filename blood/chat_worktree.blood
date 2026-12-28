@@ -72,15 +72,17 @@ priv fn parse_checkout(arg: str, sid: str) -> CheckoutRequest fails { std.sys.Io
     }
 }
 
-priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<bool> = .None, memory: Option<Mode> = .None) needs {
+priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<bool> = .None, memory: Option<Mode> = .None, persist_trust: bool = false) needs {
     freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Fs,
     std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let cfg = config(e.defaults.home)?
     let folder = project(dir, cfg)
     let trusted = trust ?? folder.trusted ?? false
-    if trust is .Some(_) {
-        // /trust affects this session, unlike the saved startup decision.
+    if persist_trust {
+        cfg = decide(e.defaults.home, folder.root, trusted)?
+    } else if trust is .Some(_) {
+        // /reset and /mode preserve any session-local decision.
         folder.trusted = trust
         let projects = cfg.get("projects") ?? std.json.object().finish()
         let choice = if trusted { "trusted" } else { "untrusted" }

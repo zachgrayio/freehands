@@ -100,8 +100,13 @@ priv fn advance_git(mut t: GitTracker, repo: Snapshots, end: str, external: bool
     if old.id == next.id {
         if old.merge == next.merge { t.pending = pending; return change }
         if old.merge is .None && next.merge is .Some(other) {
-            let merge = capture_merge(mut change, repo, old.id, other, from, end, external)?
-            t.pending = .Some(merge)
+            // An ambiguous base or unreadable index rules out this hypothesis,
+            // not the command checkpoint. Never retain a partial movement.
+            let candidate = Movement {}
+            if (try capture_merge(mut candidate, repo, old.id, other, from, end, external)).ok() is .Some(merge) {
+                change = candidate
+                t.pending = .Some(merge)
+            }
         } else if pending is .Some(merge) {
             // An abort can reverse the incoming paths without moving HEAD.
             for path in merge.paths { let _ = change.affected.insert(path.clone()) }

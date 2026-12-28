@@ -60,6 +60,7 @@ priv fn interrupted(watch: Option<std.sys.SignalWatcher>) -> bool needs { std.sy
 }
 
 priv fn stopping(jobs: Jobs) -> bool needs { std.sys.Process } {
+    if jobs.editor is .Some(u) && !u.console && u.priority.with_mutex(|mut q: Priority| q.stalled) { return true }
     (jobs.stop is .Some(stop) && stop.is_closed()) || interrupted(jobs.watch)
 }
 
@@ -191,6 +192,14 @@ priv fn end_job(move job: Job) {
     std.sync.Channel.release(move status)
 }
 
+priv fn release_updates(move editor: Option<Updates>) {
+    if move editor is .Some(u) {
+        let Updates { out, priority, .. } = move u
+        std.sync.Shared.release_mutex(move priority)
+        std.sync.Sink.release(move out)
+    }
+}
+
 priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
     let Jobs { inspectors, pending, watch, stop, editor, slots, peering, starting, monitor, .. } = move jobs
     release_feed(move monitor)
@@ -198,11 +207,7 @@ priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
     if move starting is .Some(t) { let _ = std.sys.Thread.join(move t) }
     close_peer(move peering)
     release_slots(move slots)
-    if move editor is .Some(u) {
-        let Updates { out, priority, .. } = move u
-        std.sync.Shared.release_mutex(move priority)
-        std.sync.Sink.release(move out)
-    }
+    release_updates(move editor)
     if move stop is .Some(channel) { std.sync.Channel.release(move channel) }
     for item in pending.view_linear() { item.stop.close() }
     for item in move pending { end_job(move item) }
@@ -213,6 +218,7 @@ priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
 }
 
 priv fn reset_jobs(mut jobs: Jobs, owner: str) {
+    for item in jobs.pending.view_linear() { if item.owner == owner { item.stop.close() } }
     let i = jobs.pending.len_linear()
     while i > 0 {
         i -= 1
@@ -246,7 +252,13 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     let id = jobs.next
     jobs.next += 1
     let job = start_job(id, owner, session, move exe, move cmd, move path) ?? return job_error("Cannot launch job supervisor")
-    let ready = job.status.recv_timeout(deadline.saturating_sub(std.sys.Clock.now()))
+    let ready = loop {
+        if stopping(jobs) { end_job(move job); fail WireError.Interrupted }
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        let result = job.status.recv_timeout(std.num.min(left, INTERRUPT_SLICE))
+        if left > INTERRUPT_SLICE && result is .Err(.Timeout) { continue }
+        break result
+    }
     if !(ready is .Ok(0)) {
         end_job(move job)
         if ready is .Err(.Timeout) { fail WireError.Io { kind: .TimedOut } }
@@ -289,7 +301,7 @@ priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cel
     CensusSys, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
     if jobs.peering.client is .Some(_) || jobs.peering.writers is .Some(_) { return job_error("spawn needs an unpeered eval without edits; use run instead") }
-    if jobs.watch is .None { return job_error("Jobs unavailable in direct notebooks") }
+    if jobs.watch is .None && jobs.stop is .None { return job_error("Jobs unavailable in direct notebooks") }
     let op = field(request, "op")
     if op == "spawn" {
         if cell.action != .Eval || !cell.editing.is_empty() { return job_error("spawn needs an unpeered eval without edits; use run instead") }
@@ -321,8 +333,7 @@ priv fn handle_job(mut jobs: Jobs, owner: str, cwd: str, session: str, cell: Cel
             }
             let path = job.path.clone()
             end_job(jobs.pending.swap_remove(i) ?? fail WireError.Invalid)
-            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20) ?? return job_error("Cannot read job output")
-            let output = preview_output(bytes.into_str_lossy(), path)
+            let output = preview_file(path) ?? return job_error("Cannot read job output")
             return "{\"code\":$code,\"output\":${std.json.encode(output)}}"
         }
     }

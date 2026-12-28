@@ -52,7 +52,7 @@ priv fn parse_drafts(move task: DraftTask) needs { std.sys.Fs, std.sys.Random, s
         let d = latest.with_mutex(|mut value: Option<DraftCheck>| -> Option<DraftCheck> { value.take() }) ?? continue
         if changed.is_closed() { break }
         let status = draft_check(d, root, env, changed) ?? "Draft check unavailable"
-        if changed.len() == 0 && !changed.is_closed() && output.send(.Checked { id: d.id, status }) is .Err(_) { break }
+        if changed.len() == 0 && !changed.is_closed() { let _ = output.try_send(.Checked { id: d.id, status }) }
     }
 }
 

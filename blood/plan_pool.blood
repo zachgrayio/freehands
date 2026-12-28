@@ -10,8 +10,10 @@ priv linear struct PlanPool {
 priv linear struct PlanMux {
     priv generation: u64 = 0
     priv link: Option<PlanLink> = .None
+    priv draining: Vec<PlanLink> = Vec.new_linear<PlanLink>()
 }
 priv linear struct PlanLink {
+    priv generation: u64
     priv authority: str
     priv io: Transport
     priv h2: http.H2Conn
@@ -43,7 +45,8 @@ priv fn close_plan_pool(move pool: PlanPool) needs { rustls.Native, std.sys.Net,
         if move last is .Some(gate) { std.sync.Shared.release(move gate) }
     }
     std.sync.Shared.release_mutex_with(move inner) { move mux =>
-        let PlanMux { link, .. } = move mux
+        let PlanMux { link, draining, .. } = move mux
+        for old in move draining { drop_link(move old) }
         if move link is .Some(c) { drop_link(move c) }
     }
 }
@@ -69,6 +72,25 @@ priv fn with_plan<R>(pool: PlanPool, f: |mut PlanMux| -> R from { f }) -> R {
 
 priv fn put_link(mut mux: PlanMux, move link: PlanLink) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
     if move std.mem.replace(mut mux.link, .Some(move link)) is .Some(old) { drop_link(move old) }
+}
+
+/// A graceful GOAWAY prohibits new submissions, not completion of streams
+/// the server accepted. IDs can be reused by a successor connection.
+priv fn take_generation(mut mux: PlanMux, generation: u64) -> Option<PlanLink> {
+    if mux.generation == generation && mux.link is .Some(_) { return move mux.link.take() }
+    for i in 0..mux.draining.len_linear() {
+        if mux.draining.view_linear()[i].generation == generation {
+            return .Some(mux.draining.swap_remove(i) ?? return .None)
+        }
+    }
+    .None
+}
+
+priv fn return_generation(mut mux: PlanMux, move link: PlanLink) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    if link.h2.draining() {
+        if link.inbox.is_empty() { drop_link(move link) }
+        else { mux.draining.push_linear(move link) }
+    } else { put_link(mut mux, move link) }
 }
 
 /// A peer may have sent GOAWAY or closed its TLS session while no turns
@@ -97,14 +119,15 @@ priv fn open_post(mut mux: PlanMux, url: http.Url, session: str, token: str, siz
     if mux.link is .Some(c) && c.authority != authority { fail ModelError.Connect }
     if move mux.link.take() is .Some(old) {
         if old.inbox.is_empty() && !idle_plan(mut old) { drop_link(move old) }
-        else { put_link(mut mux, move old) }
+        else { return_generation(mut mux, move old) }
     }
     if mux.link is .None {
         let io = connect_transport(url, http.read_deadline(std.sys.Clock.now(), 15_000), roots, "h2")?
         let out = std.bytes.Bytes.new()
         let h2 = http.H2Conn.open(.Client, http.H2Config { mode: .Streaming, max_body: STREAM_LIMIT }, mut out)
         mux.generation += 1
-        put_link(mut mux, PlanLink { authority, io, h2, out })
+        let generation = mux.generation
+        put_link(mut mux, PlanLink { generation, authority, io, h2, out })
     }
     let link = match move mux.link.take() { .Some(c) => move c, .None => fail ModelError.Connect }
     defer put_link(mut mux, move link)
@@ -114,8 +137,7 @@ priv fn open_post(mut mux: PlanMux, url: http.Url, session: str, token: str, siz
 }
 
 priv fn release_post(mut mux: PlanMux, t: PostTicket) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
-    if mux.generation != t.generation { return }
-    let link = match move mux.link.take() { .Some(c) => move c, .None => return }
+    let link = match move take_generation(mut mux, t.generation) { .Some(c) => move c, .None => return }
     for i in 0..link.inbox.len() {
         if link.inbox[i].id != t.id { continue }
         let _ = try link.inbox.swap_remove(i)
@@ -129,7 +151,7 @@ priv fn release_post(mut mux: PlanMux, t: PostTicket) needs { rustls.Native, std
         }
         link.out.clear()
     }
-    put_link(mut mux, move link)
+    return_generation(mut mux, move link)
 }
 
 priv fn dispatch_post(mut link: PlanLink, move event: http.H2StreamEvent) fails { ModelError } {
@@ -160,11 +182,10 @@ priv fn dispatch_post(mut link: PlanLink, move event: http.H2StreamEvent) fails 
 priv fn pump_post(mut mux: PlanMux, t: PostTicket, body: [u8], status: u16, deadline: u64) -> Option<http.H2StreamEvent> needs {
     rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll,
 } fails { ModelError } {
-    if t.generation != mux.generation { fail ModelError.Transport }
-    let link = match move mux.link.take() { .Some(c) => move c, .None => fail ModelError.Transport }
+    let link = match move take_generation(mut mux, t.generation) { .Some(c) => move c, .None => fail ModelError.Transport }
     errdefer drop_link(move link)
     let result = poll_post(mut link, t.id, body, status, deadline)?
-    put_link(mut mux, move link)
+    return_generation(mut mux, move link)
     move result
 }
 

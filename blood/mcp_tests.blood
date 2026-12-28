@@ -68,3 +68,26 @@ test "MCP streamed replies accept fragmented UTF-8 after notifications but never
     assert (try mcp_event(mut parser,raw,10)) is .Err
     assert (try mcp_event(mut parser,b"data: not-json\n\n",9)) is .Err
 }
+
+test "MCP distinguishes server requests from responses even when IDs collide" {
+    let result = std.json.Value.parse(r#"{"jsonrpc":"2.0","id":3,"error":null,"result":{}}"#)?
+    assert rpc_result(result,3)?.is_object()
+    let parser = http.SseParser { max_line: MCP_BYTES, max_data: MCP_BYTES }
+    let replies: Vec<str> = []
+    let frames = "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\ndata: ${std.json.encode(result)}\n"
+    assert mcp_events(mut parser,frames,3,mut replies)? is .None
+    assert replies.len() == 1 && rpc_result(std.json.Value.parse(replies[0])?,3)?.is_object()
+    assert mcp_events(mut parser,b"\n",3,mut replies)? is .Some(_)
+    let roots = server_reply(std.json.Value.parse(r#"{"jsonrpc":"2.0","id":"a","method":"roots/list"}"#)?)? ?? fail Usage {}
+    assert roots.contains("\"roots\":[]") && roots.contains("\"id\":\"a\"")
+}
+
+test "user MCP config rejects ambiguous transports and case folded duplicate headers" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        for bad in [r#"{"command":"  "}"#,r#"{"command":"x","url":"http://localhost/"}"#,r#"{"url":"https://example.org/","headers":{"A":"1","a":"2"}}"#] {
+            std.sys.write_text("/home/config.json","{\"mcp_servers\":{\"s\":$bad}}")?
+            assert (try user_server("/home","s")) is .Err(_)
+        }
+    }
+}

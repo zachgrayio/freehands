@@ -422,3 +422,21 @@ test "Git comparison is one disclosure even when body text resembles a checkpoin
     assert diff.expanded && diff.files.len() == 1 && diff.files[0].expanded
     assert diff.files[0].action is .None && diff.files[0].body.contains("M a +1 -1")
 }
+
+test "an unrestricted command owns its patch even with no advertised paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("solo", "old")?
+        let turn = p.start()?
+        let before = command_boundary(mut turn, [])?
+        p.write("solo", "new")?
+        let diff = verify_command(mut turn, before, [], true)?
+        assert diff.patch.text.contains("solo") && !diff.patch.actions.is_empty()
+        let _ = finish_checkpoint(move turn)?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert plan.steps.len() == 1
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert p.read("solo")? == "old"
+    }
+}

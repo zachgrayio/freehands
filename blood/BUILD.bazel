@@ -94,7 +94,10 @@ blood_build(
         "//conditions:default": "freehands_blood",
     }),
     compiler = ":compiler",
-    mode = "worker",
+    mode = select({
+        ":release": "worker-release",
+        "//conditions:default": "worker",
+    }),
     link_tools = TOOLS,
     crt = WINDOWS_CRT,
     srcs = ["//code_modes/blood:sources"],

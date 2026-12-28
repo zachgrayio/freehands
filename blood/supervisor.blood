@@ -8,6 +8,8 @@ priv struct ChildUsage { priv words: [i64; 18] }
 
 priv extern service JobSys {
     @target(os: "linux")
+    fn parent() -> i32 = "getppid"
+    @target(os: "linux")
     fn subreaper(op: i32, ...flag: u64, a: u64, b: u64, c: u64) -> i32 fails { std.os.Errno } = "prctl"
     @target(os: "linux", os: "macos")
     fn dup2(old: i32, dest: i32) -> i32 fails { std.os.Errno } = "dup2"
@@ -17,11 +19,12 @@ priv extern service JobSys {
 
 priv const CHILDREN: str = "/proc/thread-self/children"
 
-priv fn prepare_job() needs { JobSys, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+priv fn prepare_job() -> std.sys.SignalWatcher needs { JobSys, std.sys.Process, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno, std.sys.IoError } {
     // Never auto-reap: the leader pins its group until the last signal.
     let _ = std.sys.ProcSys.signal(std.os.SIGCHLD, 0)
     let _ = std.sys.ProcSys.signal(std.sys.SIGPIPE, 1)
-    for sig in [1i32, 2i32, 15i32] { let _ = std.sys.ProcSys.signal(sig, 0) }
+    // On Linux a signalfd holds these signals; on Darwin the watcher uses
+    // EVFILT_SIGNAL. WatchedSpawn restores the dispositions in the child.
     let empty = std.sys.SigSet { words: [0; 16] }
     let prior = std.sys.SigSet { words: [0; 16] }
     if std.sys.ProcSys.sigmask(std.sys.SIG_SETMASK, mut empty, mut prior) != 0 { fail std.os.Errno { code: std.os.EINVAL } }
@@ -29,6 +32,15 @@ priv fn prepare_job() needs { JobSys, std.sys.Fs, std.sys.ProcSys } fails { std.
         let _ = JobSys.subreaper(36, 1, 0, 0, 0)? // PR_SET_CHILD_SUBREAPER
         let _ = std.sys.Fs.read_text(CHILDREN) ?? fail std.os.Errno { code: std.os.EINVAL }
     }
+    provide { std.sys.Signals.Live } { std.sys.Signals.open([.Hup, .Int, .Term])? }
+}
+
+priv fn supervisor_stopping(watch: std.sys.SignalWatcher) -> bool needs { std.sys.Process } {
+    provide { std.sys.Signals.Live } { (std.sys.Signals.try_recv(watch) ?? return true) is .Some(_) }
+}
+
+priv fn release_supervisor(move watch: std.sys.SignalWatcher) needs { std.sys.Process } {
+    provide { std.sys.Signals.Live } { std.sys.Signals.close(move watch) ?? () }
 }
 
 priv fn job_signal(target: i32, sig: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
@@ -37,7 +49,7 @@ priv fn job_signal(target: i32, sig: i32) needs { std.sys.ProcSys } fails { std.
     }
 }
 
-priv fn reap_adopted() needs { std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+priv fn reap_adopted() needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
     let status = std.sys.SpawnStatus { value: 0 }
     while std.os.linux() {
         let reaped = try { std.sys.ProcSys.wait(-1, mut status, std.sys.WNOHANG)? } catch {
@@ -55,6 +67,7 @@ priv fn reap_adopted() needs { std.sys.Fs, std.sys.ProcSys } fails { std.os.Errn
             let id = std.num.parse_u64(word) ?? fail std.os.Errno { code: std.os.EINVAL }
             if id > 1 && id <= 2147483647 { job_signal(id.to_i32(), 9)? }
         }
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
     }
 }
 
@@ -65,9 +78,10 @@ priv fn lease_closed(ms: i32) -> bool needs { std.os.Libc } fails { std.os.Errno
     }
 }
 
-priv fn timed_out(pid: i32, budget: u64) -> bool needs { std.sys.Clock, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+priv fn timed_out(watch: std.sys.SignalWatcher, pid: i32, budget: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
     let end = std.sys.Clock.now().saturating_add(budget)
     while std.sys.peek_child_exit(pid)? is .None {
+        if supervisor_stopping(watch) { return false }
         let left = end.saturating_sub(std.sys.Clock.now())
         if left == 0 { return true }
         if lease_closed(std.num.min(25u64, std.num.max(1u64, left / 1_000_000)).to_i32())? { return false }
@@ -81,14 +95,14 @@ priv fn control_write(fd: i32, data: std.bytes.Bytes) needs { std.os.Libc } fail
     if n != data.len().to_i64() { fail std.os.Errno { code: std.os.EPIPE } }
 }
 
-priv fn publish_pid(fd: i32, pid: i32, seconds: u64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+priv fn publish_pid(watch: std.sys.SignalWatcher, fd: i32, pid: i32, seconds: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.ProcSys, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
     let first = std.bytes.Bytes.new()
     first.push_u32_be(pid.to_u32())
     control_write(fd, first)?
-    if !timed_out(pid, seconds * 1_000_000_000)? { return false }
+    if !timed_out(watch, pid, seconds * 1_000_000_000)? { return false }
     job_signal(-pid, 15)?
     let grace = std.num.parse_u64(std.sys.Env.var("FREEHANDS_JOB_GRACE_MS") ?? "") ?? 250
-    let _ = timed_out(pid, std.num.min(grace, 3000u64) * 1_000_000)?
+    let _ = timed_out(watch, pid, std.num.min(grace, 3000u64) * 1_000_000)?
     true
 }
 
@@ -98,9 +112,17 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { CensusSys
     if args.len() < 3 { fail std.os.Errno { code: std.os.EINVAL } }
     let seconds = std.num.parse_u64(args[1]) ?? 0
     if seconds == 0 || seconds > 86400 { fail std.os.Errno { code: std.os.EINVAL } }
-    prepare_job()?
-    if lease_closed(0)? { return }
+    let watch = prepare_job()?
+    defer release_supervisor(move watch)
+    if supervisor_stopping(watch) || lease_closed(0)? { return }
     let cmd = std.sys.command(args[2])
+    if std.os.linux() {
+        cmd.program = std.os.self_path() ?? fail std.os.Errno { code: std.os.ENOENT }
+        // Resolve before acknowledging startup; a missing program is a
+        // launch error, not a successful spawn with a later exit code.
+        let program = std.sys.which(args[2], .BinaryOnly) ?? fail std.os.Errno { code: std.os.ENOENT }
+        cmd.args = ["--internal-leader", "${std.os.current_pid()}", program]
+    }
     for i in 3..args.len() { cmd.args.push(args[i].clone()) }
     // The control descriptor is CLOEXEC. Only the output file is inherited.
     let _ = JobSys.dup2(2, 1)?
@@ -108,7 +130,7 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { CensusSys
     let child = std.sys.spawn_io(cmd, io)?
     started = true
     let pid = child.pid().to_i32()
-    let outcome: Option<bool> = try publish_pid(fd, pid, seconds)
+    let outcome: Option<bool> = try publish_pid(watch, fd, pid, seconds)
     // Even a broken control stream must drain the group before we exit.
     let result = drain_group(move child, pid)?
     let timeout = outcome ?? fail std.os.Errno { code: std.os.EIO }

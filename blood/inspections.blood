@@ -16,9 +16,17 @@ priv fn wave_end(pending: Vec<Dispatch>, first: u64) -> u64 {
     end
 }
 
-priv struct TimedOutcome { priv result: Outcome, priv elapsed: u64 }
+priv struct TimedOutcome { priv path: str, priv result: Outcome, priv elapsed: u64 }
+
+priv fn inspection_updates(jobs: Jobs) -> Option<Updates> {
+    if jobs.editor is .Some(u) && !u.console {
+        return .Some(Updates { console: false, priority: u.priority.share(), sid: u.sid.clone(), out: u.out.share(), budget: u.budget.clone() })
+    }
+    .None
+}
 
 priv linear struct Inspection {
+    priv editor: Option<Updates>
     priv monitor: Option<WatchFeed>
     priv inspectors: Inspectors
     priv writers: Option<freehands.peer.Grant>
@@ -46,10 +54,10 @@ priv linear struct RunningRead {
 priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
     CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } {
-    let Inspection { monitor, inspectors, writers, slot, at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
+    let Inspection { editor, monitor, inspectors, writers, slot, at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
     defer std.sync.Sink.release(move finished)
     defer { let _ = finished.send(at) }
-    let jobs = job_pool(.None, move env, .Some(move stop), .None, .Some(move inspectors))
+    let jobs = job_pool(.None, move env, .Some(move stop), move editor, .Some(move inspectors))
     defer close_jobs(move jobs)
     release_feed(std.mem.replace(mut jobs.monitor, move monitor))
     jobs.home = home
@@ -61,7 +69,7 @@ priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { rustl
     let end = start.saturating_add(seconds * 1_000_000_000)
     let result = try isolated(mut jobs, provider, cwd, dir, cell, path, end)
     let done = cell_outcome(provider, true, true, path, move result) ?? return .None
-    .Some(TimedOutcome { result: done, elapsed: std.sys.Clock.now().saturating_sub(start) })
+    .Some(TimedOutcome { path, result: done, elapsed: std.sys.Clock.now().saturating_sub(start) })
 }
 
 priv fn join_read(move run: RunningRead) -> Option<TimedOutcome> {
@@ -116,14 +124,14 @@ priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, m
             let at = next
             next += 1
             if pending[at] is .Run { index, cell, seconds } {
-                let path = output_path(r.dir, turn, at)
+                let path = output_path(r, turn, at)?
                 if jobs.editor is .Some(u) {
                     let id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
                     editor_started(u, id, modes.modes[index], cell)?
                 }
                 let stop = std.sync.Channel.new<()>(1)
                 let cancel = stop.sink()
-                let task = Inspection { monitor: watch_feed(jobs), inspectors: share_inspectors(jobs.inspectors), writers: jobs.peering.writers, slot, at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
+                let task = Inspection { editor: inspection_updates(jobs), monitor: watch_feed(jobs), inspectors: share_inspectors(jobs.inspectors), writers: jobs.peering.writers, slot, at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
                     cwd: r.meta.cwd.clone(), dir: r.dir.clone(), path,
                     seconds, stop: move stop, finished: notify.share() }
                 slot += 1
@@ -131,7 +139,8 @@ priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, m
                     .Ok(handle) => handle
                     .Err(error) => {
                         let std.sys.Thread.SpawnError { arg, .. } = move error
-                        let Inspection { inspectors, stop, slots, finished: sink, monitor, .. } = move arg
+                        let Inspection { editor, inspectors, stop, slots, finished: sink, monitor, .. } = move arg
+                        release_updates(move editor)
                         release_feed(move monitor)
                         close_inspectors(move inspectors)
                         release_slots(move slots)

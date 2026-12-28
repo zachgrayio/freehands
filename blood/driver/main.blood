@@ -81,10 +81,11 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
         execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
         return
     }
-    if operation == "worker" {
+    if operation == "worker" || operation == "worker-release" {
         stage_worker(cwd, args, sources, manifest)?
         execute(compiler, ["load", "--stage-only", "."], cwd, env)?
-        execute(compiler, ["build", "--dev", "blood.repl.main", "-o", input(args[4], manifest)?], cwd, env)?
+        let mode = if operation == "worker-release" { "--release" } else { "--dev" }
+        execute(compiler, ["build", mode, "blood.repl.main", "-o", input(args[4], manifest)?], cwd, env)?
         return
     }
     let lib = std.path.join(cwd, "pkg/rustls/lib")

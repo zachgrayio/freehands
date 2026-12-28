@@ -101,7 +101,7 @@ priv fn include_file(mut dest: NewCheckout, from: str, path: str) needs { std.sy
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, bytes.view_of())?
     }
-    std.os.link(tmp, file) ?? fail provider_error("Could not install included file $path")
+    publish_new(tmp, file)?
     let _ = dest.installed.put(path.clone(), std.enc.hex_32(std.crypto.sha256(bytes.view_of())))
 }
 

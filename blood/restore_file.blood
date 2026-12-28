@@ -53,6 +53,33 @@ priv fn require_file(root: str, path: str, version: Option<(git.Oid, u32)>) need
     if text.contains("\0") || !text.contains("\r\n") || git.Oid.hash_object(id.format(), .Blob, text.replace("\r\n", "\n")) != id || !converts_crlf(root, path, text) { fail mismatch }
 }
 
+/// Use exclusive rename where available, including volumes without hard links.
+/// link() on Darwin can follow the final symlink: never use it for symlinks.
+priv fn publish_new(tmp: str, target: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let error = provider_error("Cannot publish without overwriting $target")
+    if std.os.rename_exclusive(tmp, target) ?? fail error { return }
+    if std.sys.Fs.lstat(tmp)?.kind != .File { fail error }
+    std.os.link(tmp, target) ?? fail error
+}
+
+/// Checkout direction is distinct from clean: autocrlf=input and eol=lf
+/// normalize on add but must never convert LF to CRLF on restore.
+priv fn checkout_crlf(root: str, path: str, data: [u8]) -> bool needs { std.sys.Process, std.sys.Env } {
+    if std.bytes.find_byte(data,0,data.len(),0) < data.len() || std.bytes.find_byte(data,0,data.len(),13) < data.len() { return false }
+    let attrs = git_policy(root, ["check-attr", "-z", "text", "crlf", "eol", "--", path.clone()]) ?? return false
+    let fields = attrs.split("\0")
+    if fields.len() < 9 || fields[0] != path || fields[3] != path || fields[6] != path { return false }
+    let mode = if fields[2] == "unspecified" { fields[5] } else { fields[2] }
+    if mode == "unset" || mode == "input" || fields[8] == "lf" { return false }
+    if fields[8] == "crlf" { return true }
+    let auto = (git_policy(root, ["config", "--get", "core.autocrlf"]) ?? "").trim().lower()
+    if auto == "input" { return false }
+    if setting_on(auto) { return true }
+    if mode != "set" && mode != "auto" { return false }
+    let eol = (git_policy(root,["config", "--get", "core.eol"]) ?? "native").trim().lower()
+    eol == "crlf" || eol == "native" && std.os.target() is .Windows
+}
+
 /// Publish the verified blob by same-directory rename. An absent destination
 /// uses a no-replace link, so a late file creation cannot be overwritten.
 priv fn install_version(root: str, path: str, expected: Option<(git.Oid, u32)>, replacement: Option<(git.Oid, u32)>, mut store: git.object.Store) needs {
@@ -85,12 +112,23 @@ priv fn install_version(root: str, path: str, expected: Option<(git.Oid, u32)>, 
         let fd = std.sys.Fs.open(tmp, .CreateNew)?
         errdefer { let _ = try std.sys.Fs.remove(tmp) }
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, data.view_of())?
+        if checkout_crlf(root, path, data.view_of()) {
+            let start = 0u64
+            let out = std.bytes.Bytes.new()
+            while start < data.len() {
+                let end = std.bytes.find_byte(data.view_of(), start, data.len(), 10)
+                out.push_bytes(data.view_of()[start..end])
+                if end < data.len() { out.push_str("\r\n") }
+                start = end + 1
+            }
+            std.sys.Fs.write_all(fd, out.view_of())?
+        } else { std.sys.Fs.write_all(fd, data.view_of())? }
         if !(std.os.target() is .Windows) { std.sys.set_file_mode(fd, mode & 0x1FF)? }
+        std.sys.Fs.sync(fd, .Stable)?
     }
     defer { let _ = try std.sys.Fs.remove(tmp) }
     require_file(root, path, expected)?
-    if expected is .None { std.os.link(tmp, target) ?? fail provider_error("Unexpected file at $path") }
+    if expected is .None { publish_new(tmp, target)? }
     else { std.sys.Fs.rename(tmp, target)? }
 }
 

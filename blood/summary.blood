@@ -24,38 +24,48 @@ priv fn summarize(pool: PlanPool, endpoint: ApiEndpoint, window: u64, policy: Mo
     let retries = RetryBudget {}
     let start = std.sys.Clock.now()
     loop {
+        if !conn.post && (state.completed.len() >= 1024 || !reusable(mut conn, state)) {
+            reconnect(mut conn, mut state, endpoint, r, jobs)?
+        }
         shrink_summary(mut source, limit)
         let cap = summary_cap(source.text, window) ?? return .None
         let body = summary_body(r.meta, source.text, cap, conn.identity is .Some(_), conn.post)
         let segments = try { api_call(pool, mut conn, mut state, jobs, r, body, "", true)? } catch {
             ModelError.Interrupted => fail ModelError.Interrupted
             ModelError.Auth { reason } if !state.refreshed => {
-                reconnect(mut conn, mut state, endpoint, r, .Some(reason))?
+                reconnect(mut conn, mut state, endpoint, r, jobs, .Some(reason))?
+                continue
+            }
+            ModelError.Connect => {
+                if !wait_retry(mut retries, jobs, false, 0)? { return .None }
+                reconnect(mut conn, mut state, endpoint, r, jobs)?
                 continue
             }
             ModelError.Rejected { after, .. } => {
                 let retry = wait_retry(mut retries, jobs, true, after)?
-                reconnect(mut conn, mut state, endpoint, r)?
+                reconnect(mut conn, mut state, endpoint, r, jobs)?
                 if !retry { return .None }
                 continue
             }
             ModelError.Overflow => {
-                reconnect(mut conn, mut state, endpoint, r)?
+                reconnect(mut conn, mut state, endpoint, r, jobs)?
                 if source.text.len() <= 2048 || source.text.len() / 2 >= limit || reductions >= 3 { return .None }
                 reductions += 1
                 limit = source.text.len() / 2
                 continue
             }
-            _ => { reconnect(mut conn, mut state, endpoint, r)?; return .None }
+            _ => { reconnect(mut conn, mut state, endpoint, r, jobs)?; return .None }
         }
         let response = segments[0].response
         // Billed even for empty or refused notes. The summary's own input is
         // unrelated to how much of the active context the user has consumed.
         let context = usage.context
+        let before = usage.cost
+        let priced = usage.priced
         account(mut usage, policy, response)
         usage.context = context
         let raw = (try response.get("usage")).ok()
-        let cost = if usage.priced == usage.calls { std.json.encode(usage.cost) } else { "null" }
+        let cost = if usage.priced > priced { std.json.encode(usage.cost - before) } else { "null" }
         let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
         let data = """
         {"request_bytes":${body.len()},"model":${std.json.encode(r.meta.model)},"usage":${std.json.encode(raw)},"cost_usd":$cost,"duration_s":${std.json.encode(elapsed)}}
@@ -101,11 +111,18 @@ priv fn compact_local(pool: PlanPool, endpoint: ApiEndpoint, budget: EditorBudge
     let reason = if forced { "overflow" } else if budget.proactive { "threshold" } else { "fallback" }
     event_row(r.dir, "compaction_start", "{\"reason\":\"$reason\",\"tokens_before\":$size}")?
     state.parent = .None
-    if forced { reconnect(mut conn, mut state, endpoint, r)? }
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Line { text: "Summarizing older context..." })? }
     let notes: Vec<str> = []
     let failure = "Summary did not complete"
     for i in 0..plan.prompts.len() {
-        let text = summarize(pool, endpoint, budget.window, policy, jobs, r, mut usage, mut conn, mut state, mut plan.prompts[i])? ?? break
+        let text = try {
+            if forced && i == 0 { reconnect(mut conn, mut state, endpoint, r, jobs)? }
+            summarize(pool, endpoint, budget.window, policy, jobs, r, mut usage, mut conn, mut state, mut plan.prompts[i])? ?? break
+        } catch {
+            ModelError.Interrupted => fail ModelError.Interrupted
+            ModelError.Connect | ModelError.Transport | ModelError.Rejected { .. } | ModelError.Http { .. } | ModelError.Auth { .. } => break
+            _ => ?
+        }
         notes.push(text)
     }
     if stopping(jobs) { fail ModelError.Interrupted }
@@ -119,12 +136,14 @@ priv fn compact_local(pool: PlanPool, endpoint: ApiEndpoint, budget: EditorBudge
                 {"archive":${std.json.encode(path)},"reason":"$reason","tokens_before":$size,"estimated_tokens_after":$after}
                 """
                 event_row(r.dir, "compaction", data.trim())?
+                if jobs.editor is .Some(u) && u.console { emit_live(u, .Line { text: "Context compacted: $size → $after tokens" })? }
                 return true
             }
         }
     }
     let _ = apply_edits(r.dir, mut prefix)?
     event_row(r.dir, "compaction_failed", "{\"reason\":\"$reason\",\"error\":\"$failure\"}")?
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Line { text: "Context not compacted: $failure" })? }
     save_meta(r, usage)?
     false
 }

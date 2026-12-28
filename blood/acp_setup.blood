@@ -1,0 +1,150 @@
+/// Opening and closing a lane can involve filesystem locks, replay, IPC,
+/// and process teardown. Never do that work on the protocol reader.
+namespace freehands
+
+priv struct CloseQueue {
+    priv ids: Vec<str> = []
+    priv sealed: bool = false
+}
+
+priv linear struct PendingSetup {
+    priv closes: std.sync.Shared<std.sync.Mutex<CloseQueue>>
+    priv sid: str
+    priv done: std.sync.Channel<()>
+    priv thread: std.sys.Thread<Option<Lane>>
+}
+
+priv linear struct Setup {
+    priv closes: std.sync.Shared<std.sync.Mutex<CloseQueue>>
+    priv env: std.sys.EnvMap
+    priv defaults: EditorDefaults
+    priv id: str
+    priv sid: str
+    priv method: str
+    priv args: std.json.Value
+    priv existing: Option<Lane>
+    priv active: Option<ActiveTurn>
+    priv done: std.sync.Sink<()>
+    priv out: std.sync.Sink<TurnEvent>
+}
+
+priv fn setup_limit() -> RpcError { RpcError { code: 1002, reason: "Too many open sessions or pending requests" } }
+
+priv fn join_setup(move task: PendingSetup) -> Option<Lane> {
+    let PendingSetup { thread, done, closes, .. } = move task
+    defer std.sync.Shared.release_mutex(move closes)
+    defer std.sync.Channel.release(move done)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn setup_lane(d: EditorDefaults, method: str, sid: str, args: std.json.Value, out: std.sync.Sink<TurnEvent>,
+    mut existing: Option<Lane>, watch: Option<std.sync.Channel<freehands.peer.PeerView>>) -> str needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} fails { RpcError } {
+    let fresh = method == "session/new"
+    if !fresh { let _ = full_id(sid)? }
+    for key in ["systemPrompt", "additionalDirectories", "configOptions"] {
+        if args.get_view(key) is .Some(v) && !v.is_null() && (key == "systemPrompt" || !v.is_array() || v.len() != 0) { fail bad_params() }
+    }
+    let cwd = required_text(args, "cwd")?
+    if fresh && d.options.checkout is .Some(root) { cwd = root.clone() }
+    if !absolute_dir(cwd) || (std.sys.Fs.stat(cwd) ?? fail bad_params()).kind != .Dir { fail bad_params() }
+    let servers = editor_servers(args)?
+    let settings = config(d.home) ?? fail RpcError {}
+    if existing is .Some(current) {
+        let record = current.record
+        if record.meta.cwd != cwd { fail wrong_folder() }
+        if current.servers != servers {
+            fail RpcError { code: -32602, reason: "MCP bindings changed; close the session before reopening it" }
+        }
+        if method == "session/load" { replay_editor(record, out)? }
+        return acp_config(record.meta, settings)
+    }
+    let globals = global_servers(settings)
+    for server in servers { if globals.contains(server.name) { fail bad_params() } }
+    let context = solo_context(d.modes, d.home, cwd, settings) ?? fail RpcError {}
+    let lane = if fresh { fresh_lane(d.home, cwd, d.options, context, settings)? } else { reopen(d.home, sid, cwd, context, settings)? }
+    errdefer release_lane(move lane)
+    if !fresh { resume_notebooks(mut lane, d.modes) }
+    lane.instructions = reserve_servers(lane.record.dir, servers, d.modes)?
+    if !servers.is_empty() {
+        let old = std.mem.replace(mut lane.pool, .Some(make_pool(servers)))
+        if move old is .Some(p) { release_pool(move p) }
+    }
+    lane.servers = servers
+    if method == "session/load" { replay_editor(lane.record, out)? }
+    let sink: Option<std.sync.Sink<freehands.peer.PeerView>> = if watch is .Some(ch) { .Some(ch.sink()) } else { .None }
+    let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options, move sink)? } catch {
+        std.sys.IoError { path, .. } => fail RpcError { code: -32603, reason: path }
+    }
+    if !warning.is_empty() { std.sys.Stdio.eprintln(warning) }
+    let result = acp_config(lane.record.meta, settings, fresh)
+    if move std.mem.replace(mut existing, .Some(move lane)) is .Some(old) { release_lane(move old) }
+    result
+}
+
+priv fn run_setup(move task: Setup) -> Option<Lane> needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} {
+    let Setup { closes, env, defaults, id, sid, method, args, existing, active, done, out } = move task
+    defer std.sync.Shared.release_mutex(move closes)
+    defer std.sync.Sink.release(move out)
+    defer std.sync.Sink.release(move done)
+    let closing = method == "session/close"
+    let watch: Option<std.sync.Channel<freehands.peer.PeerView>> = if !closing && defaults.notices && existing is .None {
+        .Some(std.sync.Channel.new<freehands.peer.PeerView>(1))
+    } else { .None }
+    if move active is .Some(run) { release_lane(join_turn(move run)) }
+    let result: Result<str, RpcError> = if closing {
+        if move existing.take() is .Some(lane) { release_lane(move lane) }
+        .Ok("{}")
+    } else { provide { std.sys.Env.Fixed(env.clone()) } { try setup_lane(defaults, method, sid, args, out, mut existing, watch) } }
+    // Publish readiness before the reply; the next frame can immediately
+    // reference the new session. Notices must follow the open reply.
+    let waiters = closes.with_mutex(|mut q: CloseQueue| {
+        q.sealed = true
+        std.mem.replace(mut q.ids, [])
+    })
+    let _ = done.send(())
+    let sent = out.send(.Frame { line: rpc_reply(id, result) }) is .Ok(_)
+    if !waiters.is_empty() {
+        if move existing is .Some(lane) { release_lane(move lane) }
+        if move watch is .Some(ch) { std.sync.Channel.release(move ch) }
+        for request in waiters { let _ = out.send(.Frame { line: rpc_reply(request, .Ok("{}")) }) }
+        return .None
+    }
+    if move watch is .Some(ch) {
+        if sent && existing is .Some(current) && current.peering.client is .Some(_) {
+            let lane = move existing ?? { std.sync.Channel.release(move ch); return .None }
+            provide { std.sys.Env.Fixed(move env) } { attach_notices(mut lane, out, move ch) }
+            return .Some(move lane)
+        }
+        std.sync.Channel.release(move ch)
+    }
+    move existing
+}
+
+priv fn start_setup(mut e: Dispatcher, id: str, method: str, sid: str, args: std.json.Value,
+    move existing: Option<Lane>, move active: Option<ActiveTurn>) needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} fails { RpcError } {
+    let done = std.sync.Channel.new<()>(1)
+    let closes = std.sync.Shared.new_mutex(CloseQueue {})
+    let task = Setup { closes: closes.share(), env: std.sys.Env.snapshot(), defaults: e.defaults.clone(), id: id.clone(), method: method.clone(), sid: sid.clone(), args: args.clone(),
+        existing: move existing, active: move active, done: done.sink(), out: e.output.share() }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_setup) {
+        .Ok(thread) => e.setup.push_linear(PendingSetup { closes: move closes, sid: sid.clone(), done: move done, thread: move thread })
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            std.sync.Channel.release(move done)
+            let Setup { existing, active, done: sink, out, closes: shared, .. } = move arg
+            std.sync.Shared.release_mutex(move shared)
+            std.sync.Shared.release_mutex(move closes)
+            std.sync.Sink.release(move sink)
+            std.sync.Sink.release(move out)
+            if move existing is .Some(lane) { e.ready.push_linear(move lane) }
+            if move active is .Some(run) { e.busy.push_linear(move run) }
+            fail setup_limit()
+        }
+    }
+}

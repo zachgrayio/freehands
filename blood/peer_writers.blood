@@ -6,6 +6,10 @@ priv const WRITER_BYTES: u64 = 4096
 priv const TRACKED: u64 = 0xf100_0000_0000_0000
 
 pub shareable extern service WriterSys {
+    @target(os: "linux")
+    priv fn unshare(flags: i32) -> i32 fails { std.os.Errno } = "unshare"
+    @target(os: "windows")
+    priv fn terminate(job: u64, code: u32) -> i32 = "TerminateJobObject"
     @target(os: "linux", os: "macos")
     priv fn open(name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "shm_open"
     @target(os: "linux", os: "macos")

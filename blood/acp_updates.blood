@@ -78,7 +78,7 @@ priv fn completed_call(id: str, report: Report, exit: i32, history: Option<str> 
     """
 }
 
-priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell) fails { ModelError } {
+priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell, command: bool = false) fails { ModelError } {
     let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
     if u.console {
         let code = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
@@ -86,8 +86,10 @@ priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell) fails { Model
         return
     }
     let code = if cell.action == .Eval || cell.action == .Inspect { ",\"code\":${std.json.encode(cell.code)}" } else { "" }
+    let input = if command { "{\"command\":${std.json.encode(cell.code)}}" }
+        else { "{\"action\":${std.json.encode(cell.action)}$code}" }
     editor_emit(u, """
-    {"sessionUpdate":"tool_call","toolCallId":${std.json.encode(id)},"title":${std.json.encode(title)},"kind":"execute","status":"in_progress","rawInput":{"action":${std.json.encode(cell.action)}$code}}
+    {"sessionUpdate":"tool_call","toolCallId":${std.json.encode(id)},"title":${std.json.encode(title)},"kind":"execute","status":"in_progress","rawInput":$input}
     """)?
 }
 
@@ -131,7 +133,7 @@ priv fn replay_editor(record: Recording, out: std.sync.Sink<TurnEvent>) needs { 
 
 /// As in the reference Editor, progress replaces the previous preview. It
 /// must never hold up the worker or compete with a final update for space.
-priv struct Preview { priv next: u64, priv sent: u64 = 0 }
+priv struct Preview { priv next: u64, priv sent: u64 = 0, priv data: std.bytes.Bytes = std.bytes.Bytes.new() }
 
 priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool needs {
     std.sys.Clock, std.sys.Fs, std.sys.Process,
@@ -143,13 +145,18 @@ priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool nee
         preview.next = std.sys.Clock.now().saturating_add(200_000_000)
         let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
         defer std.sys.Fs.close_quiet(move fd)
-        if (std.sys.Fs.stat_fd(fd) ?? return false).kind != .File { return false }
-        let bytes = std.bytes.Bytes.new()
-        let size = std.sys.Fs.read_at(fd, 0, 40000, mut bytes) ?? return false
+        let meta = std.sys.Fs.stat_fd(fd) ?? return false
+        if meta.kind != .File { return false }
+        if meta.len < preview.data.len() { preview.data.clear(); preview.sent = 0 }
+        let offset = preview.data.len()
+        if offset < 40000 && meta.len > offset {
+            let _ = std.sys.Fs.read_at(fd, offset, 40000-offset, mut preview.data) ?? return false
+        }
+        let size = preview.data.len()
         if size <= preview.sent { return false }
         let file = std.path.file_name_in(std.path.host_flavor(), path) ?? return false
         let id = "${u.sid}:$file"
-        let content = tool_content(bytes.into_str_lossy())
+        let content = tool_content(std.text.from_utf8_lossy(preview.data.view_of()))
         let update = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":${std.json.encode(id)},\"content\":$content}"
         if u.out.try_send(.Frame { line: notification(u.sid, update) }) is .Ok(_) { preview.sent = size }
     }

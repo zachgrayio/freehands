@@ -15,15 +15,14 @@ priv fn abort_transport(move t: Transport) needs { rustls.Native, std.sys.Net, s
     socket.close_before(0)
 }
 
-priv fn dial(host: str, port: u16, encrypted: bool, deadline: u64) -> http.Socket needs {
+priv fn dial(host: str, port: u16, encrypted: bool, deadline: u64, configured_mcp: bool = false) -> http.Socket needs {
     std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ModelError } {
-    // Never ask DNS where to send unencrypted traffic, including localhost.
+    // Only explicit MCP server URLs can opt into cleartext DNS. Model and
+    // authentication transports never resolve unencrypted endpoints.
     let addresses: Vec<str> = if (try std.sys.IpAddr.parse(host)) is .Ok(_) { [host.clone()] }
-        else if !encrypted {
-            if host != "localhost" { fail .Connect }
-            ["127.0.0.1"]
-        }
+        else if !encrypted && host == "localhost" { ["127.0.0.1"] }
+        else if !encrypted && !configured_mcp { fail .Connect }
         else { std.sys.Dns.resolve(host) ?? fail ModelError.Connect }
     for addr in addresses {
         let ip = std.sys.IpAddr.parse(addr) ?? continue
@@ -90,6 +89,8 @@ priv fn receive_record(mut socket: http.Socket, mut client: rustls.Client, mut w
 } fails { ReadError } {
     if wire.is_empty() && read_wire(mut socket, mut wire, deadline)? == 0 { fail .Broken }
     let n = client.receive(wire.view_of()) ?? fail ReadError.Broken
+    // This path is entered only after plaintext and outgoing records were drained.
+    if n == 0 && !client.wants_write() { fail ReadError.Broken }
     wire.consume(n)
     let reply_by = if deadline == 0 { http.read_deadline(std.sys.Clock.now(), 1000) } else { deadline }
     flush_records(mut socket, mut client, reply_by) ?? fail ReadError.Broken
@@ -113,13 +114,13 @@ priv fn read_transport(mut t: Transport, mut dst: std.bytes.Bytes, deadline: u64
     read_wire(mut t.socket, mut dst, deadline)?
 }
 
-priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>, protocol: str = "http/1.1") -> Transport needs {
+priv fn connect_transport(url: http.Url, deadline: u64, roots: Option<[u8]>, protocol: str = "http/1.1", configured_mcp: bool = false) -> Transport needs {
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
 } fails { ModelError } {
     let encrypted = url.scheme == .Https
     let host = if url.host.starts_with("[") && url.host.ends_with("]") { url.host[1..url.host.len()-1].clone() } else { url.host.clone() }
     if !encrypted && protocol != "http/1.1" { fail .Connect }
-    let socket = dial(host, url.port, encrypted, deadline)?
+    let socket = dial(host, url.port, encrypted, deadline, configured_mcp)?
     errdefer socket.close_before(0)
     if !encrypted { return Transport { socket, secure: .None } }
     let config = rustls.Config.open([protocol.clone()], roots) ?? fail ModelError.Connect
@@ -203,7 +204,10 @@ priv fn next_ws_event(mut c: WebSocket, deadline: u64) -> Option<http.WsEvent> n
         let events: Vec<http.WsEvent> = []
         if read_transport(mut c.io, mut buf, deadline)? == 0 { c.ws.on_eof(mut events) }
         else {
-            if c.upgrading_plan && c.upgrade_head.len() <= 65536 { c.upgrade_head.push_bytes(buf.view_of()) }
+            if c.upgrading_plan && c.upgrade_head.len() < 65536 {
+                let n = std.num.min(65536 - c.upgrade_head.len(), buf.len())
+                c.upgrade_head.push_bytes(buf.view_of()[0..n])
+            }
             if (try c.ws.receive(buf.view_of(), mut events)) is .Err(error) {
                 if error is .BadUpgrade { status, .. } { c.upgrade_status = status }
                 c.failed = true

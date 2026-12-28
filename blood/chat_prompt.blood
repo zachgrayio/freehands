@@ -124,7 +124,7 @@ priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Li
 priv fn menu_key(e: Dispatcher, mut s: Chat, key: tui.KeyEvent) -> bool needs { std.sys.Fs, std.os.Libc } {
     if key.kind == terminal.KEY_RELEASE { return false }
     if key.code == terminal.KEY_ESCAPE && s.draft.cancel_selection() { return true }
-    if key.mods != 0 { return false }
+    if key.mods != 0 && !(key.mods == terminal.MOD_SHIFT && key.code == 63) { return false }
     let code = key.code
     if code == 63 && s.draft.is_empty() { s.menu.help = !s.menu.help; return true }
     let count = s.menu.choices.len()

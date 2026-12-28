@@ -51,12 +51,12 @@ priv fn connect_responses(endpoint: ApiEndpoint, session: str, bearer: Bearer, r
     let client = http.WsClient.connect(host, url.target, nonce, headers, .None, limits) ?? fail ModelError.Connect
     let deadline = http.read_deadline(std.sys.Clock.now(), 20_000)
     let io = connect_transport(url, deadline, roots)?
-    let conn = WebSocket { io, ws: client, upgrading_plan: bearer.plan }
+    let conn = WebSocket { io, ws: client, upgrading_plan: true }
     errdefer abort_ws(move conn)
     flush_ws(mut conn, deadline) ?? fail ModelError.Connect
     let event = next_ws_event(mut conn, deadline) ?? {
-        if bearer.plan && conn.upgrade_status == 401 { fail ModelError.Auth { reason: .Unauthorized } }
-        if bearer.plan && plan_fallback(conn.upgrade_status, conn.upgrade_head.view_of()) {
+        if upgrade_error(conn.upgrade_status, conn.upgrade_head.view_of(), bearer.plan) is .Some(error) { fail error }
+        if bearer.plan {
             abort_ws(move conn)
             return plan_socket(bearer, true)
         }
@@ -106,6 +106,7 @@ priv fn socket_response(mut conn: WebSocket, plan: bool, body: str, jobs: Jobs, 
         }
         let data = match move event {
             .Some(.Message(.Text(text))) => text
+            .Some(.Message(.Binary(bytes))) => std.text.from_utf8(bytes) ?? fail ModelError.Malformed
             .Some(.Ping(_)) | .Some(.Pong(_)) => continue
             .Some(.Closed(.Clean(.Status { code, .. }))) => fail ModelError.Closed { code }
             .Some(.Closed(.Clean(.NoStatus))) => fail ModelError.Closed { code: 1005 }
@@ -168,14 +169,26 @@ priv fn socket_response(mut conn: WebSocket, plan: bool, body: str, jobs: Jobs, 
 /// A new connection invalidates all socket-local continuation state, but
 /// not the current request's single refresh budget. Do not store bearers
 /// in the lane or trust a plan identity from a previous turn.
-priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: SocketState, move bearer: Bearer) -> ResponseSocket needs {
-    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
+priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: SocketState, jobs: Jobs, move bearer: Bearer) -> ResponseSocket needs {
+    std.sys.Process, rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    let retried = state.refreshed
-    state = SocketState { refreshed: retried }
+    state = SocketState { refreshed: state.refreshed, post: state.post && bearer.plan }
+    let retries = RetryBudget {}
+    if bearer.rotated && !state.refreshed { event_row(r.dir, "auth_refresh", r#"{"reason":"proactive_refresh"}"#)? }
     loop {
-        if bearer.rotated && !state.refreshed { event_row(r.dir, "auth_refresh", r#"{"reason":"proactive_refresh"}"#)? }
-        try { return connect_responses(endpoint, r.meta.id, bearer)? } catch {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        if state.post { return plan_socket(bearer) }
+        try {
+            let socket = connect_responses(endpoint, r.meta.id, bearer)?
+            state.post = socket.post
+            return move socket
+        } catch {
+            ModelError.Connect => {
+                if !wait_retry(mut retries, jobs, false, 0)? { fail ModelError.Connect }
+            }
+            ModelError.Rejected { status, after } => {
+                if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
+            }
             ModelError.Auth { reason } if !state.refreshed => {
                 bearer = credentials(endpoint, r.meta.mode, bearer_id(bearer))?
                 event_row(r.dir, "auth_refresh", "{\"reason\":\"${auth_reason(reason)}\"}")?
@@ -186,9 +199,9 @@ priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: Soc
     }
 }
 
-priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: ApiEndpoint, r: Recording,
+priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: ApiEndpoint, r: Recording, jobs: Jobs,
     reason: Option<AuthReason> = .None, only_changed: bool = false) needs { rustls.Native, std.sys.Dns,
-    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
+    std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let rejected: Option<[u8; 32]> = if reason is .Some(_) { conn.identity } else { .None }
     let bearer = credentials(endpoint, r.meta.mode, rejected)?
@@ -197,7 +210,7 @@ priv fn reconnect(mut conn: ResponseSocket, mut state: SocketState, endpoint: Ap
         event_row(r.dir, "auth_refresh", "{\"reason\":\"${auth_reason(why)}\"}")?
         state.refreshed = true
     }
-    let fresh = authenticated_socket(endpoint, r, mut state, move bearer)?
+    let fresh = authenticated_socket(endpoint, r, mut state, jobs, move bearer)?
     abort_socket(std.mem.replace(mut conn, move fresh))
 }
 

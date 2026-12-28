@@ -130,3 +130,13 @@ test "plan HTTP/2 no replay after progress, truncated events cannot complete and
         assert post_eof(done) == .StreamEnd { reason: .Eof, count: 0 }
     }
 }
+
+test "upgrade classification retains authentication and backoff and never rolls back transcript" {
+    provide { std.sys.Clock.Live } {
+        assert upgrade_error(400, "HTTP/1.1 400 Bad Request\r\n\r\ntoken_expired", true) == .Some(.Auth { reason: .BadRequest })
+        assert upgrade_error(426, "HTTP/1.1 426 Upgrade Required\r\n\r\n", true) is .None
+        assert upgrade_error(503, "HTTP/1.1 503 Unavailable\r\nRetry-After: 7\r\n\r\n", true) == .Some(.Rejected { status: 503, after: 7_000_000_000 })
+        assert upgrade_error(429, "HTTP/1.1 429 Backoff\r\nretry-after: 2\r\n\r\n", false) == .Some(.Rejected { status: 429, after: 2_000_000_000 })
+        assert post_rejection(413, 0, "rate_limit_exceeded", false) == .Http { status: 413 }
+    }
+}

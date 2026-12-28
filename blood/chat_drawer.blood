@@ -158,7 +158,7 @@ priv fn draw_pane(rows: Vec<str>, width: u64, height: u64, t: tui.Theme, mut v: 
 priv fn draw_drawer(mut d: Drawer, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     if d.grip == 0 { return }
     let w = if d.own && d.peer { d.width / 2 } else { d.width }
-    let width = std.num.max(1u64, w.saturating_sub(1))
+    let width = std.num.max(1u64, w.saturating_sub(2))
     let left = d.left
     let right = d.right
     let a = if d.own { pane_lines(d, true, width, mut left) } else { [] }

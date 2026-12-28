@@ -50,7 +50,32 @@ priv fn exchange_with(mut child: std.sys.IoChild, request: str, deadline: u64, s
     let data = frame(request)?
     let incoming = std.bytes.Bytes.new()
     try {
-        child.write_all(data.view_of())?
+        if deadline == 0 { child.write_all(data.view_of())? }
+        else {
+            let at = 0u64
+            while at < data.len() {
+                if std.sys.Clock.now() >= deadline { fail WireError.Io { kind: .TimedOut } }
+                if step(child) == 0 { fail WireError.Interrupted }
+                match try child.write_some(data.view_of()[at..data.len()]) {
+                    .Ok(n) if n > 0 => at += n
+                    .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                        // A worker may send early output while reading its input.
+                        // Preserve it for the normal frame decoder.
+                        match try child.read_stdout_within(mut incoming, 2_000_000) {
+                            .Err(std.sys.IoError { kind: .TimedOut, .. }) => ()
+                            .Ok(n) if n > 0 && incoming.len() <= 2_000_004 => ()
+                            _ => fail WireError.Truncated
+                        }
+                    }
+                    .Err(err) => fail err
+                    _ => fail WireError.Truncated
+                }
+            }
+            if take_frame(mut incoming)? is .Some(response) {
+                if incoming.len() != 0 { fail WireError.Invalid }
+                return response
+            }
+        }
         loop {
             let n = if deadline == 0 { child.read_stdout_some(mut incoming)? } else {
                 let now = std.sys.Clock.now()

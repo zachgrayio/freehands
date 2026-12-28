@@ -123,6 +123,9 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
         rail.set_theme(style)
     }
     let colors = palette_rgb(theme)
+    metrics.background = colors[0]
+    let px = sh.pixel_size()
+    if w.width > 0.0 && px.w != 0 { metrics.pixel_ratio = std.num.clamp(px.w.to_f32()/w.width, 1.0f32, 4.0f32) }
     let frame = ChromeFrame {}
     slab(mut frame,0.0,0.0,w.width,w.height,colors[0])
     shell_header(mut c,mut frame,desk,w.width,theme,colors)
@@ -171,6 +174,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let height = w.height
     let expanded = w.chrome.popup
     let icons = w.icons.view_of()
+    metrics.underlay = !inline.is_empty()
     scene.invalidate()
     let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
         view.stack("window",ui.Box.fixed(width,height)) { mut view =>
@@ -183,8 +187,8 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
                     view.col("page",ui.Box.fill()) { mut view =>
                         view.spacer("bar",.Fill,.Fixed { pt: top })
                         view.stack("document",ui.Box.fill()) { mut view =>
-                            tui.gpu.draw_with_icons(mut view,"chat",grid,metrics,icons)
                             for i in 0..inline.len() { draw_texture(mut view,inline[i],i) }
+                            tui.gpu.draw_with_icons(mut view,"chat",grid,metrics,icons)
                         }
                     }
                 }
@@ -267,7 +271,7 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
         return desk_action(mut d, move effect, wake, sh.waker())
     }
     if event is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
-        let cmd = (mods & terminal.MOD_CTRL) != 0
+        let cmd = (mods & (if std.os.target() is .MacOs { terminal.MOD_SUPER } else { terminal.MOD_CTRL })) != 0
         if cmd && (code == 113 || code == 81) { return .Quit }
         if code == terminal.KEY_F1 + 7 {
             d.nav.browsing = !d.nav.browsing || d.selected is .None
@@ -403,10 +407,11 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
             return .Redraw
         }
     }
-    if event is .Mouse { kind,button,mods,.. } && w.chrome.showing {
+    if event is .Mouse { kind,button,mods,.. } {
         let x = w.pointer.x
         let y = w.pointer.y
         let left = w.chrome.rail
+        if !w.chrome.showing && x < left { return window_dispatch(sh, wake, mut d, move event, b"", w.rail) }
         let hover = hit_chrome(w.chrome,x,y)
         if !w.chrome.popup && left < w.width && rail_drag(mut w.sidebar,left,x,kind,button) {
             if w.sidebar.folded { d.nav.browsing = false }
@@ -422,10 +427,15 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
         }
         if kind == terminal.MOUSE_PRESS {
             if w.chrome.popup && hover is .None { close_popup(mut w.chrome); return .Redraw }
-            if hover is .Some(_) { w.chrome.pressed = move hover; return .Redraw }
+            if hover is .Some(target) {
+                if button != 0 && !(button == 2 && (target is .Folder { .. } || target is .Session { .. })) { return .None }
+                w.chrome.button = button
+                w.chrome.pressed = move hover
+                return .Redraw
+            }
         }
         if kind == terminal.MOUSE_RELEASE && w.chrome.pressed.take() is .Some(pressed) {
-            if hover != .Some(pressed.clone()) || input is .Cancel { return .Redraw }
+            if w.chrome.button != button || hover != .Some(pressed.clone()) || input is .Cancel { return .Redraw }
             if pressed is .Fold {
                 w.sidebar.folded = !w.sidebar.folded
                 d.nav.browsing = false

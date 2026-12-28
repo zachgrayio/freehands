@@ -19,12 +19,13 @@ priv linear struct Lane {
 
 priv fn release_lane(move lane: Lane) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
     let Lane { record, socket, pool, books, peering, notices, .. } = move lane
+    // No more journal writes: do not retain the session file lock across slow process teardown.
+    close_recording(move record)
     close_books(move books)
     if move pool is .Some(p) { release_pool(move p) }
     if move socket is .Some(conn) { abort_socket(move conn) }
     close_peer(move peering)
     if move notices is .Some(observer) { std.sys.Thread.join(move observer) }
-    close_recording(move record)
 }
 
 priv fn acquire_editor(home: str, selected: Meta) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { RpcError } {

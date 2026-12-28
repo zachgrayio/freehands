@@ -109,10 +109,12 @@ priv fn drain_output(mut child: std.sys.IoChild, merged: bool) -> (str, str) fai
     let stdout = true
     let stderr = !merged
     let overflow = false
+    let wait = 0u64
     while stdout || stderr {
+        let before = out.len() + err.len()
         if stdout {
             stdout = try {
-                if stderr { child.read_stdout_within(mut out, 10_000_000)? != 0 }
+                if stderr { child.read_stdout_within(mut out, wait)? != 0 }
                 else { child.read_stdout_some(mut out)? != 0 }
             } catch {
                 std.sys.IoError { kind: .TimedOut, .. } => true
@@ -128,6 +130,7 @@ priv fn drain_output(mut child: std.sys.IoChild, merged: bool) -> (str, str) fai
                 _ => fail gap("Reading stderr")
             }
         }
+        wait = if out.len() + err.len() == before { 10_000_000u64 } else { 0u64 }
         if out.len() > stream_limit || err.len() > stream_limit {
             overflow = true
             out.consume(out.len())

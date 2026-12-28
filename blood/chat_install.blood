@@ -62,10 +62,13 @@ priv fn verify_provider(t: ProviderTask, name: str, directory: str) -> str needs
     let child = std.sys.spawn_io(cmd, options)?
     defer std.sys.IoChild.abort(move child)
     child.close_stdin()
+    let data = std.bytes.Bytes.new()
     while !t.cancel.is_closed() {
+        let n = child.read_stderr_within(mut data, 25_000_000) ?? 0
+        if data.len() > 8192 { data.consume(data.len() - 8192) }
+        if n != 0 { continue }
         if child.wait_within(25_000_000)? is .Some(status) {
             if status == (.Code { code: 0 }) { return "" }
-            let data = std.bytes.Bytes.new()
             while (child.read_stderr_within(mut data, 0) ?? 0) > 0 {
                 if data.len() > 8192 { data.consume(data.len() - 8192) }
             }

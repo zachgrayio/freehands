@@ -15,12 +15,51 @@ priv fn rpc_reply(id: str, reply: Result<str, RpcError>) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":$id,$body}\n"
 }
 
-priv fn write_editor(move lines: std.sync.Channel<TurnEvent>) needs { std.sys.Stdio } {
+priv linear struct EditorWriter {
+    priv lines: std.sync.Channel<TurnEvent>
+    priv progress: std.sync.Sink<()>
+}
+
+priv linear struct EditorWatch {
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>>
+    priv writing: std.sync.Channel<()>
+    priv stop: std.sync.Sink<TurnEvent>
+}
+
+/// There is no portable way to interrupt a blocking stdout pipe write on
+/// all three hosts. Stop producers first so turn cleanup can save history.
+/// The final hard stop applies only to the dedicated ACP process.
+priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc } {
+    let EditorWatch { writing, stop, priority } = move task
+    defer std.sync.Shared.release_mutex(move priority)
+    defer std.sync.Channel.release(move writing)
+    defer std.sync.Sink.release(move stop)
+    while (try writing.recv()) is .Ok(_) {
+        match writing.recv_timeout(10_000_000_000) {
+            .Ok(_) => continue
+            .Err(.Closed) => break
+            .Err(.Timeout) => {
+                priority.with_mutex(|mut q: Priority| { q.stalled = true })
+                stop.close()
+                if writing.recv_timeout(15_000_000_000) is .Err(.Timeout) { std.os.exit(1) }
+                break
+            }
+        }
+    }
+}
+
+priv fn write_editor(move task: EditorWriter) needs { std.sys.Stdio } {
+    let EditorWriter { lines, progress } = move task
+    defer std.sync.Sink.release(move progress)
     defer std.sync.Channel.release(move lines)
     defer lines.close()
     loop {
         let event = lines.recv() ?? break
-        if event is .Frame { line } && !(std.sys.Stdio.write_out_or_broken_pipe(line) ?? false) { break }
+        if event is .Frame { line } {
+            if progress.send(()) is .Err(_) { break }
+            let written = std.sys.Stdio.write_out_or_broken_pipe(line) ?? false
+            if progress.send(()) is .Err(_) || !written { break }
+        }
     }
 }
 

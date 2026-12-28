@@ -4,6 +4,7 @@
 namespace freehands
 
 priv struct Priority {
+    priv stalled: bool = false
     priv queue: std.VecDeque<str> = std.VecDeque.new()
     priv reserved: u64 = 0
 }

@@ -32,6 +32,7 @@ priv struct Gallery {
     priv pending: Option<(u64,u64)> = .None
     priv width: u64 = 0
     priv cell: (u64,u64) = preview_cell()
+    priv pitch: (f64,f64) = preview_pitch()
     priv visible: Vec<ImageArea> = []
     priv first: u64 = 0
     priv top: u64 = 0
@@ -39,6 +40,7 @@ priv struct Gallery {
 }
 
 priv fn preview_cell() -> (u64,u64) { (10,20) }
+priv fn preview_pitch() -> (f64,f64) { (10.0,20.0) }
 
 priv fn console_images() -> bool needs { std.sys.Env } {
     let term = std.sys.Env.var("TERM") ?? ""
@@ -73,16 +75,19 @@ priv fn bind_media(mut g: Gallery, mut b: Body, owner: u64) {
 
 priv fn gallery_layout(mut g: Gallery, root: str, width: u64, metrics: Option<tui.gpu.Options>) -> bool {
     g.gpu = metrics is .Some(_)
-    let cell = if metrics is .Some(m) { (std.num.max(1u64, m.width.to_u64()), std.num.max(1u64, m.height.to_u64())) } else { (10u64,20u64) }
-    let room = std.num.min(1440u64, width.saturating_sub(4) * cell.0)
-    if g.root == root && g.width == room && g.cell == cell { return false }
+    let pitch = if metrics is .Some(m) {
+        (std.num.max(1.0f64, (m.width*m.pixel_ratio).to_f64()),std.num.max(1.0f64, (m.height*m.pixel_ratio).to_f64()))
+    } else { (10.0f64,20.0f64) }
+    let room = std.num.min(1440u64, (width.saturating_sub(4).to_f64()*pitch.0).to_u64())
+    if g.root == root && g.width == room && g.pitch == pitch { return false }
     for i in 0..g.items.len() {
         g.items[i].image = .None
         if g.root != root { g.items[i].failed = false; g.items[i].rows = 1 }
     }
     g.visible.clear()
     g.pending = .None
-    g.cell = cell
+    g.cell = (pitch.0.to_u64(),pitch.1.to_u64())
+    g.pitch = pitch
     g.width = room
     g.root = root.clone()
     true
@@ -109,15 +114,16 @@ priv fn image_rows(mut g: Gallery, m: Media, width: u64, owner: u64, mut rows: V
 /// request. File reads take the same pinned local path as the viewer.
 priv fn thumbnail(root: str, base: str, source: str, svg: bool, width: u64, height: u64) -> Option<image.Image> needs { std.sys.Fs, std.os.Libc } {
     if root.is_empty() || width == 0 || height == 0 { return .None }
-    let scalable = svg
-    let bitmap = if svg { decode_picture(source, true) ?? return .None } else {
-        let name = local_link(root, base, source) ?? return .None
-        if !picture_kind(name) { return .None }
-        scalable = name.lower().ends_with(".svg")
-        read_picture(root, name) ?? return .None
+    if svg { return decode_picture(source, true, width, height) }
+    let name = local_link(root, base, source) ?? return .None
+    if !picture_kind(name) { return .None }
+    if name.lower().ends_with(".svg") {
+        let data = read_local(root, name, 512 << 10) ?? return .None
+        return decode_picture(data.view_of(),true,width,height)
     }
+    let bitmap = read_picture(root, name) ?? return .None
     let scale = std.num.min(width.to_f64()/bitmap.w.to_f64(), height.to_f64()/bitmap.h.to_f64())
-    if scale == 1.0 || !scalable && scale > 1.0 { return .Some(move bitmap) }
+    if scale >= 1.0 { return .Some(move bitmap) }
     let w = std.num.max(1u32, std.f64.round(bitmap.w.to_f64()*scale).to_u32())
     let h = std.num.max(1u32, std.f64.round(bitmap.h.to_f64()*scale).to_u32())
     (try image.resize(bitmap, w, h)).ok()
@@ -129,8 +135,8 @@ priv fn finish_thumbnail(mut g: Gallery, id: u64, move bitmap: Option<image.Imag
     g.pending = .None
     if bitmap is .Some(pic) {
         g.items[i].id = id
-        g.items[i].cols = (pic.w.to_u64()+g.cell.0-1)/g.cell.0
-        g.items[i].rows = (pic.h.to_u64()+g.cell.1-1)/g.cell.1
+        g.items[i].cols = std.f64.ceil(pic.w.to_f64()/g.pitch.0).to_u64()
+        g.items[i].rows = std.f64.ceil(pic.h.to_f64()/g.pitch.1).to_u64()
         g.items[i].image = move bitmap
     } else { g.items[i].failed = true }
 }

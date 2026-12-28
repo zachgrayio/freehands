@@ -57,6 +57,7 @@ priv fn editor_servers(args: std.json.Value) -> Vec<McpServer> fails { RpcError 
         let name = required_text(spec, "name")?
         if !server_name(name) { fail bad_params() }
         for s in servers { if s.name == name { fail bad_params() } }
+        if spec.get_view("url") is .Some(_) && spec.get_view("command") is .Some(_) { fail bad_params() }
         if spec.get_view("type") is .Some(_) {
             if field(spec, "type") != "http" { fail bad_params() }
             let url = required_text(spec, "url")?
@@ -64,7 +65,7 @@ priv fn editor_servers(args: std.json.Value) -> Vec<McpServer> fails { RpcError 
             servers.push(McpServer { name, url, headers: server_pairs(spec, "headers")? })
         } else {
             let command = required_text(spec, "command")?
-            if command.is_empty() || command.contains("\0") { fail bad_params() }
+            if command.trim_view().is_empty() || command.contains("\0") { fail bad_params() }
             let args: Vec<str> = if spec.get_view("args") is .Some(a) {
                 std.json.decode<Vec<str>>(std.json.encode(a)) ?? fail bad_params()
             } else { [] }

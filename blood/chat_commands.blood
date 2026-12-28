@@ -126,7 +126,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
         "trust" if arg.is_empty() => command_notice(mut s.feed, "Trusted: ${s.folder.trusted == .Some(true)} · /trust on|off starts fresh")
         "trust" => {
             if arg != "on" && arg != "off" { fail provider_error("Use /trust on|off") }
-            fresh_checkout(mut e, mut s, m.cwd, .Some(arg == "on"))?
+            fresh_checkout(mut e, mut s, m.cwd, .Some(arg == "on"), .None, true)?
         }
         "mode" => {
             let mode: Mode = match arg { "self" => .Local, "api" => .Api, _ => fail provider_error("Use /mode self|api") }

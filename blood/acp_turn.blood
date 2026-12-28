@@ -58,9 +58,9 @@ priv fn editor_turn(pool: PlanPool, mut lane: Lane, mut jobs: Jobs, d: EditorDef
         }
         else {
             abort_socket(move old)
-            authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)?
+            authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, jobs, move bearer)?
         }
-    } else { authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, move bearer)? }
+    } else { authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, jobs, move bearer)? }
     errdefer abort_socket(move conn)
     let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
     let result = run_model(pool, d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
@@ -91,10 +91,16 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
     if prompt.direct is .Some(request) {
         jobs.next = lane.books.next_job
+        if snapshots(lane.record, jobs.env) is .Some(repo) {
+            jobs.checkpoint = (try start_checkpoint(move repo, lane.record, "User REPL")).ok()
+        }
         let result: Option<i32> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
         lane.books.next_job = jobs.next
         finish_notebooks(mut lane.books, defaults.modes)
         let stopped = stopping(jobs)
+        if jobs.checkpoint.take() is .Some(turn) {
+            if (try finish_checkpoint(move turn)) is .Err(err) { let _ = output.send(.Line { text: "Snapshots: ${err.path}" }) }
+        }
         return_peer(mut lane, mut jobs)
         close_jobs(move jobs)
         let error = if stopped || result == .Some(0) { "" }
@@ -109,6 +115,9 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     else if snapshots(lane.record, jobs.env) is .Some(repo) {
         jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
     }
+    if !console && defaults.notices && jobs.checkpoint is .None {
+        notice(output, lane.record.meta.id, "Snapshots unavailable", "File changes cannot be verified for this turn.")
+    }
     jobs.next = lane.books.next_job
     let final_text = ""
     let reply = try {
@@ -120,8 +129,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         ModelError.Filtered => stop_reason("refusal")
         ModelError.Limit => stop_reason("max_tokens")
         ModelError.Steps => stop_reason("max_turn_requests")
-        ModelError.StreamEnd { reason, count } => .Err(RpcError { reason: end_message(reason, count) })
-        ModelError.Submission { bytes, elapsed, budget } => .Err(RpcError { reason: submission_message(bytes, elapsed, budget) })
+        ModelError.StreamEnd { reason, count } => .Err(RpcError { reason: if console { end_message(reason, count) } else { "HTTP stream ended without response.completed" } })
+        ModelError.Submission { bytes, elapsed, budget } => .Err(RpcError { reason: if console { submission_message(bytes, elapsed, budget) } else { "Model submission timed out waiting for response headers; outcome unknown" } })
         ModelError.Closed { .. } => .Err(RpcError { reason: "Model connection interrupted. Check completed work before resuming." })
         _ => .Err(RpcError { reason: "Turn failed. Check Freehands credentials, model and session logs." })
     }
@@ -156,16 +165,9 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     }
     if lane.socket is .None { lane.socket_state = SocketState {} }
     if stopped || reply is .Err(_) {
-        if lane.record.meta.mode == .Api {
-            lane.prefix = SavedPrefix {}
-            lane.usage.context = lane.record.meta.clean_context ?? 0
-        } else {
-            if !paired(lane.prefix.items) { let _ = repair(mut lane.prefix.items) }
-            lane.prefix.items.push(message("developer", "[harness] Previous turn interrupted."))
-        }
-        let _ = (try event_row(lane.record.dir, "turn_interrupted", "{}")).ok()
+        let reason = match reply { .Err(e) => e.reason.clone(), _ => "cancelled" }
         if stopped { reply = stop_reason("cancelled") }
-        if (try finish_response(lane.record, mut lane.prefix, lane.usage)) is .Err(_) { reply = .Err(RpcError {}) }
+        if (try save_interrupted(lane.record, mut lane.prefix, mut lane.usage, reason)) is .Err(_) { reply = .Err(RpcError {}) }
     }
     let _ = done.send(())
     if console {

@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         common: Link { lib_dirs: ["lib"], libs: ["iceoryx2_ffi_c"] }
         windows: Link { libs: ["psapi"] }
-        symbols: ["iox2_*", "socket", "sendto", "bind", "fcntl", "recv", "fh_iox_event", "shm_open", "shm_unlink", "kill", "CreateJobObjectW", "SetLastError", "OpenJobObjectW", "GetLastError", "QueryInformationJobObject", "CloseHandle", "fh_iox_key_eq", "fh_iox_visit", "memcpy", "prctl", "dup2", "getrusage", "sysctl", "proc_listpgrppids", "proc_listchildpids", "proc_pidinfo", "sysconf", "mach_timebase_info"]
+        symbols: ["iox2_*", "socket", "sendto", "bind", "fcntl", "recv", "fh_iox_event", "shm_open", "shm_unlink", "kill", "CreateJobObjectW", "SetLastError", "OpenJobObjectW", "GetLastError", "QueryInformationJobObject", "CloseHandle", "fh_iox_key_eq", "fh_iox_visit", "memcpy", "prctl", "getppid", "unshare", "TerminateJobObject", "dup2", "getrusage", "sysctl", "proc_listpgrppids", "proc_listchildpids", "proc_pidinfo", "sysconf", "mach_timebase_info"]
     }
     test_deps: [Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.io", caps: [.Fs, .Net] }]
     deps: [

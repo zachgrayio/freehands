@@ -84,14 +84,16 @@ priv fn grid_csv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>) -> str {
         csv_field(mut text, columns[i])
     }
     text.push("\r\n")
-    for row in rows {
-        for j in 0..row.len() {
-            if j != 0 { text.push(",") }
-            if row[j] is .Some(value) { csv_field(mut text, value) }
-        }
-        text.push("\r\n")
-    }
+    for row in rows { csv_row(mut text, row) }
     text
+}
+
+priv fn csv_row(mut text: str, row: Vec<Option<str>>) {
+    for j in 0..row.len() {
+        if j != 0 { text.push(",") }
+        if row[j] is .Some(value) { csv_field(mut text, value) }
+    }
+    text.push("\r\n")
 }
 
 priv fn export_grid(home: str, columns: Vec<str>, rows: Vec<Vec<Option<str>>>) -> str needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
@@ -100,16 +102,22 @@ priv fn export_grid(home: str, columns: Vec<str>, rows: Vec<Vec<Option<str>>>) -
     let id = std.Uuid.v4() ?? fail provider_error("Missing random source")
     let tag = id.text().replace("-", "")[0..12].clone()
     let file = child_path(target, "freehands-preview-$tag.csv")
-    let text = grid_csv(columns, rows)
     // Match NamedTempFile::persist_noclobber: a collision never overwrites
     // the existing export and readers never see an incomplete final name.
     let stage = std.sys.AtomicFile.create(file, 0x180)?
-    try { stage.write_all(text)? } catch { err => { std.sys.AtomicFile.abort(move stage); fail err } }
+    try {
+        stage.write_all(grid_csv(columns, []))?
+        for row in rows {
+            let line = ""
+            csv_row(mut line, row)
+            stage.write_all(line)?
+        }
+    } catch { err => { std.sys.AtomicFile.abort(move stage); fail err } }
     let (temp, fd) = std.sys.AtomicFile.into_parts(move stage)
     defer { let _ = try std.sys.Fs.remove_os(temp) }
     std.sys.Fs.close(move fd)?
     let name = temp.to_str() ?? fail provider_error("Invalid export path")
-    std.os.link(name, file) ?? fail provider_error("Cannot publish CSV export")
+    publish_new(name, file)?
     file
 }
 
@@ -122,7 +130,7 @@ priv fn read_grid(request: GridRead) -> GridReply needs { std.sys.Fs, std.sys.Ra
     if !all && first + limit <= t.rows.len() {
         return GridReply { page, rows: t.rows[first..first+limit].to_vec() }
     }
-    let rows = if request.file is .Some(path) {
+    let rows = if t.cached_rows > t.rows.len() && request.file is .Some(path) {
         if !all { return GridReply { page, rows: cached_page(path, t.columns.len(), first, limit)? } }
         cached_page(path, t.columns.len(), 0, t.cached_rows)?
     } else { t.rows.clone() }
@@ -168,6 +176,7 @@ priv fn grid_action(mut e: Dispatcher, mut sheet: Sheet, i: u64, action: GridAct
     let table = sheet.cells[i].table ?? return false
     let page = sheet.cells[i].grid
     step_grid(mut page, table, action)
+    if page == sheet.cells[i].grid && action != .Export { return true }
     let home: Option<str> = .None
     if action is .Export {
         let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
@@ -196,6 +205,7 @@ priv fn show_grid(mut s: Chat, id: u64, move reply: Result<GridReply, std.sys.Io
                         s.sheets[i].cells[j].grid = done.page
                         s.sheets[i].cells[j].grid_rows = done.rows
                     }
+                    if !done.notice.is_empty() && s.worksheet != .Some(i) { s.notice = done.notice.clone() }
                     s.sheets[i].diagnostic = done.notice
                 }
             }

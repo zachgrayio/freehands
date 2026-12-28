@@ -60,7 +60,7 @@ priv fn record_segments(r: Recording, mut prefix: SavedPrefix, mut usage: UsageT
         let answered = !reply.text.trim_view().is_empty()
         if answered {
             append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: reply.text.clone() })?
-            batch.answer = if segment.deltas.is_empty() { reply.text.clone() } else { segment.deltas.clone() }
+            batch.answer.push(if segment.deltas.is_empty() { reply.text } else { segment.deltas })
         }
         if reply.refused { batch.refused = true }
         account(mut usage, policy, response)

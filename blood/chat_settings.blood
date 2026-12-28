@@ -119,6 +119,7 @@ priv fn apply_preferences(mut e: Dispatcher, mut s: Chat, page: Preferences) nee
         return
     }
     save_preferences(e.defaults.home, page.original, cfg)?
+    e.defaults.cfg = cfg.clone()
     s.theme = configured_theme(cfg)
     s.notice = "Settings applied"
 
@@ -155,6 +156,7 @@ priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64
             if p.json.text() == std.json.encode_pretty(p.original) { return .Close }
             p.discard = true
         } else if ctrl && code == 115 {
+            if p.tree.cursor is .Some(_) { return .Stay }
             if detail {
                 advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
                 if p.tree.cursor is .Some(_) || p.tree.text is .Some(_) { return .Stay }

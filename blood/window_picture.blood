@@ -77,18 +77,23 @@ priv fn draw_texture(mut view: ui.View<u8>, pos: TexturePlacement, index: u64) {
 /// a scrolled first row and the bottom edge stop exactly at the feed bounds.
 priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut placements: Vec<TexturePlacement>, tab: u64, g: Gallery, metrics: tui.gpu.Options) needs { ui.WindowHost } {
     if !g.visible_frame { return }
-    let (cw,ch) = g.cell
+    let ch = g.pitch.1
     for a in g.visible {
         let item = g.items[a.slot]
         if item.image is .Some(pic) {
             let w = pic.w.to_u64()
-            let top = g.first.saturating_sub(a.first)*ch
-            let bottom = std.num.min(pic.h.to_u64(), (g.first+g.page-a.first)*ch)
+            let top = (g.first.saturating_sub(a.first).to_f64()*ch).to_u64()
+            let bottom = std.num.min(pic.h.to_u64(), ((g.first+g.page-a.first).to_f64()*ch).to_u64())
             if bottom <= top { continue }
             let height = bottom-top
             let key = TextureKey { tab, request: item.id, left: 0, top, width: w, height }
             let i = placements.len()
             if i == active.len() { active.push(WindowPicture {}) }
+            if active[i].key != .Some(key) {
+                for j in i+1..active.len() {
+                    if active[j].key == .Some(key) { active.swap(i,j); break }
+                }
+            }
             if active[i].key != .Some(key) {
                 release_picture(mut sh, mut active[i])
                 let data = pic.pixels.view_of()
@@ -98,7 +103,7 @@ priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut 
             }
             let start = g.top + a.first.saturating_sub(g.first)
             placements.push(TexturePlacement { handle: active[i].handle, left: (4+g.left).to_f32()*metrics.width,
-                top: start.to_f32()*metrics.height, width: w.to_f32()*metrics.width/cw.to_f32(), height: height.to_f32()*metrics.height/ch.to_f32() })
+                top: start.to_f32()*metrics.height, width: w.to_f32()/metrics.pixel_ratio, height: height.to_f32()/metrics.pixel_ratio })
         }
     }
 }

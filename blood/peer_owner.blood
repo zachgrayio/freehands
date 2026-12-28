@@ -149,11 +149,26 @@ priv fn start_endpoint(t: OwnerTask) -> Endpoint needs {
     }
 }
 
-priv fn retire(mut ep: Endpoint) needs { Iox, std.sys.Clock } {
-    // Never clear a claim during teardown. A surviving child still needs to
-    // be verified using its command evidence before its owner can be retired.
-    if ep.peer.state.command != 0 { return }
-    loop {
+priv fn retire(mut ep: Endpoint) needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now().saturating_add(2_000_000_000)
+    let id = ep.peer.state.command
+    // The caller has dropped all grants. A cancelled command has no reliable
+    // diff: wait for its writers, then invalidate the entire workspace.
+    if id != 0 && std.os.target() is .Windows && ep.writers is .Some(.Windows { session, .. }) {
+        let _ = WriterSys.terminate(session, 1)
+    }
+    while std.sys.Clock.now() < deadline {
+        if ep.peer.state.command != 0 {
+            if ep.writers is .Some(_) && !(quiet(id, ep.peer.state.session) ?? false) {
+                std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+                continue
+            }
+            try { finish_claim(mut ep.peer, id, .Some(workspace()))? } catch {
+                IpcError.Busy => { std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 }); continue }
+                _ => return
+            }
+            release_writers(ep.writers.take(), id)
+        }
         try { leave_endpoint(mut ep)?; return } catch {
             IpcError.Busy => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
             _ => return
@@ -171,6 +186,11 @@ priv fn drop_task(move t: OwnerTask) {
 
 priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random } {
     defer drop_task(move t)
+    // Iceoryx changes umask while binding sockets. Isolate only this thread.
+    if std.os.linux() && (try WriterSys.unshare(0x200)) is .Err(_) { // CLONE_FS
+        let _ = t.replies.send(.Failed(.Unavailable))
+        return
+    }
     let ep = try { start_endpoint(t)? } catch { e => { let _ = t.replies.send(.Failed(e)); return } }
     defer drop_endpoint(move ep)
     defer retire(mut ep)
@@ -335,7 +355,10 @@ pub fn claim(c: Client, seen: Observation, id: u64, paths: Paths) -> Decision fa
 
 pub fn settle_claim(c: Client, id: u64, changed: Option<Paths>) needs { std.sys.Clock } fails { Failure } {
     if id == 0 && changed is .None { return }
+    let budget = if std.os.target() is .Windows { 15_000_000_000u64 } else { 2_000_000_000u64 }
+    let deadline = std.sys.Clock.now().saturating_add(budget)
     loop {
+        if std.sys.Clock.now() >= deadline { fail Failure.Unsettled }
         match exchange_request(c, .Complete { id, changed: changed.clone() })? {
             .Done => return
             .Pending => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })

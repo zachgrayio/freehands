@@ -108,7 +108,8 @@ priv fn rebuild_processes(mut page: ProcessPage) {
     page.total = total
 }
 
-priv fn process_key(mut page: ProcessPage, code: u32) {
+priv fn process_key(mut page: ProcessPage, input: u32) {
+    let code = if input >= 65 && input <= 90 { input + 32 } else { input }
     if code == terminal.KEY_ESCAPE { page.open = false; return }
     page.notice = ""
     if code == terminal.KEY_UP { page.scroll = page.scroll.saturating_sub(1) }
@@ -228,6 +229,8 @@ priv fn process_table(row: ProcessLine, width: u64) -> Body {
 
 priv fn process_row(row: ProcessLine, width: u64, selected: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let line = process_table(row,width)
+    let metrics = (if width >= 51 { 11u64 } else { 0u64 }) + (if width >= 68 { 10u64 } else { 0u64 }) + 2*metric_width(width)
+    let name_end = cell_prefix(single(row.name),width.saturating_sub(metrics)).len()
     let bg = if selected { t.accent.foreground } else if row.parent is .None { t.raised } else { t.base }
     v.rich(width: .Fill, background: bg) { mut v =>
         let offset = 0u64
@@ -235,7 +238,7 @@ priv fn process_row(row: ProcessLine, width: u64, selected: bool, t: tui.Theme, 
             let ink = ink_style(span.ink,t)
             ink.background = bg
             if selected { ink.foreground = if span.ink.gutter { bg } else { t.base } }
-            if offset < row.name.len() && !(row.cpu is .Heading { .. }) { ink.bold = selected || row.parent is .None }
+            if span.end <= name_end && !(row.cpu is .Heading { .. }) { ink.bold = selected || row.parent is .None }
             v.span(line.text[offset..span.end],ink)
             offset = span.end
         }
@@ -273,7 +276,7 @@ priv fn draw_processes(mut page: ProcessPage, busy: bool, t: tui.Theme, mut v: t
             for i in 0..5 {
                 if i == 2 { v.text("  ") }
                 let on = if i < 2 { page.active == (i == 1) } else { order+2 == i }
-                v.text(labels[i],foreground: t.quiet.foreground,background: if on { t.accent.foreground } else { t.base },bold: true,underline: !on)
+                v.text(labels[i],foreground: if on { t.base } else { t.quiet.foreground },background: if on { t.accent.foreground } else { t.base },bold: true,underline: !on)
             }
             if width > start+stats.len() {
                 let gap = " ".repeat(width-start-std.text.str_width(stats))

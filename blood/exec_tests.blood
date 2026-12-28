@@ -124,3 +124,22 @@ test "inspector demand follows only the last admitted read wave and is capped ac
     let wave: Vec<Dispatch> = [eval, read.clone(), cold, help, read.clone(), read]
     assert inspector_demand(modes, wave, 2, false) == .Some(["javascript", "javascript"])
 }
+
+test "large output files preserve both ends without a size cutoff or a second truncation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "preview")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let path = child_path(dir, "result")
+        let head = "λ".repeat(20000)
+        let tail = "🍉".repeat(20000)
+        let _ = {
+            let fd = std.sys.Fs.open(path, .CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, head)?
+            let block = "x".repeat(1 << 20)
+            for _ in 0..16 { std.sys.Fs.write_all(fd, block)? }
+            std.sys.Fs.write_all(fd, tail)?
+        }
+        assert preview_file(path)? == "$head\n[middle truncated; full output: $path]\n$tail"
+    }
+}

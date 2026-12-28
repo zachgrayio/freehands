@@ -175,6 +175,9 @@ priv fn stage_calls(dir: str, prefix: SavedPrefix, batch: Vec<std.json.Value>, r
     } else { .None }
     let full = rollback_through is .Some(_) || prefix.live != prefix.good
     let items = if full { prefix.items.clone() } else { [] }
+    // A notebook reset or another local note may not yet be on disk.
+    // The delta starts at the durable prefix, not at this response.
+    if !full { append_from(mut items, prefix.items, prefix.saved) }
     append_from(mut items, batch, 0)
     let pending = Pending { version: if rollback_through is .Some(_) { 2 } else { 1 }, rollback_through, through: prefix.saved, base: .Some(base[0..32].to_vec()), full, items }
     let encoded = std.json.encode(pending)
@@ -215,6 +218,22 @@ priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json
     }
     prefix.fallback = .None
     append_from(mut prefix.items, items, 0)
+}
+
+/// Both CLI and editor turns must close open calls before publishing a
+/// recoverable prefix. Never use a failed API turn as a continuation.
+priv fn save_interrupted(r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, reason: str) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    if r.meta.mode == .Api {
+        prefix = SavedPrefix {}
+        usage.context = r.meta.clean_context ?? 0
+    } else {
+        if !paired(prefix.items) { let _ = repair(mut prefix.items) }
+        prefix.items.push(message("developer", "[harness] Previous turn interrupted."))
+    }
+    let _ = try event_row(r.dir, "turn_interrupted", "{\"error\":${std.json.encode(reason)}}")
+    finish_response(r, mut prefix, usage)?
 }
 
 priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals) needs {

@@ -42,11 +42,14 @@ test "recorded calls recover once before dispatch and across both mirror renames
         let pending = std.path.join(writer.dir, "pending.json")
         let response = model_output(MODEL_CALL)?
         let accepted = envelope(response, [])?
+        let reset = message("developer", "Notebook reset")
+        prefix.items.push(reset.clone())
         begin_response(writer, mut prefix, response, accepted)?
         let interrupted = load_history(writer.dir)?
-        assert interrupted.repaired == 1 && interrupted.items.len() == 3 && paired(interrupted.items)
-        assert field(interrupted.items[1], "id") == "hidden"
-        assert field(interrupted.items[2], "output") == "[interrupted before completion]"
+        assert interrupted.repaired == 1 && interrupted.items.len() == 4 && paired(interrupted.items)
+        assert interrupted.items[1] == reset
+        assert field(interrupted.items[2], "id") == "hidden"
+        assert field(interrupted.items[3], "output") == "[interrupted before completion]"
         let result = tool_output("c", "42\n[cell 0]")
         prefix.items.push(result)
         let saved_batch = std.sys.Fs.read_text(pending)?

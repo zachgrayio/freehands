@@ -106,8 +106,8 @@ priv fn check(code: str) needs { std.sys.Stdio } fails { blood.eval.Gap } {
             if diags.len() > 0 && diags[0].site is .Text { lo, hi } {
                 start = lo.to_u64()
                 end = hi.to_u64()
-                if start > code.len { start = code.len }
-                if end > code.len { end = code.len }
+                start = code.floor_char_boundary(std.num.min(start, code.len))
+                end = code.floor_char_boundary(std.num.clamp(end, start, code.len))
             }
             diagnose(move diags).message
         }

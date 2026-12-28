@@ -116,3 +116,16 @@ test "inline images leave literal and untrusted blocks alone; empty labels have 
     assert link_at(s,4,4) == .Some("chart.png") && link_at(s,16,4) is .None
     assert preview_frame(mut s.feed,40,10,mut rows,"") is .None && s.feed.gallery.areas.is_empty()
 }
+
+test "desktop thumbnails preserve fractional pitch across layout, bounds and pixel scaling" {
+    let g = Gallery { items: [Thumbnail { source: "x", vector: true }] }
+    let m = tui.gpu.Options { width: 7.8, height: 17.5, pixel_ratio: 2.0 }
+    assert gallery_layout(mut g,"/work",44,.Some(m))
+    assert g.width == 624
+    g.pending = .Some((1,0))
+    finish_thumbnail(mut g,1,.Some(image.Image { w: 624, h: 350, pixels: [] }))
+    assert g.items[0].cols == 40 && g.items[0].rows == 10
+    let img = decode_picture("<svg viewBox='0 0 2 1'/>",true,600,500) ?? fail std.NotFound {}
+    assert img.w == 600 && img.h == 300
+    assert img.pixels[0] == 255 && img.pixels[3] == 255
+}

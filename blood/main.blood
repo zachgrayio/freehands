@@ -120,6 +120,7 @@ priv fn internal_entry(verb: [u8]) -> Option<u8> needs {
     if std.bytes.eq(verb, b"--internal-job") { return .Some(internal_job(std.os.args())) }
     if std.bytes.eq(verb, b"--internal-worker") { return .Some(internal_worker(std.os.args(), false)) }
     if std.bytes.eq(verb, b"--internal-probe") { return .Some(internal_worker(std.os.args(), true)) }
-    if std.bytes.eq(verb, b"--internal-interpreter") { return .Some(replace_interpreter(std.os.args())) }
+    if std.bytes.eq(verb, b"--internal-interpreter") { return .Some(replace_interpreter(std.os.args(), true)) }
+    if std.bytes.eq(verb, b"--internal-leader") { return .Some(replace_interpreter(std.os.args(), false)) }
     .None
 }

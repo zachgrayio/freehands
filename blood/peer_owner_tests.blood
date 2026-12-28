@@ -177,3 +177,24 @@ test "worktree refusal releases every partial lease and aliases reserve only onc
         assert grants(all)?.len() == 2
     }
 }
+
+test "disconnect after a grant without a submitted writer retires and invalidates" {
+    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let observer = connect(home, home, repeated(3))?
+        defer disconnect(move observer)
+        {
+            let a = connect(home, home, repeated(4))?
+            defer disconnect(move a)
+            let (seen, _) = prepare(a)?
+            let id = command_id()?
+            assert claim(a, seen, id, workspace())? == .Clear
+            let _ = grant(a, id)?
+        }
+        assert alone(prepare(observer)?.0)
+        let again = connect(home, home, repeated(4))?
+        defer disconnect(move again)
+        assert !alone(prepare(again)?.0)
+    }
+}

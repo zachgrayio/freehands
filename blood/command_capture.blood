@@ -164,7 +164,7 @@ priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") ->
     command_patch(snapshot_git(s, args)?)?
 }
 
-priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, unrestricted: bool = false) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let s = turn.repo
     let lock = snapshot_lock(s)?
     defer release(move lock)
@@ -184,7 +184,7 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
         }
         if movement.affected.contains_str(path) { continue }
         let observed = (try freehands.peer.paths(s.root, s.mode, [path.clone()], .Observation)).ok()
-        let owned = claims is .Some(c) && observed is .Some(p) && freehands.peer.overlaps(c, p)
+        let owned = unrestricted || (claims is .Some(c) && observed is .Some(p) && freehands.peer.overlaps(c, p))
         interval.paths.put(path.clone(), owned)
     }
     let observed: Vec<str> = if movement.git_only { movement.affected.items() } else { [] }
@@ -220,12 +220,12 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>) 
     result
 }
 
-priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>) -> CommandDiff needs {
+priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>, unrestricted: bool = false) -> CommandDiff needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } {
     let capture = CommandDiff {}
     if before is .Some(b) && jobs.checkpoint.take() is .Some(turn) {
-        capture = verify_command(mut turn, b, declared) ?? CommandDiff {}
+        capture = verify_command(mut turn, b, declared, unrestricted) ?? CommandDiff {}
         jobs.checkpoint = .Some(turn)
     }
     capture

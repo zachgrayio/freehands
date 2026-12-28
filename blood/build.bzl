@@ -37,7 +37,7 @@ blood_build = rule(
         "link_tools": attr.label_list(allow_files = True),
         "native_libs": attr.label_list(allow_files = [".a", ".lib", ".tar"]),
         "entry": attr.string(),
-        "mode": attr.string(mandatory = True, values = ["tool", "compiler", "worker", "--dev", "--release"]),
+        "mode": attr.string(mandatory = True, values = ["tool", "compiler", "worker", "worker-release", "--dev", "--release"]),
         "out": attr.string(mandatory = True),
         "srcs": attr.label_list(allow_files = [".blood", ".txt", ".json", ".bash"]),
     },

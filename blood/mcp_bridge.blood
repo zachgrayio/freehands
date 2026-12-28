@@ -78,8 +78,8 @@ priv fn serve_bridge_request(move task: BridgeRequest) needs { rustls.Native, st
     let response = match move result {
         .Ok(data) => "{\"Ok\":${std.json.encode(data)}}\n"
         .Err(err) => {
-            let reason = if err.path == "Server busy" || err.path == "Missing server" { err.path } else { "Editor MCP request failed" }
-            "{\"Err\":\"$reason\"}\n"
+            let reason = if err.path == "Server busy" || err.path == "Missing server" || err.path.starts_with("MCP error ") { err.path } else { "Editor MCP request failed" }
+            "{\"Err\":${std.json.encode(reason)}}\n"
         }
     }
     if response.len() > 16 << 20 { return }
@@ -111,8 +111,12 @@ priv fn serve_bridge(move task: BridgeListener) needs { rustls.Native, std.sys.D
             i -= 1
             if active.view_linear()[i].is_finished() { std.sys.Thread.join(active.swap_remove(i) ?? continue) }
         }
+        if active.len_linear() >= 64 {
+            // Leave connections in the listen backlog until a slot is free.
+            let _ = stop.recv_timeout(INTERRUPT_SLICE)
+            continue
+        }
         let fd = std.sys.Net.accept_nonblocking(task.listener) ?? continue
-        if active.len_linear() >= 64 { std.sys.Net.close_quiet(move fd); continue }
         let call = BridgeRequest { wire: move fd, stop: stop.share(),
             slots: share_slots(task.slots), key: task.key.clone(), cwd: task.cwd.clone(), env: task.env.clone() }
         match std.sys.Thread.spawn(move call, std.sys.Thread.Options {}, serve_bridge_request) {

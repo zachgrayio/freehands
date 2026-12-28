@@ -32,12 +32,9 @@ pub fn reverify(home: str, root: str, sid: std.Uuid, vars: Vec<(str, str)>) need
             std.sys.Fs.write_atomic(std.path.join(session, "verified-until.json"), std.json.encode(now))?
         }
     } else if std.sys.Fs.exists(std.path.join(root, ".git"))? {
-        let env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0"]
-        for (k, v) in vars {
-            if !k.is_empty() && !k.contains("=") && !std.text.ascii_upper_str(k).starts_with("GIT_") && k != "OPENAI_API_KEY" { env.push("$k=$v") }
-        }
-        let repo = Snapshots { root: root.clone(), sessions: "", dir: "", env, mode: .Sensitive }
-        let _ = snapshot_git(repo, ["status", "--porcelain=v1", "--untracked-files=all"], false)?
+        // No subprocess: even read-only Git status can run repository filters.
+        let repo = git.discover(root) ?? fail provider_error("Cannot open workspace repository")
+        let _ = git.status.status(repo, git.status.Options {}) ?? fail provider_error("Cannot reverify workspace")
     } else {
         let rules = walk.Ignore.empty()
         inspect_disabled(root, "", mut rules, 0)?

@@ -157,10 +157,10 @@ priv fn submit_with(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str
         prepare_table(mut grid, cache)
         done.table = .Some(move grid)
     }
-    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(output, 16 << 20)? } catch {
+    let text = try { preview_file(output)? } catch {
         std.sys.IoError { kind, .. } => fail WireError.Io { kind }
     }
-    CellResult { completed: done, output: bytes.into_str_lossy() }
+    CellResult { completed: done, output: text }
 }
 
 priv fn windows_writers(p: Peering) -> Option<std.Uuid> {

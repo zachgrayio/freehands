@@ -546,9 +546,19 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.composer.active is .None &&
             ev is .Key { code, mods, kind } && menu_key(e, mut s, tui.KeyEvent { code, mods, kind }) { return .Redraw }
         if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
-        let physical = body_event(s.frame, ev)
+        if s.drawer.open && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE &&
+            (code == 99 || code == 67) && (mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER) {
+            let feeds = s.drawer.feeds
+            if feeds.focus == 0 { s.copy = .Some(std.text.join(member_details(s.drawer, member_index(s.drawer)), "\n")) }
+            else {
+                let line = if feeds.focus == 1 { feeds.plans } else { feeds.changes }
+                if line.index < line.items.len() { s.copy = .Some(line.items[line.index].text.clone()) }
+            }
+            return .Redraw
+        }
+        let physical = if s.drawer.open { ev.clone() } else { body_event(s.frame, ev) }
         let shortcut = ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_F1 + 5
-        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && s.frame.context > 0 && col.to_u64() >= s.frame.context && row.to_u64()+3 >= s.height
+        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && s.frame.context > 0 && col.to_u64() >= s.frame.context && row.to_u64() + (if s.height < 12 { 2u64 } else { 3u64 }) >= s.height
         if !s.drawer.open && (shortcut || meter) {
             if e.ready.len() > 0 { s.limits = .Some(edit_limits(e.ready.view_linear()[0].record.meta,e.defaults.cfg,e.defaults.options.window)) }
             return .Redraw

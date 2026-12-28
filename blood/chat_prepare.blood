@@ -71,6 +71,7 @@ priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move m
             if s.preferences is .Some(page) { save_preferences(e.defaults.home, page.original, cfg)? }
             else { fail provider_error("Settings closed before apply") }
             s.preferences = .None
+            e.defaults.cfg = cfg.clone()
             s.theme = configured_theme(cfg)
             s.pending_auto = .Some(modes)
             if s.started is .Some(_) { s.notice = "Auto providers will update after this turn" }

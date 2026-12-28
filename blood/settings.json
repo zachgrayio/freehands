@@ -74,6 +74,7 @@
         "null"
       ],
       "enum": [
+        "phosphor-red",
         "phosphor",
         "light",
         "dark",

@@ -41,12 +41,18 @@ priv fn drain_darwin(pid: i32) needs { CensusSys, std.sys.ProcSys, std.sys.Clock
     }
     let _ = try std.sys.ProcSys.send_signal(pid, std.os.SIGCONT)
     while std.sys.peek_child_exit(pid)? is .None {
+        let _ = try job_signal(pid, 9)
+        let _ = try job_signal(pid, std.os.SIGCONT)
         std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
     }
     let one = process_bytes(1, std.os.current_pid().to_i32())?
     let start = std.sys.Clock.now()
     while process_bytes(2, pid)? != one {
-        try { job_signal(-pid, 9)? } catch {
+        try {
+            job_signal(-pid, 9)?
+            let _ = try job_signal(-pid, std.os.SIGCONT)
+            start = std.sys.Clock.now()
+        } catch {
             std.os.Errno { code } => {
                 if code != std.os.EPERM || std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 {
                     fail std.os.Errno { code }
@@ -104,7 +110,7 @@ priv fn stop_darwin_helpers(pid: i32, detached_only: bool) needs {
                 if info.parent != pid.to_u32() { fail std.os.Errno { code: std.os.EIO } }
                 if detached_only && info.group == pid.to_u32() { continue }
                 if bsd_info(pid)?.status != 4 { fail std.os.Errno { code: std.os.EIO } }
-                job_signal(child, 9)?
+                if detached_only { job_signal(child, 9)? } else { let _ = try job_signal(child, 9) }
             }
             return
         }
@@ -125,8 +131,8 @@ priv fn darwin_request(pid: i32) needs {
 
 /// Edge-triggered read notifications: stdin belongs to the worker. Observe
 /// EOF without eating a request. Only fd 2 carries the supervisor handshake.
-priv fn wait_darwin_worker(pid: i32, control: bool) needs {
-    CensusSys, std.os.KqueueSys, std.sys.ProcSys, std.sys.Clock, std.os.Libc,
+priv fn wait_darwin_worker(watch: std.sys.SignalWatcher, pid: i32, control: bool) needs {
+    std.sys.Process, CensusSys, std.os.KqueueSys, std.sys.ProcSys, std.sys.Clock, std.os.Libc,
 } fails { std.os.Errno, std.sys.IoError } {
     let kq = std.os.KqueueSys.kqueue()?
     let owned = std.os.from_raw(kq)
@@ -146,14 +152,18 @@ priv fn wait_darwin_worker(pid: i32, control: bool) needs {
         }
     }
     let wait = std.os.Timespec { sec: 0, nsec: 250_000_000 }
-    while std.sys.peek_child_exit(pid)? is .None {
+    while !supervisor_stopping(watch) && std.sys.peek_child_exit(pid)? is .None {
         let n = try { std.os.KqueueSys.kevent64_8(kq, changes, 0, mut events, 8, 0, .Some(wait))? } catch {
             std.os.Errno { code } if code == std.os.EINTR => continue
             _ => ?
         }
         for i in 0..n.to_u64() {
             let e = events.items[i]
-            if e.flags & std.os.EV_ERROR != 0 { fail std.os.Errno { code: e.data.to_i32() } }
+            if e.flags & std.os.EV_ERROR != 0 {
+                if std.sys.peek_child_exit(pid)? is .Some(_) { return }
+                if e.data.to_i32() == std.os.ESRCH { continue }
+                fail std.os.Errno { code: e.data.to_i32() }
+            }
             if e.flags & std.os.EV_EOF != 0 || e.filter == -5 { return }
             if control && e.filter == std.os.EVFILT_READ && e.ident == 2 { darwin_request(pid)? }
         }

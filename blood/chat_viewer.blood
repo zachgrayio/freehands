@@ -61,7 +61,7 @@ priv fn draw_document(mut e: Dispatcher, mut doc: DocumentView, root: str, t: tu
         return
     }
     doc.gallery.left = 2
-    if gallery_layout(mut doc.gallery, root, v.width().to_u64().saturating_sub(4), metrics) { doc.width = 0 }
+    if gallery_layout(mut doc.gallery, root, v.width().to_u64(), metrics) { doc.width = 0 }
     document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
     request_images(mut e, mut doc.gallery, doc.top, doc.top+doc.page, 1)
     v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
@@ -133,11 +133,11 @@ priv fn follow_link(mut e: Dispatcher, mut s: Chat, target: str) needs {
 priv fn link_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs {
     std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } {
-    let old = s.press.take()
     if ev is .Mouse { kind, button: 0, col, row, .. } && (kind == terminal.MOUSE_PRESS || kind == terminal.MOUSE_RELEASE) {
+        let old = s.press.take()
         let link = link_at(s, col.to_u64(), row.to_u64()) ?? return false
         if kind == terminal.MOUSE_PRESS { s.press = .Some((col, row, link)); return true }
-        if old is .Some((x,y,prior)) && col == x && row == y && prior == link {
+        if old is .Some((_,_,prior)) && prior == link {
             follow_link(mut e, mut s, link)
             return true
         }

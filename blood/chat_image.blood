@@ -50,15 +50,21 @@ priv fn preview_svg(bytes: [u8]) -> bool {
     }
 }
 
-priv fn decode_picture(bytes: [u8], vector: bool) -> Option<image.Image> {
+priv fn decode_picture(bytes: [u8], vector: bool, fit_width: u64 = 0, fit_height: u64 = 0) -> Option<image.Image> {
     if vector {
         // The pure Blood parser has no filesystem or network capabilities.
         // Its bounded scanner charges repeated use, layers and path expansion.
         if bytes.len > 512 << 10 { return .None }
         if !preview_svg(bytes) { return .None }
         let view = svg.probe_svg_viewport(bytes, 0, 0) ?? return .None
-        if view.width > 8192 || view.height > 8192 || view.width * view.height > 16 << 20 { return .None }
-        let canvas = svg.render(bytes, view.width, view.height) ?? return .None
+        if view.width == 0 || view.height == 0 || view.width > 8192 || view.height > 8192 || view.width * view.height > 16 << 20 { return .None }
+        let scale = if fit_width > 0 && fit_height > 0 {
+            std.num.min(fit_width.to_f64()/view.width.to_f64(),fit_height.to_f64()/view.height.to_f64())
+        } else { 1.0f64 }
+        let w = std.num.max(1u64,std.f64.round(view.width.to_f64()*scale).to_u64())
+        let h = std.num.max(1u64,std.f64.round(view.height.to_f64()*scale).to_u64())
+        if w > 8192 || h > 8192 || w*h > 16 << 20 { return .None }
+        let canvas = svg.render_with_background(bytes,w,h,svg.rgba(255,255,255,255)) ?? return .None
         let svg.Surface { width, height, pixels } = move canvas
         return .Some(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels })
     }
@@ -102,7 +108,7 @@ priv struct Picture {
     priv y: Axis = Axis {}
     priv width: u64 = 0
     priv height: u64 = 0
-    priv pressed: Option<(u32,u32)> = .None
+    priv pressed: Option<u32> = .None
     priv controls: Vec<(u64,u64,u32)> = []
 }
 
@@ -168,12 +174,13 @@ priv fn picture_input(mut p: Picture, ev: terminal.Event) {
             else if kind == terminal.MOUSE_SCROLL_RIGHT { terminal.KEY_RIGHT }
             else { 0u32 }
         if code != 0 { picture_key(mut p, code); return }
+        if kind != terminal.MOUSE_PRESS && kind != terminal.MOUSE_RELEASE { return }
         let old = p.pressed.take()
         if row == 0 && button == 0 {
             for (left, right, key) in p.controls {
                 if col.to_u64() < left || col.to_u64() >= right { continue }
-                if kind == terminal.MOUSE_PRESS { p.pressed = .Some((col,key)) }
-                if kind == terminal.MOUSE_RELEASE && old == .Some((col,key)) { picture_key(mut p, key); return }
+                if kind == terminal.MOUSE_PRESS { p.pressed = .Some(key) }
+                if kind == terminal.MOUSE_RELEASE && old == .Some(key) { picture_key(mut p, key); return }
             }
         }
     }

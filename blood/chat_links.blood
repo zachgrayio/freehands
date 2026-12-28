@@ -56,6 +56,27 @@ priv fn link_boundary(b: u8) -> bool {
     }
 }
 
+/// URL punctuation is not a path boundary. Keep balanced parentheses,
+/// IPv6 brackets, ports, query parameters and line fragments intact.
+priv fn web_token_end(raw: str) -> u64 {
+    let end = 0u64
+    let round = 0u64
+    let square = 0u64
+    while end < raw.len() {
+        let c = raw.byte(end)
+        if std.text.is_ascii_space(c) || c == '"' || c == 39 || c == '`' || c == '<' || c == '>' || c == '|' { break }
+        if c == '(' { round += 1 }
+        if c == '[' { square += 1 }
+        if c == ')' { if round == 0 { break }; round -= 1 }
+        if c == ']' { if square == 0 { break }; square -= 1 }
+        end += 1
+    }
+    while end > 0 {
+        match raw.byte(end-1) { '.' | ':' | ',' | ';' | '!' | '?' => end -= 1, _ => break }
+    }
+    end
+}
+
 priv fn file_token_end(raw: str) -> u64 {
     let end = raw.len()
     while end > 0 {
@@ -97,7 +118,11 @@ priv fn mark_files(mut b: Body, idx: ProjectLinks) {
             let left = i
             let right = i
             let target: Option<str> = .None
-            if link_boundary(byte) {
+            if b.text[i..at].starts_with("https://") || b.text[i..at].starts_with("http://") {
+                i += web_token_end(b.text[i..at])
+                right = i
+                if web_link(b.text[left..right]) { target = .Some(b.text[left..right].clone()) }
+            } else if link_boundary(byte) {
                 i += 1
                 if (byte == '"' || byte == 39 || byte == '`') && (left == begin || link_boundary(b.text.byte(left-1))) {
                     let stop = std.bytes.find_byte(b.text, i, at, byte)

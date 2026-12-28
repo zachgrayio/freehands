@@ -22,6 +22,7 @@ priv fn append_locked(fd: std.os.Fd, data: str) needs { std.sys.Fs } fails { std
 }
 
 priv struct SocketState {
+    priv post: bool = false
     priv refreshed: bool = false
     priv steer: Option<Steer> = .None
     priv steered: bool = false

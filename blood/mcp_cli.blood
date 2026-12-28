@@ -87,6 +87,7 @@ priv fn user_pairs(spec: std.json.Value, key: str) -> Vec<(str,str)> needs { std
         for i in 0..keys.len() {
             let value = mcp_expand(values[i].as_str() ?? fail mcp_error())?
             let name = server_key(keys[i],value,key == "headers") ?? fail mcp_error()
+            for (seen,_) in pairs { if name == seen { fail provider_error("Duplicate MCP $key entry: $name") } }
             pairs.push((name,value))
         }
         return pairs
@@ -99,14 +100,19 @@ priv fn user_server(home: str, name: str) -> McpServer needs { std.sys.Env, std.
     let map = data.get_view("mcp_servers") ?? fail provider_error("Unknown server $name")
     let spec = map.get_view(name) ?? fail provider_error("Unknown server $name")
     if spec.get_view("url") is .Some(url) && !url.is_null() {
-        return McpServer { name: name.clone(), url: mcp_expand(url.as_str() ?? fail mcp_error())?, headers: user_pairs(spec,"headers")? }
+        if spec.get_view("command") is .Some(command) && !command.is_null() { fail provider_error("Specify either command or url for $name") }
+        let address = mcp_expand(url.as_str() ?? fail mcp_error())?
+        let _ = http.parse_url(address) ?? fail mcp_error()
+        return McpServer { name: name.clone(), url: address, headers: user_pairs(spec,"headers")? }
     }
     let args: Vec<str> = []
     if spec.get_view("args") is .Some(a) && !a.is_null() {
         if !a.is_array() { fail mcp_error() }
         for i in 0..a.len() { args.push(mcp_expand((a.at(i) ?? fail mcp_error()).as_str() ?? fail mcp_error())?) }
     }
-    McpServer { name: name.clone(), command: mcp_expand(field(spec,"command"))?, args, env: user_pairs(spec,"env")? }
+    let command = mcp_expand(field(spec,"command"))?
+    if command.trim_view().is_empty() || command.contains("\0") { fail provider_error("Missing MCP command for $name") }
+    McpServer { name: name.clone(), command, args, env: user_pairs(spec,"env")? }
 }
 
 priv fn mcp_output(data: std.json.Value) -> std.json.Value needs {

@@ -28,7 +28,12 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
     """
 }
 
-priv fn output_path(dir: str, turn: u64, i: u64) -> str {
+priv fn output_path(r: Recording, turn: u64, i: u64) -> str needs { std.sys.Random } fails { ModelError } {
+    let dir = r.dir
+    if r.meta.forked_from is .Some(_) {
+        let id = std.Uuid.v4() ?? fail ModelError.Worker
+        return child_path(child_path(dir, "outputs"), "tool-${id.text()}.txt")
+    }
     let number = "0".repeat(3u64.saturating_sub("$turn".len()))
     child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
 }
@@ -39,7 +44,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
     let path = if user {
         let id = std.Uuid.v4() ?? fail ModelError.Worker
         child_path(child_path(r.dir, "outputs"), "user-${id.text()}.txt")
-    } else { output_path(r.dir, turn, i) }
+    } else if read is .Some(timed) { timed.path.clone() } else { output_path(r, turn, i)? }
     let tool_id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
     let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
     let patch = InlineDiff {}
@@ -52,6 +57,17 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             row.text = "${provider_label(p)} provider help"
             row.command = "help ${p.name}"
             std.sys.Fs.write_atomic(path, row.output)?
+            let data = """
+            {"provider":${std.json.encode(p.name)},"action":"help","command":${std.json.encode(row.command)},"exit_code":0,"output_file":${std.json.encode(path)},"duration_s":0}
+            """
+            event_row(r.dir, "tool_call", data.trim())?
+            if jobs.editor is .Some(u) {
+                if u.console {
+                    emit_live(u, .Tool { id: tool_id.clone(), mode: provider_label(p), title: row.text.clone(), code: row.command.clone() })?
+                    let display = CellDisplay { index, title: row.text.clone(), code: row.command.clone(), action: .Eval, reset: false, checkpoints: false, completed: .None }
+                    emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
+                } else { editor_emit(u, completed_call(tool_id, command_report(row.output, .None, row.edits), 0, .Some(row.text.clone())))? }
+            }
         }
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
@@ -59,7 +75,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             errdefer { if !batch && jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, user) } }
             if !batch {
                 if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
-                if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell)? }
+                if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell, command_only(modes))? }
             }
             let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
             let timed = read ?? {
@@ -75,7 +91,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                     }
                     _ => ?
                 }
-                TimedOutcome { result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
+                TimedOutcome { path: path.clone(), result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
             }
             let outcome = timed.result
             remember_rows(mut books.rows, p.name, outcome.table_file)
@@ -95,7 +111,8 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             """
             event_row(r.dir, "tool_call", data.trim())?
             if !batch {
-                let capture = verify_interval(mut jobs, before, cell.editing)
+                let unrestricted = user || jobs.peering.client is .None || !jobs.peering.advertise
+                let capture = verify_interval(mut jobs, before, cell.editing, unrestricted)
                 finish_cell(mut jobs.peering, capture, user)?
                 row.edits = capture.edits
                 patch = capture.patch
@@ -134,12 +151,10 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     defer close_jobs(move jobs)
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut peer, Peering {})))
     defer close_peer(std.mem.replace(mut peer, std.mem.replace(mut jobs.peering, Peering {})))
-    if o.peer {
-        if snapshots(r, jobs.env) is .Some(repo) { jobs.checkpoint = (try start_checkpoint(move repo, r, o.prompt)).ok() }
-        if jobs.checkpoint is .None {
-            let reason = if setting_on(std.sys.Env.var("FREEHANDS_NO_SNAPSHOTS") ?? "") { "FREEHANDS_NO_SNAPSHOTS" } else { "cannot capture workspace" }
-            std.sys.Stdio.eprintln("Warning: snapshots unavailable: $reason. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected.")
-        }
+    if snapshots(r, jobs.env) is .Some(repo) { jobs.checkpoint = (try start_checkpoint(move repo, r, o.prompt)).ok() }
+    if o.peer && jobs.checkpoint is .None {
+        let reason = if setting_on(std.sys.Env.var("FREEHANDS_NO_SNAPSHOTS") ?? "") { "FREEHANDS_NO_SNAPSHOTS" } else { "cannot capture workspace" }
+        std.sys.Stdio.eprintln("Warning: snapshots unavailable: $reason. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected.")
     }
     defer { if jobs.checkpoint.take() is .Some(turn) { let _ = try finish_checkpoint(move turn) } }
     let pin = pin_turn(r, UsageTotals {})?
@@ -147,10 +162,11 @@ priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, end
     reload_outbox(mut jobs)?
     let prefix = begin_save(r, o.prompt, context)?
     defer { let _ = try publish_session(mut jobs.peering, r.meta, prefix, "idle") }
-    let socket_state = SocketState {}
-    let conn = authenticated_socket(endpoint, r, mut socket_state, credentials(endpoint, r.meta.mode)?)?
-    defer abort_socket(move conn)
     let usage = UsageTotals {}
+    errdefer { let _ = try save_interrupted(r, mut prefix, mut usage, "exec interrupted") }
+    let socket_state = SocketState {}
+    let conn = authenticated_socket(endpoint, r, mut socket_state, jobs, credentials(endpoint, r.meta.mode)?)?
+    defer abort_socket(move conn)
     let books = notebooks()
     defer close_books(move books)
     let pool = plan_pool()
@@ -191,10 +207,10 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     while steps < o.max_turns {
         let results_only = socket_state.steer is .Some(_)
         if !results_only && steps > 0 && prepare {
-            reconnect(mut conn, mut socket_state, endpoint, r, .None, true)?
+            reconnect(mut conn, mut socket_state, endpoint, r, jobs, .None, true)?
         }
         if !results_only && !conn.post && (socket_state.completed.len() >= 1024 || !reusable(mut conn, socket_state)) {
-            reconnect(mut conn, mut socket_state, endpoint, r)?
+            reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
         }
         if prepare && !results_only {
             prepare = false
@@ -213,21 +229,26 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
             // A pending or even rejected steer cannot be regenerated on
             // a fresh connection. Leave its input available for review.
             ModelError.Auth { reason } if !socket_state.refreshed && !socket_state.steered => {
-                reconnect(mut conn, mut socket_state, endpoint, r, .Some(reason))?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs, .Some(reason))?
+                continue
+            }
+            ModelError.Connect if !socket_state.steered => {
+                if !wait_retry(mut retries, jobs, false, 0)? { fail ModelError.Connect }
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
             ModelError.Rejected { status, after } => {
                 if socket_state.steered { fail ModelError.Rejected { status, after } }
                 event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
                 if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
-                reconnect(mut conn, mut socket_state, endpoint, r)?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
             ModelError.Closed { code } => {
                 if socket_state.steered || stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
                     fail ModelError.Closed { code }
                 }
-                reconnect(mut conn, mut socket_state, endpoint, r)?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
             ModelError.Overflow => {
@@ -240,7 +261,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
             ModelError.ParentMiss => {
                 event_row(r.dir, "api_error", r#"{"status":400,"error":"WebSocket previous_response_not_found"}"#)?
                 // A fresh socket has no parent, so the same miss can't loop.
-                reconnect(mut conn, mut socket_state, endpoint, r)?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
             ModelError.Http { status } => {
@@ -249,7 +270,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
                 finish_response(r, mut prefix, usage)?
-                reconnect(mut conn, mut socket_state, endpoint, r)?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
             _ => ?

@@ -25,7 +25,10 @@ priv fn run(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.
     if check { return }
     if installing {
         let path = if custom { args[7].clone() } else { default_root()? }
-        install(dir, std.sys.Fs.resolve(path)?)?
+        let base = std.sys.Env.var_non_empty("BUILD_WORKING_DIRECTORY") ?? fail invalid("Use bazel run")
+        let target = std.path.join(base, path)
+        std.sys.Fs.make_dir_all(target)?
+        install(dir, std.sys.Fs.resolve(target)?)?
     } else {
         let workspace = std.sys.Env.var_non_empty("BUILD_WORKSPACE_DIRECTORY") ?? fail invalid("Use bazel run")
         let name = std.path.file_name(archive) ?? fail invalid(archive)
