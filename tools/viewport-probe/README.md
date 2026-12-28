@@ -32,6 +32,28 @@ Desktop captures, same Midnight profile and 1344×756 window, on software Vulkan
 | ![Rust chooser](../../docs/images/blood/rust-chooser.png) | ![Blood chooser](../../docs/images/blood/chooser.png) |
 | ![Rust chat](../../docs/images/blood/rust-chat.png) | ![Blood chat](../../docs/images/blood/midnight.png) |
 
+## Keyboard interaction audit
+
+[Download the separate keyboard atlas](../../docs/images/blood/keyboard-comparison.zip)
+(**Download raw file**, extract, open `index.html`). It covers 20 editing
+sequences × three sizes. The terminal captures include the live FPS badge:
+11/60 pairs match every character as recorded; 48/60 match text if only that
+badge is ignored. None match every visible style cell. The CSV is unadjusted.
+
+The four differing sequences at each size are `draft_cut` (isolated Rust
+cannot reach a desktop clipboard; Blood writes OSC 52 to the PTY),
+`draft_lines` and `draft_shift` (Blood keeps combining marks with the base
+character), and `sheet_undo` (the asynchronous Checking… notice). Do not
+infer clipboard contents or submission behavior from the captures. The shared
+`terminal::composer_*` tests verify actual request bodies. The worksheet tests
+check click placement, recall, paging and complete sorted CSV output.
+
+To repeat just this subset, use the command below with `--states` set to:
+
+```text
+draft_select,draft_replace,draft_paste,draft_cut,draft_cancel,draft_word,draft_shift,draft_undo,draft_redo,draft_yank,draft_ends,draft_lines,draft_wrap,draft_slash,draft_help,draft_search,settings_undo,resume_replace,sheet_undo,cell_undo
+```
+
 ## Compare Rust and Blood terminal frames
 
 `compare.py` opens both real binaries on controlling PTYs. It creates disposable

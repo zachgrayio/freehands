@@ -128,6 +128,31 @@ CASES = {
         ("Run cell", "1–2/2 rows"),
     ],
 }
+# Exercise actual editing effects. A shortcut label in the help sheet says
+# nothing about what happens to the underlying draft, focus or undo stack.
+DRAFT = "\x1b[200~first line\n猫 and e\u0301\x1b[201~"
+CASES.update({
+    "draft_select": [DRAFT, "\x01"],
+    "draft_replace": [DRAFT, "\x01Z"],
+    "draft_paste": [DRAFT, "\x01\x1b[200~replacement\x1b[201~"],
+    "draft_cut": [DRAFT, "\x01\x18"],
+    "draft_cancel": [DRAFT, "\x01", "\x1b", "!"],
+    "draft_word": ["one two three", "\x1b[1;5D\x1b[1;6D!"],
+    "draft_shift": [DRAFT, "\x1b[1;2D!"],
+    "draft_undo": ["alpha", "\x01Z\x15"],
+    "draft_redo": ["alpha", "\x17\x15\x12"],
+    "draft_yank": ["alpha beta", "\x17\x19"],
+    "draft_ends": ["abcdef", "\x1b[H\x06\x04\x05\x02!"],
+    "draft_lines": [DRAFT, "\x10\x0b\x0e!"],
+    "draft_wrap": ["word " * 32, "\x1b[A!"],
+    "draft_slash": ["/the", "\x01Z"],
+    "draft_help": ["?", "\x01Z"],
+    "draft_search": ["draft", "\x1bOS", "filter", "\x01!"],
+    "settings_undo": ["/settings\r", "\t", "\x01Z\x15"],
+    "resume_replace": ["\x12", "\x01Z\x15"],
+    "sheet_undo": ["/code\r", "abc", "\x15"],
+    "cell_undo": [INPUT, DOWN, "\r", "abc", "\x15"],
+})
 # Actions after a successful cell use the same worker, not fabricated output.
 CELL = ["/code\r", "latency_ms = 6 * 7", ("Run cell", "int = 42")]
 CASES.update(

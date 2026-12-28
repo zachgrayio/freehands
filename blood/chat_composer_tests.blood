@@ -112,3 +112,21 @@ test "connection stats distinguish waiting, receiving, complete and interrupted 
     s.http = false
     assert response_lines(s,"server")[2] == "Response interrupted"
 }
+
+test "composer gaps and stale busy buttons never send a draft" {
+    let s = Chat { cwd: "/w", folder: Project { root: "/w", trusted: .Some(false), git: false } }
+    s.frame = ChatFrame { input: 10, lines: 1, x: 2, width: 96, mode: 10, send: 88 }
+    assert composer_hit(s,5,12) == .Some(.Mode)
+    assert composer_hit(s,88,12) == .Some(.Send)
+    s.started = .Some(1)
+    assert composer_hit(s,88,12) is .None
+    s.frame.send = 60
+    s.frame.priority = 68
+    assert composer_hit(s,66,12) == .Some(.Queue)
+    assert composer_hit(s,67,12) is .None
+    assert composer_hit(s,68,12) == .Some(.Priority)
+    assert composer_hit(s,92,12) is .None
+    assert composer_hit(s,93,12) == .Some(.Stop)
+    s.started = .None
+    assert composer_hit(s,93,12) is .None
+}

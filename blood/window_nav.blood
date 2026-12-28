@@ -136,7 +136,7 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
         if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS && nav.cursor < nav.rows.len() { return nav.rows[nav.cursor].action.clone() }
         if code != terminal.KEY_ESCAPE && code != terminal.KEY_UP && code != terminal.KEY_DOWN && code != terminal.KEY_ENTER {
             let previous = nav.filter.text()
-            let _ = nav.filter.handle_key(tui.KeyEvent { code, mods, kind })
+            let _ = nav.filter.handle_editor_key(tui.KeyEvent { code, mods, kind },true)
             if nav.filter.text() != previous { return .Filter }
         }
         nav_reveal(mut nav)

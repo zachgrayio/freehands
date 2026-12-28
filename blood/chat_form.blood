@@ -142,7 +142,7 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
     let left = field_split(w,p.focus)
     let right = w-left
     let dirty = p.json.text() != std.json.encode_pretty(p.original)
-    let title = if dirty { " Settings  ● Modified" } else { " Settings" }
+    let title = if !p.invalid.is_empty() { " Settings  Check settings" } else if dirty { " Settings  ● Modified" } else { " Settings" }
     let buttons = field_buttons(w,p.focus)
     let count = h-8
     p.tree.capacity = count
@@ -151,7 +151,8 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
     let choosing = p.tree.cursor is .Some(_)
     let auto = choosing && item.kind == "tabs"
     let message = if p.discard { "Enter discard · Esc keep editing" } else if !p.message.is_empty() { p.message.clone() }
-        else if p.replace { "All selected" } else if p.focus { "Ctrl+S apply · Ctrl+D cancel" }
+        else if !p.invalid.is_empty() { p.invalid.clone() }
+        else if p.focus && p.json.selection() is .Some(span) && span.start == 0 && span.end == p.json.text().len() { "All selected" } else if p.focus { "Ctrl+S apply · Ctrl+D cancel" }
         else if p.tree.text is .Some(_) { "Enter done · Esc back" }
         else if auto && p.overridden { "Launch override active · Apply changes defaults only" }
         else if auto { "Space toggle · Enter done · Esc back" } else if choosing { "↑↓ choose · Enter done · Esc back" }
@@ -180,7 +181,7 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
                         v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..count { v.text("│",foreground: edge) } }
                         if p.focus {
                             p.json.sync_scroll(inside,count.to_u16())
-                            tui.text_input(mut v,"settings-json",mut p.json,"{}",tui.TextInputOptions { foreground: t.text.foreground,
+                            tui.text_input(mut v,"settings-json",mut p.json,"",tui.TextInputOptions { foreground: t.text.foreground,
                                 width: .Fixed { cells: inside },height: .Fixed { cells: count.to_u16() }, background: t.base })
                         } else {
                             v.col(width: .Fixed { cells: inside },height: .Fill,clip: true) { mut v =>
@@ -226,6 +227,6 @@ priv fn draw_preferences(mut p: Preferences, t: tui.Theme, mut v: tui.View<TurnE
             let note = if p.focus { "Edit JSON · Tab to return to fields · Ctrl+A select all · Ctrl+U undo" } else { "${std.text.join(item.path," › ")}  ${item.description}" }
             v.text_untrusted(note,foreground: t.quiet.foreground,height: .Fixed { cells: 2 },wrap: true)
         }
-        v.text_untrusted(message, foreground: if p.discard || !p.message.is_empty() { t.warn.foreground } else { t.quiet.foreground })
+        v.text_untrusted(message, foreground: if !p.invalid.is_empty() { t.danger.foreground } else if p.discard || !p.message.is_empty() { t.warn.foreground } else { t.quiet.foreground })
     }
 }

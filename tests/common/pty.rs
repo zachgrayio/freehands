@@ -89,6 +89,35 @@ impl Terminal {
             self.display.process(&bytes);
         }
     }
+    // A bare Escape is also the legacy Alt prefix. Observe the selection
+    // repaint before sending another key, even when no glyph has changed.
+    #[allow(dead_code)] // The ACP fixture shares this module.
+    pub(crate) async fn toggle_selection(&mut self, keys: &str, marker: &str) {
+        let background = |screen: &vt100::Screen| {
+            let (rows, cols) = screen.size();
+            let width = u16::try_from(marker.len()).expect("ASCII fixture");
+            for y in 0..rows {
+                for x in 0..=cols - width {
+                    let cell = screen.cell(y, x)?;
+                    if marker.starts_with(cell.contents())
+                        && screen.contents_between(y, x, y, x + width) == marker
+                    {
+                        return Some(cell.bgcolor());
+                    }
+                }
+            }
+            None
+        };
+        let before = background(self.display.screen()).expect("draft not displayed");
+        self.type_keys(keys);
+        while let Some(bytes) = self.output.recv().await {
+            self.display.process(&bytes);
+            if background(self.display.screen()).is_some_and(|after| after != before) {
+                return;
+            }
+        }
+        panic!("terminal closed before {marker:?} selection changed");
+    }
     pub(crate) async fn until(&mut self, marker: &str) {
         // Ratatui diffs may leave unchanged cells between cursor jumps. Match
         // newly visible text as well as exact bytes (including ConPTY probes).

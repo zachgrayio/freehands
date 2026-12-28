@@ -67,6 +67,8 @@ priv struct Chat {
     priv queue_hits: Vec<QueueHit> = []
     priv followups: std.VecDeque<str> = std.VecDeque.new()
     priv copy: Option<str> = .None
+    priv cutting: bool = false
+    priv modified_enter: bool = false
     priv notice: str = ""
     priv deferred: Vec<PeerPatch> = []
     priv viewer: Option<DocumentView> = .None
@@ -394,6 +396,15 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
     .Redraw
 }
 
+/// Modified Enter and the send buttons accept completions exactly like
+/// Enter. In particular, completing a file mention must not send the draft.
+priv fn send_prompt(mut e: Dispatcher, mut s: Chat, priority: bool) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if menu_key(e,mut s,tui.KeyEvent { code: terminal.KEY_ENTER }) { return .Redraw }
+    submit_chat(mut e,mut s,priority && s.started is .Some(_))
+}
+
 priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
@@ -404,6 +415,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
     }
     if s.limits is .Some(_) { limits_key(mut e,mut s,ev); return .Redraw }
     let click = s.drag is .Some(_) && ev is .Mouse { kind: terminal.MOUSE_RELEASE, button: 0, .. }
+    let pressed: Option<ComposerAction> = if s.drag is .Some(drag) { drag.control } else { .None }
     if drag_event(mut s, ev) { return .Redraw }
     if s.viewer is .Some(doc) && doc.picture is .None { let _ = drag_start(mut s, ev, s.width) }
     if s.viewer is .Some(_) && viewer_input(mut e, mut s, ev) { return .Redraw }
@@ -523,6 +535,10 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         } else { return .None }
     }
     if !s.sid.is_empty() && s.pending is .None {
+        if !s.drawer.open && ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_ESCAPE && s.notice == MODE_HINT {
+            s.notice = ""
+            return .Redraw
+        }
         if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.notebook {
             if pick_input(mut e, mut s, ev) || cell_input(mut e, mut s, ev, rx) { return .Redraw }
         }
@@ -540,34 +556,43 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             let f = s.frame
             let x = col.to_u64()
             let y = row.to_u64()
-            if s.started is .Some(_) && queue_action(mut e,mut s,x,y) { return .Redraw }
             if y == f.input && f.badge > 0 && x >= f.badge && x+2 < f.x+f.width {
                 s.show_connection = std.sys.Clock.now().saturating_add(6_000_000_000)
                 return .Redraw
             }
-            let bottom = f.input + 1 + f.lines + 2*f.inset
-            if y == bottom && f.send > 0 {
-                if x >= f.x+3 && x < f.x+3+f.mode && s.started is .None {
+        }
+        if !s.drawer.open && click && pressed is .Some(control) && ev is .Mouse { row,col,.. } {
+            if composer_hit(s,col.to_u64(),row.to_u64()) != pressed { return .Redraw }
+            match control {
+                .Mode => {
+                    if !s.draft.is_empty() { s.notice = MODE_HINT; return .Redraw }
                     s.draft.set_text("/code ")
-                    suggest_prompt(e, mut s)
-                    return .Redraw
+                    suggest_prompt(e,mut s)
                 }
-                let right = f.x + f.width.saturating_sub(2)
-                if x >= f.send && x < right {
-                    if s.started is .Some(_) && x+3 >= right {
-                        for task in e.busy.view_linear() { task.cancel.close() }
-                        s.stopping = true
-                        return .Redraw
+                .Stop => {
+                    for task in e.busy.view_linear() { task.cancel.close() }
+                    s.stopping = true
+                }
+                .Promote(index) | .Remove(index) => {
+                    s.queue_hits.clear()
+                    if take_followup(mut s.followups,index) is .Some(text) && control is .Promote(_) {
+                        e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(text.clone()) })
                     }
-                    return submit_chat(mut e, mut s, f.priority > 0 && x >= f.priority)
                 }
+                .Send | .Queue | .Priority => return send_prompt(mut e,mut s,control == .Priority)
             }
+            return .Redraw
         }
         if drawer_input(mut s.drawer, physical) { return .Redraw }
         let local = below_drawer(s.drawer, physical)
         if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
         let right = if s.notebook && s.dock.pane != 0 && ev is .Mouse { row, .. } && row.to_u64() < s.dock.height + s.drawer.grip + s.frame.y { s.width.saturating_sub(s.dock.pane + 1) } else { s.width }
         let down = drag_start(mut s, ev, right)
+        if down && s.drag.take() is .Some(d) {
+            let origin = d
+            origin.control = composer_hit(s,origin.x,origin.y)
+            s.drag = .Some(origin)
+        }
         if link_input(mut e, mut s, local) || down { return .Redraw }
         let action = local
         if click && local is .Mouse { button, row, col, mods, sub_x, sub_y, .. } {
@@ -639,8 +664,26 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             if s.followups.pop_back() is .Some(text) { s.draft.set_text(text) }
             return .Redraw
         }
-        if ctrl && (code == terminal.KEY_ENTER || code == 103 || code == 71 || code == 7) { return submit_chat(mut e, mut s, true) }
-        match s.draft.handle_key(tui.KeyEvent { code, mods, kind }) {
+        let primary = mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER
+        if primary && (code == 97 || code == 65 || code == 1) {
+            close_menu(e,mut s)
+            s.draft.select_all()
+            return .Redraw
+        }
+        if primary && (code == 120 || code == 88 || code == 24) {
+            if s.draft.selected_text() is .Some(text) {
+                close_menu(e,mut s)
+                s.copy = .Some(text)
+                s.cutting = true
+            }
+            return .Redraw
+        }
+        if primary && code == terminal.KEY_ENTER {
+            s.modified_enter = true
+            return send_prompt(mut e,mut s,true)
+        }
+        if primary && ctrl && (code == 103 || code == 71 || code == 7) { return send_prompt(mut e,mut s,true) }
+        match s.draft.handle_editor_key(tui.KeyEvent { code, mods, kind }) {
             .Submit => return submit_chat(mut e, mut s)
             .Cancel if s.started is .Some(_) => {
                 for task in e.busy.view_linear() { task.cancel.close() }
@@ -718,6 +761,7 @@ priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta
     let folder = project(cwd, defaults.cfg)
     let home = defaults.home.clone()
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
+    chat.modified_enter = window is .Some(_) || std.os.target() is .Windows
     if window is .None { chat.images = console_images() }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
@@ -776,15 +820,16 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx =>
                 let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
-                if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text) }
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text)) }
                 action
             },
             { mut state, mut grid =>
                 completed_draw(mut state.chat.paints, std.sys.Clock.now())
                 paint_drag(mut state.chat, mut grid, depth)
-                if state.chat.copy.take() is .Some(text) { state.chat.notice = copy_message(text); true } else { false }
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text)); true } else { false }
             },
             { mut state, mut grid, caps, form, mut out, closing =>
+                if caps.kitty_keyboard_queried && caps.kitty_keyboard { state.chat.modified_enter = true }
                 if report { report_status(mut state.last_status, state.chat, mut out, closing) }
                 image_layer(mut state.graphics, state.chat, mut grid, caps, form, mut out, closing)
             })

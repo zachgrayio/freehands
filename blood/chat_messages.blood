@@ -37,13 +37,23 @@ priv fn end_copy(mut f: ChatFeed) {
     f.scroll = 0
 }
 
-priv fn copy_message(text: str) -> str needs { std.sys.Stdio, std.sys.Env } {
+priv fn clipboard_error(text: str) -> Option<str> needs { std.sys.Stdio, std.sys.Env } {
     let caps = terminal.caps_from_env()
-    if !caps.can_write_clipboard() { return "Clipboard unavailable: terminal does not support OSC 52" }
+    if !caps.can_write_clipboard() { return .Some("Clipboard unavailable: terminal does not support OSC 52") }
     let seq = terminal.clip_seq_for(text, caps.mux)
-    if seq.is_empty() { return "Clipboard unavailable: message too long" }
-    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(seq) ?? return "Clipboard unavailable: write failed" }
-    "Copied to clipboard"
+    if seq.is_empty() { return .Some("Clipboard unavailable: message too long") }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(seq) ?? return .Some("Clipboard unavailable: write failed") }
+    .None
+}
+
+/// Called synchronously by both hosts, before the next input event. Never
+/// delete a selection until the clipboard has accepted its exact bytes.
+priv fn clipboard_done(mut s: Chat, error: Option<str>) {
+    let cut = s.cutting
+    s.cutting = false
+    if error is .Some(reason) { s.notice = reason.clone(); return }
+    if cut { let _ = s.draft.cut() }
+    s.notice = "Copied to clipboard"
 }
 
 priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs { std.sys.Env, std.sys.Stdio } {
@@ -81,7 +91,7 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
             }
             return true
         }
-        if s.feed.search is .None && code == terminal.KEY_UP && mods == 0 && s.draft.cursor_coords().1 == 0 {
+        if s.feed.search is .None && code == terminal.KEY_UP && mods == 0 && s.draft.selection() is .None && s.draft.screen_cursor().1 == 0 {
             return select_message(mut s.feed, false)
         }
     }
@@ -93,7 +103,7 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
         if code == terminal.KEY_ESCAPE { return true }
         if code == terminal.KEY_UP { q.scroll = q.scroll.saturating_add(1) }
         else if code == terminal.KEY_DOWN { q.scroll = q.scroll.saturating_sub(1) }
-        else { let _ = q.query.handle_key(tui.KeyEvent { code, mods, kind }) }
+        else { let _ = q.query.handle_editor_key(tui.KeyEvent { code, mods, kind }) }
     } else if ev is .Paste { span } {
         let start = span.off.to_u64()
         let end = start + span.len.to_u64()

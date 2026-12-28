@@ -220,3 +220,33 @@ test "long checkout paths cannot hide the changing branch behind the provider" {
         }
     }
 }
+
+test "cut requires a successful clipboard write, preserves whitespace and is undoable" {
+    let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+    let draft = "  Héllo\n猫 and a blank line\n\n"
+    s.draft.set_text(draft.clone())
+    s.draft.select_all()
+    s.cutting = true
+    clipboard_done(mut s,.Some("unavailable"))
+    assert !s.cutting && s.draft.selected_text() == .Some(draft.clone())
+    clipboard_done(mut s,.None)
+    assert s.draft.text() == draft
+    s.cutting = true
+    clipboard_done(mut s,.None)
+    assert s.draft.is_empty() && !s.cutting
+    assert s.draft.handle_editor_key(tui.KeyEvent { code: 'u', mods: terminal.MOD_CTRL }) == .Changed
+    assert s.draft.text() == draft
+}
+
+test "settings select all, replace and undo retain original JSON, not a cleared field" {
+    let p = Preferences { original: .Null, focus: true }
+    p.json.set_text("{\"theme\":\"paper\"}")
+    for key in [settings_key(97,true),settings_key(90),settings_key(117,true)] {
+        let _ = field_input(mut p,key,[],90)
+    }
+    assert p.json.is_empty() && !p.invalid.is_empty()
+    let _ = field_input(mut p,settings_key(117,true),[],90)
+    assert p.invalid.is_empty() && p.json.text() == "{\"theme\":\"paper\"}"
+    let _ = field_input(mut p,settings_key(terminal.KEY_ENTER),[],90)
+    assert p.json.text().ends_with("\n")
+}

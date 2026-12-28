@@ -12,7 +12,6 @@ priv struct SessionPicker {
     priv filter: tui.TextInputState = tui.TextInputState.single_line()
     priv rename: tui.TextInputState = tui.TextInputState.single_line()
     priv editing: bool = false
-    priv replace: bool = false
     priv cleanup: Option<Cleanup> = .None
     priv confirm: Option<Confirmation> = .None
     priv notice: str = ""
@@ -157,7 +156,6 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
         if at <= rx.len() && size <= rx.len() - at {
             let text = single(std.text.from_utf8_lossy(rx[at..at+size]))
             if p.editing {
-                if p.replace { p.rename.clear(); p.replace = false }
                 let _ = p.rename.paste(text)
             } else { let _ = p.filter.paste(text); p.selected = 0; p.refresh(cwd) }
         }
@@ -179,18 +177,15 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
                 p.rows[i].title = title
                 p.editing = false
                 p.refresh(cwd)
-            } else if ctrl && code == 97 { p.replace = true }
-            else {
-                if p.replace && !ctrl && (code < 0x110000 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) { p.rename.clear() }
-                p.replace = false
-                let _ = p.rename.handle_key(tui.KeyEvent { code, kind, mods })
+            } else {
+                let _ = p.rename.handle_editor_key(tui.KeyEvent { code, kind, mods },true)
             }
         } else if ctrl && code == 97 { p.all = !p.all; p.selected = 0; p.refresh(cwd) }
         else if ctrl && !p.fork && (code == 119 || code == 102) && !p.hits.is_empty() { return .Cleanup { folder: code == 102 } }
         else if ctrl && code == 114 && !p.hits.is_empty() {
             p.editing = true
-            p.replace = true
             p.rename.set_text(single(p.rows[p.hits[p.selected]].title))
+            p.rename.select_all()
         } else if ctrl && code == 100 && !p.hits.is_empty() { p.confirm = .Some(Confirmation {}) }
         else if code == terminal.KEY_ENTER && !p.hits.is_empty() {
             return .Open { row: p.rows[p.hits[p.selected]].clone() }
@@ -199,7 +194,7 @@ priv fn SessionPicker.input(mut p: SessionPicker, home: str, cwd: str, ev: termi
         else if code == terminal.KEY_PAGE_DOWN { p.selected = std.num.min(p.selected + p.page, p.hits.len().saturating_sub(1)) }
         else if code == terminal.KEY_DOWN { p.selected = std.num.min(p.selected + 1, p.hits.len().saturating_sub(1)) }
         else {
-            let _ = p.filter.handle_key(tui.KeyEvent { code, kind, mods })
+            let _ = p.filter.handle_editor_key(tui.KeyEvent { code, kind, mods })
             p.selected = 0
             p.refresh(cwd)
         }

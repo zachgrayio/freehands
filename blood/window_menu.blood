@@ -100,7 +100,7 @@ priv fn window_menu_input(mut nav: WindowNav, ev: terminal.Event, rx: [u8]) -> W
             if code == terminal.KEY_UP || code == terminal.KEY_LEFT { m.yes = false }
             if code == terminal.KEY_DOWN || code == terminal.KEY_RIGHT { m.yes = true }
         } else if m.form is .Some(_) {
-            if !enter { let _ = m.text.handle_key(tui.KeyEvent { code, mods, kind }) }
+            if !enter { let _ = m.text.handle_editor_key(tui.KeyEvent { code, mods, kind },true) }
         } else {
             if code == terminal.KEY_UP { m.cursor = m.cursor.saturating_sub(1) }
             if code == terminal.KEY_DOWN { m.cursor = std.num.min(m.cursor + 1, m.choices.len() - 1) }

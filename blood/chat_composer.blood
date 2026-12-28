@@ -122,7 +122,7 @@ priv fn cell_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8])
         } else if code == terminal.KEY_TAB {
             let suffix = if completion(s.sheets[i], e.defaults.modes.modes[i], true) is .Some(pair) { pair.1.clone() } else { "    " }
             let _ = s.sheets[i].chat_code.insert(suffix)
-        } else { let _ = s.sheets[i].chat_code.handle_key(tui.KeyEvent { code, mods, kind }) }
+        } else { let _ = s.sheets[i].chat_code.handle_editor_key(tui.KeyEvent { code, mods, kind }) }
     } else if ev is .Paste { span } {
         let from = span.off.to_u64()
         let end = from + span.len.to_u64()
@@ -229,18 +229,31 @@ priv fn take_followup(mut items: std.VecDeque<str>, i: u64) -> Option<str> {
     value
 }
 
-priv fn queue_action(mut e: Dispatcher,mut s: Chat,x: u64,y: u64) -> bool {
-    for hit in s.queue_hits {
-        if y != hit.row || x >= hit.right || x+7 < hit.right || x+4 == hit.right { continue }
-        let promote = x+4 < hit.right
-        let index = hit.index
-        s.queue_hits.clear()
-        if take_followup(mut s.followups,index) is .Some(text) && promote {
-            e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(text.clone()) })
+@derive(Copy, Eq)
+priv enum ComposerAction { Mode, Send, Queue, Priority, Stop, Promote(u64), Remove(u64) }
+
+priv const MODE_HINT: str = "Use /code NAME in an empty prompt to switch modes"
+
+/// Hit only the painted button, never its separator. A model reply can
+/// change Queue to Send while the pointer is down; the actions must match.
+priv fn composer_hit(s: Chat, x: u64, y: u64) -> Option<ComposerAction> {
+    let f = s.frame
+    let busy = s.started is .Some(_)
+    if busy {
+        for hit in s.queue_hits {
+            if y != hit.row || x >= hit.right || x+7 < hit.right || x+4 == hit.right { continue }
+            return if x+4 < hit.right { .Some(.Promote(hit.index)) } else { .Some(.Remove(hit.index)) }
         }
-        return true
     }
-    false
+    if f.send == 0 || y != f.input+1+f.lines+2*f.inset { return .None }
+    if !busy && x >= f.x+3 && x < f.x+3+f.mode { return .Some(.Mode) }
+    let right = f.x+f.width-2
+    if x < f.send || x >= right || busy != (f.priority > 0) { return .None }
+    if !busy { return .Some(.Send) }
+    if x+1 == f.priority || x+4 == right { return .None }
+    if x < f.priority { return .Some(.Queue) }
+    if x+3 >= right { return .Some(.Stop) }
+    .Some(.Priority)
 }
 
 priv fn draw_controls(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
@@ -248,7 +261,7 @@ priv fn draw_controls(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnE
     let busy = s.started is .Some(_)
     let buttons = width >= 16 && s.feed.selected is .None && s.composer.active is .None && s.feed.search is .None
     let priority = if s.live { "Steer    " } else { "Next step" }
-    let key = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
+    let key = priority_key(s.modified_enter)
     let next = if width < 32 { " ↗ " } else if width >= 52 { " ↗ $priority  $key " } else if s.live { "   ↗ Steer   " } else { " ↗ Next step " }
     let queue = if width < 32 { " + " } else { " Queue " }
     let button = if !buttons { "" } else if !busy { " ↑ Send " } else { "${queue}─${next}─ ■ " }
@@ -329,12 +342,17 @@ priv fn connection_info(s: Chat, endpoint: ApiEndpoint, t: tui.Theme, mut v: tui
     }
 }
 
-priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let f = s.frame
+priv fn composer_size(s: Chat, r: Route, f: ChatFrame) -> (str,u64,u16) {
     let label = if s.feed.search is .Some(_) { "/" } else if !s.notebook { "▸" } else if s.composer.active is .Some(i) { "${provider_label(r.modes[i])} ▾" }
         else if cell_sources(r) == 0 { "Ask" } else { "Ask ▾" }
     let size = std.num.min(std.num.max(2u64, f.width / 3), std.text.str_width(label)+1)
     let width = std.num.max(1u64, f.width.saturating_sub(size + 2 + f.padding*2)).to_u16()
+    (label,size,width)
+}
+
+priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let f = s.frame
+    let (label,size,width) = composer_size(s,r,f)
     let color = if !s.composer.diagnostic.is_empty() { t.warn.foreground } else if s.composer.valid { t.ok.foreground }
         else if s.composer.check is .Some(_) { t.quiet.foreground } else { t.accent.foreground }
     let h = tui.Sizing.Fixed { cells: f.lines.to_u16() }

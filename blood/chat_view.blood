@@ -286,12 +286,14 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         e.priority.with_mutex(|mut q: Priority| { queue = queue_rows(s.followups,q) })
     }
     let reserved = if queue.is_empty() { 0u64 } else { queue.len()+1 }
-    let lines = if searching { 1u64 } else if s.composer.active is .Some(i) { s.sheets[i].chat_code.line_count() } else { s.draft.line_count() }
     let help = !s.feed.lines.is_empty() && s.feed.lines[s.feed.lines.len()-1] is .Help
-    let frame = chat_bounds(s.width, s.height, lines, reserved, help)
+    let frame = chat_bounds(s.width, s.height, 1, reserved, help)
+    let width = composer_size(s,e.defaults.modes,frame).2.to_u64()
+    let lines = if searching { 1u64 } else if s.composer.active is .Some(i) { s.sheets[i].chat_code.wrap_rows(width) } else { s.draft.wrap_rows(width) }
+    if lines > 1 { frame = chat_bounds(s.width,s.height,lines,reserved,help) }
     let tray: Vec<TrayLine> = []
     if !searching && s.composer.active is .None {
-        menu_rows(s.menu, frame.width, frame.available, mut tray)
+        menu_rows(s.menu, frame.width, frame.available, mut tray,s.modified_enter)
         if s.choices is .Some(menu) { setting_lines(menu, mut tray) }
     } else if s.composer.active is .Some(i) && s.direct is .None && completion(s.sheets[i], e.defaults.modes.modes[i], true) is .Some(pair) {
         tray_item(mut tray,"  Tab  ${pair.0}")

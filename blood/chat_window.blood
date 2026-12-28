@@ -139,7 +139,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
         completed_draw(mut tab.panel.app.chat.paints, std.sys.Clock.now())
         paint_drag(mut tab.panel.app.chat, mut rt.grid, .Truecolor)
         if tab.panel.app.chat.copy.take() is .Some(text) {
-            tab.panel.app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
+            clipboard_done(mut tab.panel.app.chat, if sh.clipboard_write(text) { .None } else { .Some("Clipboard unavailable: write failed") })
             rt.mark_dirty()
         }
         placement = upload_picture(mut sh, mut w.image, tab, metrics.height)
@@ -273,12 +273,14 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
             return .Redraw
         }
         if code == terminal.KEY_F1 + 8 { return desk_action(mut d, .Refresh, wake, sh.waker()) }
-        if cmd && (code == 110 || code == 78) {
+        // A focused editor owns Ctrl+N (down) and Ctrl+W (kill word).
+        let workspace = d.nav.browsing || d.selected is .None
+        if workspace && cmd && (code == 110 || code == 78) {
             let path = d.launch.clone()
             if d.selected is .Some(id) && desk_index(d, id) is .Some(i) { path = d.tabs.view_linear()[i].panel.app.chat.cwd.clone() }
             return desk_action(mut d, .New { cwd: path }, wake, sh.waker())
         }
-        if cmd && (code == 119 || code == 87) && d.selected is .Some(id) { return desk_action(mut d, .Stop { id }, wake, sh.waker()) }
+        if workspace && cmd && (code == 119 || code == 87) && d.selected is .Some(id) { return desk_action(mut d, .Stop { id }, wake, sh.waker()) }
     }
     if d.selected is .None && d.nav.preferences.take() is .Some(form) {
         let p = form
@@ -332,7 +334,7 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
     let previous_theme = tab.panel.app.chat.theme.clone()
     let action = chat_keys(mut tab.panel.app.editor, mut tab.panel.app.chat, event, rx)
     if tab.panel.app.chat.copy.take() is .Some(text) {
-        tab.panel.app.chat.notice = if sh.clipboard_write(text) { "Copied to clipboard" } else { "Clipboard unavailable: write failed" }
+        clipboard_done(mut tab.panel.app.chat, if sh.clipboard_write(text) { .None } else { .Some("Clipboard unavailable: write failed") })
     }
     let changed = entry_changed(before, window_entry(tab))
     let next_theme = tab.panel.app.chat.theme.clone()

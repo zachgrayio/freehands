@@ -98,10 +98,19 @@ priv struct SheetButtons {
     priv right: u64 = 0
     priv header: u64 = 0
     priv footer: u64 = 0
+    priv input_x: u64 = 0
+    priv input_y: u64 = 0
+    priv input_width: u64 = 0
+    priv input_height: u64 = 0
     priv pop: u64 = 0
     priv env: u64 = 0
     priv bindings: bool = false
     priv runnable: bool = false
+}
+
+priv fn sheet_editor_at(b: SheetButtons, y: u64, x: u64) -> Option<(u64,u64)> {
+    if y < b.input_y || x < b.input_x || y >= b.input_y+b.input_height || x >= b.input_x+b.input_width { return .None }
+    .Some((x-b.input_x,y-b.input_y))
 }
 
 priv fn sheet_hit(b: SheetButtons, y: u64, x: u64) -> SheetButton {
@@ -208,7 +217,8 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     if env == 0 { b.filtering = false }
     let inset = if b.rows >= 14 { 1u64 } else { 0u64 }
     let padding = if inner >= 32 { 3u64 } else { 1u64 }
-    let h = std.num.clamp(b.editor.line_count(), 1, std.num.clamp(b.rows / 3, 1, 8))
+    let input = std.num.max(1u64,inner.saturating_sub(2*padding+4))
+    let h = std.num.clamp(b.editor.wrap_rows(input), 1, std.num.clamp(b.rows / 3, 1, 8))
     b.page = b.rows.saturating_sub(h + inset*3 + if tabs.is_empty() { 6 } else { 7 })
     let width = std.num.max(1u64, inner.saturating_sub(env))
     b.grid_hits.clear()
@@ -255,7 +265,6 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
         else if !b.diagnostic.is_empty() { b.diagnostic.clone() }
         else if completion(b, p) is .Some(pair) { let (name, _) = pair; "  Tab  $name" }
         else if b.check is .Some(_) { "Checking…" } else { "" }
-    let input = std.num.max(1u64,inner.saturating_sub(2*padding+4))
     b.editor.sync_scroll(input.to_u16(), h.to_u16())
     let space = " ".repeat(margin)
     let rule = "─".repeat(inner.saturating_sub(2))
@@ -263,6 +272,7 @@ priv fn draw_sheet(mut b: Sheet, p: Plugin, tabs: Vec<LanguageTab>, count: u64, 
     let edge = " ".repeat(padding)
     let pop = if p.capabilities.pop && b.cols >= 32 { if b.confirm { 12u64 } else { 5u64 } } else { 0u64 }
     b.buttons = SheetButtons { left: margin, right: b.cols-margin, header: if tabs.is_empty() { 0 } else { 1 },
+        input_x: margin+padding+3, input_y: b.rows.saturating_sub(2+2*inset+h), input_width: input, input_height: h,
         footer: b.rows.saturating_sub(inset+1), pop, env, bindings: p.capabilities.bindings, runnable: !busy && !pending }
     let footer = if busy { "  F6 history · PgUp/Dn read" } else if p.capabilities.bindings { "  Tab complete · Ctrl+Enter run · F6 history · Esc chat" }
         else { "  Ctrl+Enter run · F6 history · Esc chat" }

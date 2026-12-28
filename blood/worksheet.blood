@@ -164,7 +164,7 @@ priv fn finish_user_cell(mut b: Sheet, pop: bool, error: str, stopped: bool) {
     b.diagnostic = if stopped { "Interrupted" }
         else if !error.is_empty() { error.clone() }
         else if pop { "Bindings restored · file and process effects remain" }
-        else { b.editor.clear(); "" }
+        else { b.editor.select_all(); let _ = b.editor.cut(); "" }
 }
 
 priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool, in_chat: bool = false) needs { rustls.Native, std.sys.Dns,
@@ -258,7 +258,16 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         s.sheets[i].env_scroll = 0
         if code == terminal.KEY_ESCAPE { s.sheets[i].filter.clear(); s.sheets[i].filtering = false }
         else if code == terminal.KEY_ENTER { s.sheets[i].filtering = false }
-        else { let _ = s.sheets[i].filter.handle_key(tui.KeyEvent { code,mods,kind }) }
+        else { let _ = s.sheets[i].filter.handle_editor_key(tui.KeyEvent { code,mods,kind }) }
+        return .Redraw
+    }
+    if s.sheets[i].filtering && ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let end = at+span.len.to_u64()
+        if end <= rx.len() {
+            let _ = s.sheets[i].filter.paste(single(std.text.from_utf8_lossy(rx[at..end])))
+            s.sheets[i].env_scroll = 0
+        }
         return .Redraw
     }
     let before = s.sheets[i].editor.rev()
@@ -293,6 +302,11 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             s.worksheet = .None
             return .Redraw
         }
+        if grid_key(code,mods) is .Some(action) && !s.sheets[i].grid_hits.is_empty() {
+            let cell = s.sheets[i].grid_hits[s.sheets[i].grid_hits.len()-1].cell
+            let _ = grid_action(mut e,mut s.sheets[i],cell,action)
+            return .Redraw
+        }
         if code == terminal.KEY_PAGE_UP { s.sheets[i].offset += s.sheets[i].page; return .Redraw }
         if code == terminal.KEY_PAGE_DOWN { s.sheets[i].offset = s.sheets[i].offset.saturating_sub(s.sheets[i].page); return .Redraw }
         if busy { return .None }
@@ -301,7 +315,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let (_, suffix) = pair
             let _ = s.sheets[i].editor.insert(suffix)
         } else if code == terminal.KEY_ENTER { let _ = s.sheets[i].editor.insert("\n") }
-        else { let _ = s.sheets[i].editor.handle_key(tui.KeyEvent { code, kind, mods }) }
+        else { let _ = s.sheets[i].editor.handle_editor_key(tui.KeyEvent { code, kind, mods }) }
     } else if s.sheets[i].confirm {
         if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
             s.sheets[i].confirm = false
@@ -316,6 +330,11 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
         }
     } else if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+        s.sheets[i].filtering = false
+        if targets.runnable && sheet_editor_at(targets,row.to_u64(),col.to_u64()) is .Some((x,y)) {
+            s.sheets[i].editor.place_caret(x,y)
+            return .Redraw
+        }
         if fold_sheet(mut s.sheets[i],row.to_u64(),col.to_u64()) { return .Redraw }
         if grid_click(mut e, mut s.sheets[i], row.to_u64(), col.to_u64()) { return .Redraw }
         match sheet_hit(targets,row.to_u64(),col.to_u64()) {
@@ -324,7 +343,7 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
             .Filter => s.sheets[i].filtering = true
             .Pop => if !busy && s.direct is .None && s.sheets[i].depth > 0 { s.sheets[i].confirm = true }
             .Run => if !busy && s.direct is .None { start_user_cell(mut e, mut s, i, false) }
-            .Other => s.sheets[i].filtering = false
+            .Other => ()
         }
     }
     if before != s.sheets[i].editor.rev() { check_sheet(mut e, mut s.sheets[i], p, true) }

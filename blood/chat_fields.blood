@@ -23,7 +23,6 @@ priv struct FieldTree {
     priv top: u64 = 0
     priv cursor: Option<u64> = .None
     priv text: Option<tui.TextInputState> = .None
-    priv replace: bool = false
     priv capacity: u64 = 0
 }
 
@@ -121,7 +120,7 @@ priv fn begin_field(mut p: Preferences) {
         p.tree.cursor = .Some(item.choices.index_of(current) ?? 0)
     } else {
         let editor = tui.TextInputState.single_line()
-        if item.current is .Some(v) && item.kind != "map" { editor.set_text(field_text(v)); p.tree.replace = true }
+        if item.current is .Some(v) && item.kind != "map" { editor.set_text(field_text(v)); editor.select_all() }
         p.tree.text = .Some(move editor)
     }
 }
@@ -183,10 +182,8 @@ priv fn advance_field(mut p: Preferences, code: u32, mods: u8, kind: u8) {
             } else if scalar_value(item,value) is .Some(v) { edit_field(mut p,.Some(v)); return }
             else { p.message = "Invalid ${item.kind}" }
         } else {
-            if p.tree.replace && code < 0x110000 { entry.clear() }
-            let _ = entry.handle_key(tui.KeyEvent { code, mods, kind })
+            let _ = entry.handle_editor_key(tui.KeyEvent { code, mods, kind },true)
         }
-        p.tree.replace = false
         p.tree.text = .Some(move entry)
         return
     }

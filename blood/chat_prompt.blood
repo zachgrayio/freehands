@@ -122,7 +122,9 @@ priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Li
 }
 
 priv fn menu_key(e: Dispatcher, mut s: Chat, key: tui.KeyEvent) -> bool needs { std.sys.Fs, std.os.Libc } {
-    if key.mods != 0 || key.kind == terminal.KEY_RELEASE { return false }
+    if key.kind == terminal.KEY_RELEASE { return false }
+    if key.code == terminal.KEY_ESCAPE && s.draft.cancel_selection() { return true }
+    if key.mods != 0 { return false }
     let code = key.code
     if code == 63 && s.draft.is_empty() { s.menu.help = !s.menu.help; return true }
     let count = s.menu.choices.len()
@@ -182,10 +184,14 @@ priv fn draw_tray(rows: Vec<TrayLine>, t: tui.Theme, mut v: tui.View<TurnEvent>)
     }
 }
 
-priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<TrayLine>) {
+priv fn priority_key(modified_enter: bool) -> str {
+    if !modified_enter { "Ctrl+G" } else if std.os.target() is .MacOs { "Cmd+Enter" } else { "Ctrl+Enter" }
+}
+
+priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<TrayLine>, modified_enter: bool = false) {
     if height < 2 { return }
     if menu.help {
-        let priority = if std.os.target() is .Windows { "Ctrl+Enter" } else { "Ctrl+G" }
+        let priority = priority_key(modified_enter)
         let keys = [
         ("/", "Commands"),
         ("@", "Files"),

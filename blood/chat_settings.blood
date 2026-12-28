@@ -11,7 +11,7 @@ priv struct Preferences {
     priv json: tui.TextInputState = tui.TextInputState.multiline()
     priv overridden: bool = false
     priv focus: bool = false
-    priv replace: bool = false
+    priv invalid: str = ""
     priv message: str = ""
     priv discard: bool = false
 }
@@ -143,13 +143,14 @@ priv fn preferences_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx:
 priv enum FieldAction { Stay, Close, Apply }
 
 priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64) -> FieldAction {
+    let revision = p.json.rev()
     let event = preferences_action(mut p,ev,width)
     let detail = p.tree.cursor is .Some(_) || p.tree.text is .Some(_)
     if event is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = (mods & terminal.MOD_CTRL) != 0
         if ctrl && code == 100 || p.discard && code == terminal.KEY_ENTER { return .Close }
         if p.discard { if code == terminal.KEY_ESCAPE { p.discard = false } }
-        else if detail && !ctrl { advance_field(mut p,code,mods,kind) }
+        else if detail && (!ctrl || p.tree.text is .Some(_) && code != 115) { advance_field(mut p,code,mods,kind) }
         else if code == terminal.KEY_ESCAPE {
             if p.json.text() == std.json.encode_pretty(p.original) { return .Close }
             p.discard = true
@@ -166,23 +167,16 @@ priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64
                 p.focus = false
                 p.message = ""
             } else { p.message = "Invalid JSON" }
-            p.replace = false
-        }
-        else if p.focus {
-            if ctrl && code == 97 { p.replace = true }
-            else {
-                if p.replace && !ctrl && (code < 0x110000 || code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE) { p.json.clear() }
-                p.replace = false
-                p.message = ""
-                let _ = p.json.handle_key(tui.KeyEvent { code: if ctrl && code == 117 { 122 } else { code }, mods, kind })
-            }
+        } else if p.focus {
+            p.message = ""
+            if code == terminal.KEY_ENTER { let _ = p.json.insert("\n") }
+            else { let _ = p.json.handle_editor_key(tui.KeyEvent { code,mods,kind },true) }
         } else if !ctrl && !p.tree.rows.is_empty() { advance_field(mut p,code,mods,kind) }
     } else if !p.discard && event is .Paste { span } && p.tree.text.take() is .Some(text) {
         let draft = text
         let at = span.off.to_u64()
         let end = at+span.len.to_u64()
         if at <= end && end <= rx.len() {
-            if p.tree.replace { draft.clear(); p.tree.replace = false }
             let _ = draft.paste(single(std.text.from_utf8_lossy(rx[at..end])))
         }
         p.tree.text = .Some(move draft)
@@ -191,13 +185,18 @@ priv fn field_input(mut p: Preferences, ev: terminal.Event, rx: [u8], width: u64
         let end = start + span.len.to_u64()
         if end <= rx.len() {
             let pasted = std.text.from_utf8_lossy(rx[start..end])
-            if p.replace {
-                let size = p.json.text().len()
-                let _ = p.json.replace_range(0,size,pasted)
-                p.replace = false
-            } else { let _ = p.json.paste(pasted) }
+            let _ = p.json.paste(pasted)
             p.message = ""
         }
+    }
+    // Validate once per edit (including undo), not every paint. Keep the
+    // original fields until the JSON editor yields a complete object.
+    if p.focus && p.json.rev() != revision {
+        let text = p.json.text()
+        p.invalid = if text.is_empty() { "EOF while parsing a value at line 1 column 0" }
+            else if (try std.json.Value.parse(text)) is .Ok(data) {
+                if data.is_object() { "" } else { "Expected a config object" }
+            } else { "Invalid JSON" }
     }
     .Stay
 }

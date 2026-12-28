@@ -9,6 +9,7 @@ priv struct TextDrag {
     priv row: u64
     priv right: u64
     priv released: bool = false
+    priv control: Option<ComposerAction> = .None
 }
 
 /// A stationary press belongs to the widget only on release. A drag keeps

@@ -44,6 +44,7 @@ priv fn drawer_layout(mut d: Drawer, width: u64, body: u64) -> u64 {
 priv fn drawer_input(mut d: Drawer, ev: terminal.Event) -> bool {
     if d.open { return activity_input(mut d, ev) }
     if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        if code >= terminal.KEY_F1 && code <= terminal.KEY_F1 + 2 && kind != terminal.KEY_PRESS { return true }
         if code == terminal.KEY_F1 { d.own = !d.own; return true }
         if code == terminal.KEY_F1 + 1 { d.peer = !d.peer; return true }
         if code == terminal.KEY_F1 + 2 {

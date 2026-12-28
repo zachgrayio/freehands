@@ -136,6 +136,8 @@ For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDE
 
 ## Steering and request reuse
 
+In the **Ask** draft, press **Ctrl+A** to select all lines. Type or paste to replace the selection; **Esc** keeps the text. **Shift+arrows** extend the selection. **Ctrl+X** cuts it, **Ctrl+U** undoes, **Ctrl+R** redoes, and **Ctrl+Y** inserts the editor’s last cut (not the system clipboard). **Ctrl+W** deletes the previous word. **Ctrl+C** is reserved for interrupting the agent. In the terminal, use your emulator’s paste shortcut. In `/resume`, Ctrl+A switches folder scope instead.
+
 Press **Enter** to send. While the agent works, choose when it should receive your message:
 
 - **Queue** (Enter) waits for the turn to finish. Click **↗** on a queued message to prioritize it or **×** to remove it. Alt+Up recalls the latest pending message into the composer.

@@ -25,7 +25,6 @@ priv struct CheckoutPicker {
     priv top: u64 = 0
     priv pressed: Option<u64> = .None
     priv fields: Vec<tui.TextInputState> = [tui.TextInputState.single_line(), tui.TextInputState.single_line()]
-    priv replace: bool = false
     priv changes: u64 = 0
     priv error: str = ""
 }
@@ -178,7 +177,6 @@ priv fn checkout_input(mut p: CheckoutPicker, ev: terminal.Event, rx: [u8], widt
         let at = span.off.to_u64()
         let size = span.len.to_u64()
         if at <= rx.len() && size <= rx.len() - at {
-            if p.replace { p.fields[p.selected].clear(); p.replace = false }
             let _ = p.fields[p.selected].paste(single(std.text.from_utf8_lossy(rx[at..at+size])))
             p.error = ""
         }
@@ -216,15 +214,12 @@ priv fn checkout_input(mut p: CheckoutPicker, ev: terminal.Event, rx: [u8], widt
         p.error = ""
         if up || code == terminal.KEY_DOWN || code == terminal.KEY_TAB {
             p.selected = (p.selected + (if up { count - 1 } else { 1u64 })) % count
-            p.replace = false
         } else if p.page == .Create {
             if p.selected == 2 {
                 if code == terminal.KEY_LEFT { p.changes = (p.changes + 3) % 4 }
                 if code == terminal.KEY_RIGHT || code == 32 { p.changes = (p.changes + 1) % 4 }
-            } else if ctrl && code == 97 { p.replace = true }
-            else if code != terminal.KEY_ENTER {
-                if p.replace { p.fields[p.selected].clear(); p.replace = false }
-                let _ = p.fields[p.selected].handle_key(tui.KeyEvent { code, mods, kind })
+            } else if code != terminal.KEY_ENTER {
+                let _ = p.fields[p.selected].handle_editor_key(tui.KeyEvent { code, mods, kind },true)
             }
         }
     }

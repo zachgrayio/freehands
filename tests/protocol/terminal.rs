@@ -193,7 +193,8 @@ async fn inline_image_opens_at_fit_and_closes_back_to_the_draft() -> anyhow::Res
     let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
     term.until("Trust this folder").await;
     term.type_keys("y");
-    term.until("Ask anything").await;
+    // The composer placeholder also appears on the inert startup frame.
+    term.until_visible("Freehands  v").await;
     term.type_keys("plot\r");
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
@@ -208,6 +209,14 @@ async fn inline_image_opens_at_fit_and_closes_back_to_the_draft() -> anyhow::Res
     term.until_visible("[-] 100%").await;
     term.type_keys("+");
     term.until_visible("125%").await;
+    term.type_keys("_");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("=");
+    term.until_visible("125%").await;
+    term.type_keys("1");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("0");
+    term.until_visible("Fit 104%").await;
     term.type_keys("\x1b");
     term.until_visible("hold draft").await;
     term.type_keys("\x11");
@@ -231,7 +240,8 @@ async fn viewer_links_keep_chat_draft_and_follow_relative_documents() -> anyhow:
     let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
     term.until("Trust this folder").await;
     term.type_keys("y");
-    term.until("Ask anything").await;
+    // The composer placeholder also appears on the inert startup frame.
+    term.until_visible("Freehands  v").await;
     term.type_keys("explain\r");
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
@@ -1958,6 +1968,17 @@ async fn worksheet_pages_and_exports_the_full_sorted_sql_result() -> anyhow::Res
     term.until_gone("Running…").await;
     term.click_label("▼");
     term.until_visible("7–12/10003 rows").await;
+    // Alt+arrows/Home/End target the last visible result, not the draft.
+    term.type_keys("\x1b[1;3B");
+    term.until_visible("13–18/10003 rows").await;
+    term.type_keys("\x1b[1;3A");
+    term.until_visible("7–12/10003 rows").await;
+    term.type_keys("\x1b[1;3F");
+    term.until_visible("10003–10003/10003 rows").await;
+    term.type_keys("\x1b[1;3H");
+    term.until_visible("1–6/10003 rows").await;
+    term.click_label("▼");
+    term.until_visible("7–12/10003 rows").await;
     term.click_label("range");
     term.until_visible("1–6/10003 rows").await;
     term.click_label("range");
@@ -1976,6 +1997,16 @@ async fn worksheet_pages_and_exports_the_full_sorted_sql_result() -> anyhow::Res
         csv == expected,
         "expected the entire sorted result in CSV order"
     );
+    // A second export via Alt+E must keep the active descending sort.
+    fs::remove_file(entries[0].path())?;
+    term.type_keys("\x1b[1;3B");
+    term.until_visible("7–12/10003 rows").await;
+    term.until_gone("Saved 10003").await;
+    term.type_keys("\x1be");
+    term.until_visible("Saved 10003 of 10003 rows").await;
+    let second = fs::read_dir(home.path().join("Downloads"))?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(second.len(), 1);
+    assert!(fs::read_to_string(second[0].path())? == expected);
     Ok(())
 }
 
@@ -2680,11 +2711,20 @@ async fn composer_tray_keeps_two_footer_rows_and_mouse_targets() -> anyhow::Resu
     term.until_gone("Enter select").await;
     term.type_keys("\x7fmouse send");
     term.until_visible("mouse send").await;
+    // The mode link may not replace a draft. Dragging off Send or
+    // cancelling a gesture with the keyboard must never submit it.
+    term.click_label("Auto ·");
+    term.until_visible("empty prompt to switch modes").await;
+    assert!(term.screen().contains("mouse send"));
+    term.type_keys("\x1b");
+    term.until_gone("empty prompt to switch modes").await;
+    term.cancel_drag("↑ Send");
+    term.until_visible("mouse sendq7xz").await;
     term.click_label("↑ Send");
     let mut ws = connect(&server).await?;
     assert_eq!(
         self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
-        "mouse send"
+        "mouse sendq7xz"
     );
     Ok(())
 }
@@ -2704,6 +2744,15 @@ async fn settings_fields_preview_and_provider_popup_share_the_draft() -> anyhow:
     term.until_visible("JSON · preview").await;
     assert_eq!(term.label_position("Fields · 1 /"), (4, 3));
     assert_eq!(term.label_position("JSON · preview"), (4, 53));
+    // Selection replacement is a delete followed by an insertion. Undo
+    // once to see the empty (not an invented {}) invalid document, then
+    // once more to recover the config and return to the field tree.
+    term.type_keys("\t\x01Z\x15");
+    term.until_visible("Check settings").await;
+    term.until_visible("EOF while parsing a value").await;
+    term.type_keys("\x15\t");
+    term.until_visible("JSON · preview").await;
+    term.until_gone("Check settings").await;
     term.type_keys("\x1b[B\r");
     term.until_visible("Only enable workers you trust").await;
     term.until_visible("7 enabled").await;
@@ -2720,4 +2769,82 @@ async fn settings_fields_preview_and_provider_popup_share_the_draft() -> anyhow:
     term.type_keys("/quit\r");
     wait_for_exit(term).await?;
     Ok(())
+}
+
+// Replay the same keyboard bytes on each host. Check the actual submitted
+// text: a convincing selection colour alone doesn't prove replacement.
+#[tokio::test]
+async fn composer_editing_shortcuts_replace_select_undo_and_submit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("\x1b[200~first line\nsecond line\x1b[201~");
+    term.until_visible("second line").await;
+    term.type_keys("\x01\x1b[200~alpha beta\x1b[201~");
+    term.until_visible("alpha beta").await;
+    // Ctrl+W/U/R/Y: delete word, undo, redo, paste from the yank buffer.
+    term.type_keys("\x17\x15\x12\x19!");
+    term.until_visible("beta!").await;
+    assert!(!term.screen().contains("first line"));
+    // Ctrl+B, Ctrl+D, Shift+Left replace the last 'a' with 'Z'.
+    term.type_keys("\x02\x04\x1b[1;2DZ\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "alpha betZ"
+    );
+    send(&mut ws, done("answer", say("keyboard verified"))).await;
+    term.until_visible("keyboard verified").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn composer_selection_dismisses_slash_and_escape_keeps_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/he");
+    term.until_visible("Show commands and keys").await;
+    term.type_keys("\x01");
+    term.until_gone("Show commands and keys").await;
+    term.type_keys("draft");
+    term.until_visible("draft").await;
+    term.toggle_selection("\x01", "draft").await;
+    term.toggle_selection("\x1b", "draft").await;
+    term.type_keys("!\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "draft!"
+    );
+    send(&mut ws, done("answer", say("selection verified"))).await;
+    term.until_visible("selection verified").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn worksheet_click_edits_at_the_caret_and_success_yanks_the_cell() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("worksheet_value = 4 * 7");
+    term.until_visible("4 * 7").await;
+    term.click_label("4 * 7");
+    term.type_keys("\x046"); // Ctrl+D deletes the 4, not the end of the draft.
+    term.until_visible("worksheet_value = 6 * 7").await;
+    term.click_label("Run cell");
+    term.until_visible("int = 42").await;
+    term.until_visible("Evaluate a cell").await;
+    term.type_keys("\x19 + 1");
+    term.until_visible("worksheet_value = 6 * 7 + 1").await;
+    term.type_keys("\x1b");
+    term.until_visible("Ask anything").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
 }

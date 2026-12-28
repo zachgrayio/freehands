@@ -13,7 +13,7 @@ priv struct GridPage {
 }
 
 @derive(Copy, Eq)
-priv enum GridAction { Left, Right, Up, Down, Sort(u64), Export, Expand }
+priv enum GridAction { Left, Right, Up, Down, Home, End, Sort(u64), Export, Expand }
 priv struct GridHit { priv cell: u64, priv line: u64, priv left: u64, priv right: u64, priv action: GridAction }
 priv struct GridRead { priv page: GridPage, priv grid: Table, priv file: Option<str>, priv export_dir: Option<str> }
 priv struct GridReply { priv page: GridPage, priv rows: Vec<Vec<Option<str>>> = [], priv notice: str = "" }
@@ -25,6 +25,8 @@ priv fn step_grid(mut page: GridPage, t: Table, action: GridAction) {
         .Expand => { page.row = 0; page.expanded = !page.expanded }
         .Left => page.column = page.column.saturating_sub(1)
         .Right if page.column + 1 < t.columns.len() => page.column += 1
+        .Home => page.row = 0
+        .End => page.row = available_rows(t).saturating_sub(1) / PAGE_ROWS * PAGE_ROWS
         .Up => page.row = page.row.saturating_sub(PAGE_ROWS)
         .Down if page.row + PAGE_ROWS < available_rows(t) => page.row += PAGE_ROWS
         .Sort(index) if index < t.columns.len() => {
@@ -133,32 +135,53 @@ priv fn read_grid(request: GridRead) -> GridReply needs { std.sys.Fs, std.sys.Ra
     GridReply { page, rows: rows[first..first+limit].to_vec() }
 }
 
+/// Like the inspector's mouse controls, shortcuts operate only on grids
+/// actually drawn in this viewport. A folded/offscreen result never wins.
+priv fn grid_key(code: u32, mods: u8) -> Option<GridAction> {
+    if (code == 'e' || code == 'E') && (mods == terminal.MOD_ALT || mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)) { return .Some(.Export) }
+    if mods != terminal.MOD_ALT { return .None }
+    if code == terminal.KEY_HOME { return .Some(.Home) }
+    if code == terminal.KEY_END { return .Some(.End) }
+    if code == terminal.KEY_LEFT { return .Some(.Left) }
+    if code == terminal.KEY_RIGHT { return .Some(.Right) }
+    if code == terminal.KEY_UP { return .Some(.Up) }
+    if code == terminal.KEY_DOWN { return .Some(.Down) }
+    .None
+}
+
 priv fn grid_click(mut e: Dispatcher, mut sheet: Sheet, row: u64, col: u64) -> bool needs {
     std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc, std.sys.Env,
 } {
     for hit in sheet.grid_hits {
-        if hit.line != row || col < hit.left || col >= hit.right || hit.cell >= sheet.cells.len() { continue }
-        let i = hit.cell
-        if sheet.cells[i].loading is .Some(_) { return true }
-        let table = sheet.cells[i].table ?? return false
-        let page = sheet.cells[i].grid
-        step_grid(mut page, table, hit.action)
-        let home: Option<str> = .None
-        if hit.action is .Export {
-            let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
-            home = std.sys.Env.var_non_empty(name)
-            if home is .None { sheet.diagnostic = "No home directory"; return true }
-        } else if page.column != sheet.cells[i].grid.column {
-            sheet.cells[i].grid = page
-            return true
+        if hit.line == row && col >= hit.left && col < hit.right {
+            return grid_action(mut e,mut sheet,hit.cell,hit.action)
         }
-        let request = GridRead { page, grid: table.clone(), file: sheet.cells[i].table_file.clone(), export_dir: home }
-        let id = request_page(mut e, .Rows { request }) ?? { sheet.diagnostic = "History reader busy"; return true }
-        sheet.cells[i].loading = .Some(id)
-        sheet.diagnostic = "Loading…"
-        return true
     }
     false
+}
+
+priv fn grid_action(mut e: Dispatcher, mut sheet: Sheet, i: u64, action: GridAction) -> bool needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc, std.sys.Env,
+} {
+    if i >= sheet.cells.len() { return false }
+    if sheet.cells[i].loading is .Some(_) { return true }
+    let table = sheet.cells[i].table ?? return false
+    let page = sheet.cells[i].grid
+    step_grid(mut page, table, action)
+    let home: Option<str> = .None
+    if action is .Export {
+        let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+        home = std.sys.Env.var_non_empty(name)
+        if home is .None { sheet.diagnostic = "No home directory"; return true }
+    } else if page.column != sheet.cells[i].grid.column {
+        sheet.cells[i].grid = page
+        return true
+    }
+    let request = GridRead { page, grid: table.clone(), file: sheet.cells[i].table_file.clone(), export_dir: home }
+    let id = request_page(mut e, .Rows { request }) ?? { sheet.diagnostic = "History reader busy"; return true }
+    sheet.cells[i].loading = .Some(id)
+    sheet.diagnostic = "Loading…"
+    return true
 }
 
 priv fn show_grid(mut s: Chat, id: u64, move reply: Result<GridReply, std.sys.IoError>) {

@@ -142,3 +142,19 @@ test "grid: inline navigation sorts the preview only, expand never opens a priva
     assert click_table(mut f, .Sort(0))
     assert f.cells[0].ordered[0][0] == .Some("8")
 }
+
+test "grid: only unambiguous Alt chords move the grid or export" {
+    assert grid_key('E',terminal.MOD_ALT | terminal.MOD_SHIFT) == .Some(.Export)
+    assert grid_key('e',terminal.MOD_CTRL) is .None
+    assert grid_key(terminal.KEY_LEFT,terminal.MOD_ALT | terminal.MOD_SHIFT) is .None
+    assert grid_key(terminal.KEY_RIGHT,0) is .None
+    let t = Table { columns: ["left","right"], rows: [], total_columns: 2, total_rows: 13, cached_rows: 12 }
+    let page = GridPage {}
+    assert grid_key(terminal.KEY_RIGHT,terminal.MOD_ALT) == .Some(.Right)
+    step_grid(mut page,t,.Right)
+    step_grid(mut page,t,.End)
+    assert page.column == 1 && page.row == 6
+    assert grid_key(terminal.KEY_LEFT,terminal.MOD_ALT) == .Some(.Left)
+    step_grid(mut page,t,.Left)
+    assert page.column == 0 && page.row == 6
+}
