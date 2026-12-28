@@ -5,6 +5,9 @@ namespace freehands
 priv const MCP_BYTES: u64 = 10 << 20
 
 priv linear struct McpClient {
+    priv wire: Option<Transport> = .None
+    priv teardown: str = ""
+    priv url: str = ""
     priv child: Option<std.sys.IoChild>
     priv buffered: std.bytes.Bytes = std.bytes.Bytes.new()
     priv session_id: str = ""
@@ -12,9 +15,47 @@ priv linear struct McpClient {
     priv next: u64 = 1
 }
 
-priv fn drop_client(move c: McpClient) needs { std.sys.Process } {
-    let McpClient { child, .. } = move c
+priv fn drop_client(move c: McpClient) needs { std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let McpClient { child, wire, teardown, url, .. } = move c
     if move child is .Some(process) { std.sys.IoChild.abort(move process) }
+    let end = http.read_deadline(std.sys.Clock.now(),1000)
+    let socket = move wire ?? {
+        if teardown.is_empty() { return }
+        let target = http.parse_url(url) ?? return
+        provide { std.sys.Dns.Live } { connect_transport(target,end,.None,"http/1.1",true) ?? return }
+    }
+    defer abort_transport(move socket)
+    if !teardown.is_empty() {
+        write_transport(mut socket,teardown,end) ?? return
+        let _ = try read_head(mut socket,end,{ => false })
+    }
+}
+
+/// Keep script names and argv out of cmd.exe source. A literal quote or
+/// newline cannot be represented safely by the batch adapter.
+priv fn mcp_script(program: str, args: Vec<str>, mut env: Vec<str>) -> str fails { std.sys.IoError } {
+    env.retain(|line| !line.upper().starts_with("FREEHANDS_MCP_ARG_"))
+    let command = ""
+    for i in 0..args.len()+1 {
+        let value = if i == 0 { program } else { args[i-1] }
+        if value.contains("\"") || value.contains("\r") || value.contains("\n") || value.contains("\x00") { fail mcp_error() }
+        let name = "FREEHANDS_MCP_ARG_$i"
+        env.push("$name=$value")
+        if i != 0 { command.push(" ") }
+        command.push("\"%$name%\"")
+    }
+    command
+}
+
+/// Resolve before handing the spec to bridge threads: the host environment
+/// is not a shareable service, and the child has its own sanitized env.
+priv fn resolve_mcp(spec: McpServer) -> McpServer needs { std.sys.Env, std.sys.Fs } {
+    let server = spec.clone()
+    if std.os.target() is .Windows && server.url.is_empty() {
+        server.command = std.sys.which(spec.command,.AllowScripts) ?? ""
+        server.shell = std.sys.shell_command("").program
+    }
+    server
 }
 
 priv fn mcp_process(spec: McpServer, cwd: str, vars: Vec<(str,str)>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
@@ -32,6 +73,11 @@ priv fn mcp_process(spec: McpServer, cwd: str, vars: Vec<(str,str)>) -> std.sys.
         if keep { env.push("$name=$value") }
     }
     for (name,value) in spec.env { env.push("$name=$value") }
+    if spec.command.is_empty() { fail mcp_error() }
+    if std.os.target() is .Windows && (spec.command.lower().ends_with(".cmd") || spec.command.lower().ends_with(".bat")) {
+        cmd = std.sys.Command.win_shell(spec.shell,mcp_script(spec.command,spec.args,mut env)?)
+        cmd.cwd = cwd.clone()
+    }
     cmd.env = .Some(env)
     let io = std.sys.SpawnOptions.piped()
     io.stderr = .Null
@@ -144,6 +190,17 @@ priv fn mcp_events(mut parser: http.SseParser, bytes: [u8], id: u64, mut replies
     }
 }
 
+priv fn mcp_transport(mut client: McpClient, url: http.Url, end: u64, roots: Option<[u8]>) -> Transport needs {
+    rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    if move client.wire.take() is .Some(socket) {
+        let probe = std.bytes.Bytes.new()
+        if (try read_transport(mut socket,mut probe,0)) is .Err(.Timeout) { return move socket }
+        abort_transport(move socket)
+    }
+    connect_transport(url,end,roots,"http/1.1",true) ?? fail mcp_error()
+}
+
 priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end: u64, stop: || -> bool, roots: Option<[u8]> = .None) -> std.json.Value needs {
     rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
@@ -156,17 +213,35 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     }
     if !client.version.is_empty() { headers.push("MCP-Protocol-Version: ${client.version}\r\n") }
     if !client.session_id.is_empty() { headers.push("Mcp-Session-Id: ${client.session_id}\r\n") }
-    let request = http.format_request_head(.Post,url,"application/json, text/event-stream",headers,text.len(),false) ?? fail mcp_error()
+    let request = http.format_request_head(.Post,url,"application/json, text/event-stream",headers,text.len(),true) ?? fail mcp_error()
     request.push(text)
     let connect_by = std.num.min(end, http.read_deadline(std.sys.Clock.now(),15_000))
-    let wire = connect_transport(url,connect_by,roots,"http/1.1",true) ?? fail mcp_error()
-    defer abort_transport(move wire)
+    if !client.session_id.is_empty() && !client.version.is_empty() && client.teardown.is_empty() {
+        client.url = spec.url.clone()
+        client.teardown = http.format_request_head(.Delete,url,"*/*",headers,0,false) ?? fail mcp_error()
+    }
+    // Borrow a socket exclusively. A nested server reply (SSE) may need
+    // another connection; never replay a POST after committing its bytes.
+    let wire = mcp_transport(mut client,url,connect_by,roots)?
+    let keep = false
+    defer {
+        if keep && client.wire is .None {
+            if move std.mem.replace(mut client.wire,.Some(move wire)) is .Some(old) { abort_transport(move old) }
+        } else { abort_transport(move wire) }
+    }
     let _ = mcp_step(end,stop)?
     write_transport(mut wire,request,end) ?? fail mcp_error()
     let response = read_head(mut wire,end,stop) ?? fail mcp_error()
     let reply = response.headers
     if reply.status < 200 || reply.status >= 300 { fail mcp_error() }
-    if id == 0 { return .Null }
+    if id == 0 {
+        let discard = std.bytes.Bytes.new()
+        if response.persistent {
+            while read_reply_body(mut response,mut wire,mut discard,MCP_BYTES,end,stop) ?? fail mcp_error() {}
+            keep = response.raw.is_empty()
+        }
+        return .Null
+    }
     if client.version.is_empty() {
         let sid = http.reply_header(reply,"mcp-session-id") ?? ""
         for i in 0..sid.len() { if sid.byte(i) < 33 || sid.byte(i) > 126 { fail mcp_error() } }
@@ -189,6 +264,7 @@ priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end
     }
     if media != "application/json" { fail mcp_error() }
     while read_reply_body(mut response,mut wire,mut bytes,MCP_BYTES,end,stop) ?? fail mcp_error() {}
+    keep = response.persistent && response.raw.is_empty()
     rpc_result(std.json.Value.parse_bytes(bytes.view_of()) ?? fail mcp_error(), id)?
 }
 

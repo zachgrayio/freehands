@@ -303,6 +303,8 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
         if incremental && !conn.post && !socket_state.steered && reproducible(response, modes) {
             socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
         }
+        let maintenance: Option<ToolWatch> = if accepted.calls.is_empty() { .None } else { during_tools(mut conn,socket_state,pool) }
+        defer finish_tools(mut conn,move maintenance)
         if !accepted.calls.is_empty() {
             recorded(jobs, accepted.recorded)
             await_snapshot(mut jobs)

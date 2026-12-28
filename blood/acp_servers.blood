@@ -6,6 +6,7 @@ namespace freehands
 priv struct McpServer {
     priv name: str
     priv command: str = ""
+    priv shell: str = ""
     priv args: Vec<str> = []
     priv env: Vec<(str, str)> = []
     priv url: str = ""

@@ -16,6 +16,7 @@ priv linear struct PlanLink {
     priv generation: u64
     priv authority: str
     priv io: Transport
+    priv last_ping: u64 = 0
     priv h2: http.H2Conn
     priv out: std.bytes.Bytes
     priv inbox: Vec<PostInbox> = []
@@ -223,4 +224,23 @@ priv fn poll_post(mut link: PlanLink, id: u32, body: [u8], status: u16, deadline
         dispatch_post(mut link, move event)?
     }
     .None
+}
+
+/// Only the idle link may be serviced here. An active stream already owns
+/// its control traffic. Coalesce probes from concurrent turns on this pool.
+priv fn ping_plan(mut mux: PlanMux) needs { rustls.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let link = move mux.link.take() ?? return
+    let now = std.sys.Clock.now()
+    if !link.inbox.is_empty() || now.saturating_sub(link.last_ping) < PROBE_AFTER {
+        put_link(mut mux, move link)
+        return
+    }
+    if !idle_plan(mut link) || link.h2.ping_pending() || !link.h2.send_ping(now,mut link.out) ||
+        (try write_transport(mut link.io,link.out.view_of(),http.read_deadline(now,1000))) is .Err(_) {
+        drop_link(move link)
+        return
+    }
+    link.last_ping = now
+    link.out.clear()
+    put_link(mut mux, move link)
 }

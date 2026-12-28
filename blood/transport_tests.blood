@@ -3,7 +3,7 @@
 namespace freehands
 
 @derive(Eq, Copy)
-priv enum Exchange { Mcp, WebSocket, Plan, Multiplex }
+priv enum Exchange { Mcp, Reuse, WebSocket, Plan, Multiplex }
 
 priv linear struct SecureFixture {
     priv listener: std.os.Fd
@@ -84,6 +84,39 @@ priv fn exchange_mcp(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Cl
     } catch { _ => false }
 }
 
+/// Exactly one accepted connection: the notification body must be drained
+/// before the next RPC and DELETE must carry the negotiated session.
+priv fn exchange_reuse(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        for i in 0..4 {
+            let verb = if i == 3 { "DELETE" } else { "POST" }
+            if s.read_line_str(4096,std.u64.MAX)? != .Some("$verb /v1 HTTP/1.1") { return false }
+            let session = false
+            let version = false
+            let size = 0u64
+            loop {
+                let line = s.read_line_str(4096,std.u64.MAX)? ?? return false
+                if line.is_empty() { break }
+                let key = line.lower()
+                if key == "mcp-session-id: test-session" { session = true }
+                if key == "mcp-protocol-version: 2025-06-18" { version = true }
+                if key.starts_with("content-length:") { size = std.num.parse_u64(key[15..key.len()].trim())? }
+            }
+            if i > 0 && (!session || !version) { return false }
+            let body = std.bytes.Bytes.new()
+            while body.len() < size { if s.read(mut body,size-body.len(),std.u64.MAX)? == 0 { return false } }
+            let text = match i {
+                0 => r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#
+                1 => "ack"
+                2 => r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#
+                _ => ""
+            }
+            s.write_all("HTTP/1.1 200 OK\r\nMcp-Session-Id: test-session\r\nContent-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n$text",std.u64.MAX)?
+        }
+        true
+    } catch { _ => false }
+}
+
 priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
     let SecureFixture { server, listener, mode } = move f
     defer server.close()
@@ -94,6 +127,7 @@ priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sy
     let s: http.Socket = try { http.Socket.handshake(move hs, std.u64.MAX)? } catch { _ => return false }
     defer s.close()
     match mode {
+        .Reuse => exchange_reuse(mut s)
         .Mcp => exchange_mcp(mut s)
         .WebSocket => exchange_frames(mut s)
         .Plan => exchange_plan(mut s)
@@ -153,14 +187,18 @@ priv fn verified_exchange(mode: Exchange) needs { rustls.Native, std.sys.Dns, st
             } else { assert result is .Err(ModelError.Connect) && !state.received }
             continue
         }
-        if mode == .Mcp {
+        if mode == .Mcp || mode == .Reuse {
             let spec = McpServer { name: "demo", url: endpoint.base.clone(), headers: [("authorization", "Bearer test-only")] }
             let client = McpClient { child: .None }
             defer drop_client(move client)
-            let result = try http_rpc(mut client,spec,"{}",4,std.u64.MAX,{ => false },if trust { .Some(pem.view_of()) } else { .None })
+            let result = try http_rpc(mut client,spec,"{}",if mode == .Reuse { 1u64 } else { 4u64 },std.u64.MAX,{ => false },if trust { .Some(pem.view_of()) } else { .None })
             if trust {
                 assert result is .Ok(value) && std.json.encode(value) == r#"{"ok":true}"#
-                assert client.session_id == "lane-4"
+                if mode == .Reuse {
+                    assert client.session_id == "test-session"
+                    client.version = "2025-06-18"
+                    for id in [0u64,2] { let _ = http_rpc(mut client,spec,"{}",id,std.u64.MAX,{ => false },.Some(pem.view_of()))? }
+                } else { assert client.session_id == "lane-4" }
             } else { assert result is .Err && client.session_id.is_empty() }
             continue
         }
@@ -194,5 +232,15 @@ test "WSS verifies the server before upgrade and carries ping and multi-record f
 test "MCP HTTPS verifies before POST and decodes chunked events and session headers" {
     provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
         verified_exchange(.Mcp)?
+        verified_exchange(.Reuse)?
     }
+}
+
+
+test "MCP Windows shim dispatch passes values through environment, never command source" {
+    let env: Vec<str> = ["Freehands_Mcp_Arg_0=old"]
+    let script = mcp_script("tool.cmd",["a & b","%TEMP%"],mut env)?
+    assert script == "\"%FREEHANDS_MCP_ARG_0%\" \"%FREEHANDS_MCP_ARG_1%\" \"%FREEHANDS_MCP_ARG_2%\""
+    assert env == ["FREEHANDS_MCP_ARG_0=tool.cmd","FREEHANDS_MCP_ARG_1=a & b","FREEHANDS_MCP_ARG_2=%TEMP%"]
+    assert (try mcp_script("tool.cmd",["bad\"arg"],mut env)) is .Err(_)
 }

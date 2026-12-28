@@ -14,19 +14,19 @@ priv linear struct McpPool {
     priv queues: Vec<std.sync.Channel<Option<McpClient>>>
 }
 
-priv fn return_client(slot: McpSlot, move client: Option<McpClient>) needs { std.sys.Process } {
+priv fn return_client(slot: McpSlot, move client: Option<McpClient>) needs { std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     match slot.give.try_send(move client) {
         .Ok(_) => ()
         .Err(.Closed { item }) | .Err(.Full { item }) => { if move item is .Some(c) { drop_client(move c) } }
     }
 }
 
-priv fn make_pool(servers: Vec<McpServer>) -> McpPool needs { std.sys.Process } {
+priv fn make_pool(servers: Vec<McpServer>) -> McpPool needs { std.sys.Env, std.sys.Fs, std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let slots = Vec.new_linear<McpSlot>()
     let queues = Vec.new_linear<std.sync.Channel<Option<McpClient>>>()
     for spec in servers {
         let queue = std.sync.Channel.new<Option<McpClient>>(1)
-        let slot = McpSlot { spec: spec.clone(), idle: queue.with_receiver(|r| r.share()), give: queue.sink() }
+        let slot = McpSlot { spec: resolve_mcp(spec), idle: queue.with_receiver(|r| r.share()), give: queue.sink() }
         return_client(slot, .None)
         slots.push_linear(move slot)
         queues.push_linear(move queue)
@@ -50,7 +50,7 @@ priv fn release_slots(move slots: Vec<McpSlot>) {
     }
 }
 
-priv fn release_pool(move pool: McpPool) needs { std.sys.Process } {
+priv fn release_pool(move pool: McpPool) needs { std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let McpPool { slots, queues } = move pool
     release_slots(move slots)
     for queue in move queues {
@@ -60,7 +60,7 @@ priv fn release_pool(move pool: McpPool) needs { std.sys.Process } {
     }
 }
 
-priv fn reuse_client(move cached: Option<McpClient>) -> McpClient needs { std.sys.Process } {
+priv fn reuse_client(move cached: Option<McpClient>) -> McpClient needs { std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let client = move cached ?? return McpClient { child: .None }
     if client.child.take() is .Some(proc) {
         if (try proc.try_wait()) is .Ok(.None) {

@@ -260,7 +260,7 @@ priv fn reusable(mut conn: ResponseSocket, state: SocketState) -> bool needs {
     if state.last == 0 { return true }
     let ws = match move conn.channel.take() { .Some(active) => move active, .None => return false }
     defer { if move std.mem.replace(mut conn.channel, .Some(move ws)) is .Some(old) { abort_ws(move old) } }
-    idle_ready(mut ws) && (std.sys.Clock.now().saturating_sub(state.last) < 25_000_000_000 || probe_ws(mut ws))
+    idle_ready(mut ws) && (std.sys.Clock.now().saturating_sub(state.last) < PROBE_AFTER || probe_ws(mut ws))
 }
 
 priv fn idle_ready(mut ws: WebSocket) -> bool needs {
@@ -291,4 +291,76 @@ priv fn probe_ws(mut ws: WebSocket) -> bool needs {
         }
     }
     false
+}
+
+
+priv const PROBE_AFTER: u64 = 25_000_000_000
+priv linear struct ToolWire {
+    priv ws: Option<WebSocket>
+    priv pool: PlanPool
+    priv last: u64
+    priv stop: std.sync.Channel<()>
+}
+priv linear struct ToolWatch {
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<Option<WebSocket>>
+}
+
+/// No reader runs alongside a response or pending steer. A failed probe
+/// abandons only the connection; the tool result must still be recorded.
+priv fn maintain_tools(move task: ToolWire) -> Option<WebSocket> needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+} {
+    let ToolWire { ws, pool, last, stop } = move task
+    defer std.sync.Channel.release(move stop)
+    defer close_plan_pool(move pool)
+    if move ws is .Some(socket) {
+        let next = last.saturating_add(PROBE_AFTER)
+        while !stop.is_closed() {
+            let now = std.sys.Clock.now()
+            if now >= next {
+                if !probe_ws(mut socket) { abort_ws(move socket); return .None }
+                next = std.sys.Clock.now().saturating_add(PROBE_AFTER)
+            } else if !idle_ready(mut socket) { abort_ws(move socket); return .None }
+            let _ = stop.recv_timeout(std.num.min(1_000_000_000u64,next.saturating_sub(now)))
+        }
+        return .Some(move socket)
+    }
+    while stop.recv_timeout(PROBE_AFTER) is .Err(.Timeout) {
+        with_plan(pool) { mut mux => ping_plan(mut mux) }
+    }
+    .None
+}
+
+priv fn during_tools(mut conn: ResponseSocket, state: SocketState, pool: PlanPool) -> Option<ToolWatch> needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Threads,
+} {
+    if state.steer is .Some(_) || !conn.post && conn.channel is .None { return .None }
+    let stop = std.sync.Channel.new<()>(1)
+    let signal = stop.sink()
+    let task = ToolWire { ws: move conn.channel.take(), pool: share_plan_pool(pool), last: state.last, stop: move stop }
+    match std.sys.Thread.spawn(move task,std.sys.Thread.Options {},maintain_tools) {
+        .Ok(thread) => .Some(ToolWatch { thread: move thread, stop: move signal })
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let ToolWire { ws, pool: shared, stop: queue, .. } = move arg
+            close_plan_pool(move shared)
+            std.sync.Channel.release(move queue)
+            std.sync.Sink.release(move signal)
+            if move std.mem.replace(mut conn.channel,move ws) is .Some(old) { abort_ws(move old) }
+            .None
+        }
+    }
+}
+
+priv fn finish_tools(mut conn: ResponseSocket, move watch: Option<ToolWatch>) needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} {
+    if move watch is .Some(active) {
+        let ToolWatch { stop, thread } = move active
+        stop.close()
+        std.sync.Sink.release(move stop)
+        let ws = std.sys.Thread.join(move thread)
+        if move std.mem.replace(mut conn.channel,move ws) is .Some(old) { abort_ws(move old) }
+    }
 }

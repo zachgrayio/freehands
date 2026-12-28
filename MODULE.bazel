@@ -344,11 +344,11 @@ crate.annotation(
 )
 
 # One pinned fork and release seed for the host compiler and notebook VM.
-blood_revision = "648a331152a921c77ba8e369999e189900f33d84"
+blood_revision = "632a33f676fd8212c69a0711038e12d090bfb10d"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "c0c3f7b9902c336b39eb875a75e7a4a71a5e0b9188eb2503df5871481baae816",
+    sha256 = "cf41578c9a398da142667af57c40df82eb1527607b63eaa1e72a0fb561031d7f",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(
