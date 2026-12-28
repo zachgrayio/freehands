@@ -22,6 +22,24 @@ fn python_executable() -> Result<std::path::PathBuf> {
         .or_else(|| which::which("python").ok())
         .context("Python 3 required")
 }
+// A pyenv shim can require Bash and other PATH tools. Resolve it before
+// deliberately restricting PATH to the fake mise directory.
+fn isolated_python() -> Result<std::path::PathBuf> {
+    let out = Command::new(python_executable()?)
+        .args([
+            "-I",
+            "-c",
+            "import json, sys; print(json.dumps(sys.executable))",
+        ])
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
 fn install(home: &Path, script: &str) -> Result<()> {
     let dir = home.join("example plugin");
     fs::create_dir_all(&dir)?;
@@ -191,7 +209,7 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
     let reg = home.join("code_modes/python.toml");
     let calls = dir.join("calls");
-    let python = std::path::absolute(python_executable()?)?;
+    let python = isolated_python()?;
     let invoke = |args: &[&str], tool: &Path, directory: Option<&Path>| {
         Command::new(crate::host::executable())
             .env("FREEHANDS_HOME", home)
@@ -432,7 +450,7 @@ fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()>
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
     fake_mise(&bin)?;
-    let python = std::path::absolute(python_executable()?)?;
+    let python = isolated_python()?;
     let shipped = root.join("optional_code_modes/python");
     let manual = home.join("code_modes/python");
     pending_python(&shipped)?;
