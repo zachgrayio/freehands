@@ -148,7 +148,7 @@ priv fn trash_batch(home: str, move batch: TrashBatch) needs { std.sys.Fs } fail
     }
 }
 
-priv fn execute_cleanup(home: str, p: Cleanup, move pin: Option<std.os.Fd>) needs {
+priv fn execute_cleanup(home: str, p: Cleanup, move pin: Option<std.os.Fd>) needs { std.sys.Poll,
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     defer close_pin(move pin)

@@ -120,7 +120,10 @@ test "inspector demand follows only the last admitted read wave and is capped ac
     assert inspector_demand(modes, [help.clone()], 2, false) is .None
     assert inspector_demand(modes, [read.clone(), eval.clone()], 2, false) == .Some([])
     assert inspector_demand(modes, [read.clone(), cold.clone()], 1, false) == .Some([])
-    assert inspector_demand(modes, [read.clone()], 2, true) == .Some([])
+    assert can_prewarm(false, true) && can_prewarm(false, false)
+    assert can_prewarm(true, false) && !can_prewarm(true, true)
+    let reserved: Vec<str> = if std.os.target() is .Windows { [] } else { ["javascript"] }
+    assert inspector_demand(modes, [read.clone()], 2, true) == .Some(reserved)
     let wave: Vec<Dispatch> = [eval, read.clone(), cold, help, read.clone(), read]
     assert inspector_demand(modes, wave, 2, false) == .Some(["javascript", "javascript"])
 }

@@ -11,7 +11,7 @@ priv linear struct Lease {
 
 pub linear struct Leases { priv held: Vec<Lease> = [] }
 
-priv fn reserve_root(home: str, root: str, first: bool) -> Lease needs {
+priv fn reserve_root(home: str, root: str, first: bool) -> Lease needs { std.sys.Poll,
     Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { Failure } {
     let sid = std.Uuid.v4() ?? fail Failure.Invalid
@@ -64,7 +64,7 @@ pub fn release_leases(move set: Leases, changed: Vec<str> = [], summary: str = "
     if failed { fail Failure.Disconnected }
 }
 
-priv fn lease_attempt(home: str, roots: Vec<str>) -> Leases needs {
+priv fn lease_attempt(home: str, roots: Vec<str>) -> Leases needs { std.sys.Poll,
     Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { std.sys.IoError } {
     let set = Leases {}
@@ -76,7 +76,7 @@ priv fn lease_attempt(home: str, roots: Vec<str>) -> Leases needs {
     move set
 }
 
-pub fn acquire_leases(home: str, roots: Vec<str>) -> Leases needs {
+pub fn acquire_leases(home: str, roots: Vec<str>) -> Leases needs { std.sys.Poll,
     Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(home)?

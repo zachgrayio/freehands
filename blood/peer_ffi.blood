@@ -167,6 +167,8 @@ pub shareable extern service Iox {
     priv fn events(b: u64, storage: u64, mut out: Handle) -> i32 = "iox2_service_builder_event_open_or_create"
     @c_symbol("fh_iox_event")
     priv fn observer() -> std.ffi.CFn<u64>
+    priv fn listener_fd(listener: Handle) -> u64 = "iox2_listener_get_file_descriptor"
+    priv fn native_fd(descriptor: u64) -> i32 = "iox2_file_descriptor_native_handle"
     priv fn poll_events(listener: Handle, mut count: u64, callback: std.ffi.CFn<u64>, mut flags: Hints) -> i32 = "iox2_listener_try_wait"
     @target(os: "macos")
     priv fn cloexec(raw: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"

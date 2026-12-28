@@ -43,7 +43,7 @@ priv fn publish_session(mut p: Peering, m: Meta, prefix: SavedPrefix, phase: str
     publish_status(p)?
 }
 
-priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: SavedPrefix, opts: ExecOptions, move watch: Option<std.sync.Sink<freehands.peer.PeerView>> = .None, timeline: bool = false) -> str needs {
+priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: SavedPrefix, opts: ExecOptions, move watch: Option<std.sync.Sink<freehands.peer.PeerView>> = .None, timeline: bool = false) -> str needs { std.sys.Poll,
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads, std.sys.Random,
 } fails { std.sys.IoError } {
     defer { if move watch is .Some(sink) { std.sync.Sink.release(move sink) } }

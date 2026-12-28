@@ -123,8 +123,13 @@ priv fn claim_inspector(mut pool: Idle, name: str) -> Option<InspectorSlot> {
     (try pool.slots.swap_remove(i)).ok()
 }
 
+/// On Unix submit_with attaches the session leader to the current grant
+/// before sending any code. Windows needs a command Job Object at spawn;
+/// only unreserved reads may reuse a session-only worker there.
+priv fn can_prewarm(reserved: bool, windows: bool) -> bool { !reserved || !windows }
+
 priv fn prewarmed(jobs: Jobs, p: Plugin, end: u64) -> Option<Interpreter> needs { std.sys.Process, std.sys.Clock } fails { WireError } {
-    if jobs.peering.command != 0 || !p.prewarm_inspect || !p.capabilities.inspect { return .None }
+    if !can_prewarm(jobs.peering.command != 0, std.os.target() is .Windows) || !p.prewarm_inspect || !p.capabilities.inspect { return .None }
     let pool = jobs.inspectors
     loop {
         let slot = pool.idle.with_mutex(|mut state: Idle| claim_inspector(mut state, p.name)) ?? return .None
@@ -150,7 +155,7 @@ priv fn prewarmed(jobs: Jobs, p: Plugin, end: u64) -> Option<Interpreter> needs 
     }
 }
 
-/// Only predict the final, admitted, unreserved read wave. None means that
+/// Only predict the final, admitted read wave. None means that
 /// host-only help must leave the previous prediction unchanged.
 priv fn inspector_demand(modes: Route, calls: Vec<Dispatch>, limit: u64, reserved: bool) -> Option<Vec<str>> {
     let demand: Vec<str> = []
@@ -158,7 +163,7 @@ priv fn inspector_demand(modes: Route, calls: Vec<Dispatch>, limit: u64, reserve
     for call in calls {
         if call is .Help { .. } { continue }
         only_help = false
-        if call is .Run { index, cell, .. } && cell.action == .Inspect && cell.editing.is_empty() && !reserved {
+        if call is .Run { index, cell, .. } && cell.action == .Inspect && cell.editing.is_empty() && can_prewarm(reserved, std.os.target() is .Windows) {
             if limit == 1 { demand.clear() }
             let p = modes.modes[index]
             if demand.len() < limit && p.prewarm_inspect && p.capabilities.inspect { demand.push(p.name.clone()) }

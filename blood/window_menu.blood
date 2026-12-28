@@ -205,7 +205,7 @@ priv fn review_window_cleanup(mut d: WindowDesk, root: str, op: WindowOp) needs 
     d.nav.cleanup = .Some(plan)
 }
 
-priv fn window_cleanup_input(mut d: WindowDesk, ev: terminal.Event) needs {
+priv fn window_cleanup_input(mut d: WindowDesk, ev: terminal.Event) needs { std.sys.Poll,
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
 } fails { std.sys.IoError } {
     let plan = d.nav.cleanup.take() ?? return

@@ -30,6 +30,7 @@ priv linear struct OwnerTask {
     priv home: str
     priv root: str
     priv session: std.Uuid
+    priv poll: std.sys.Poller
     priv requests: std.sync.Channel<Request>
     priv replies: std.sync.Sink<Reply>
     priv timeline: bool
@@ -40,6 +41,7 @@ priv linear struct OwnerTask {
 /// synchronous request at a time. No other thread holds a sender.
 pub linear struct Client {
     priv session: std.Uuid
+    priv wake: std.sys.Waker
     priv requests: std.sync.Sink<Request>
     priv replies: std.sync.Channel<Reply>
     priv owner: std.sys.Thread<()>
@@ -176,15 +178,31 @@ priv fn retire(mut ep: Endpoint) needs { Iox, WriterSys, std.os.Libc, std.sys.Fs
     }
 }
 
-priv fn drop_task(move t: OwnerTask) {
-    let OwnerTask { requests, replies, watch, .. } = move t
+priv fn drop_task(move t: OwnerTask) needs { std.sys.Poll } {
+    let OwnerTask { requests, replies, watch, poll, .. } = move t
+    let _ = try std.sys.Poll.close(mut poll)
     if move watch is .Some(s) { s.close(); std.sync.Sink.release(move s) }
     replies.close()
     std.sync.Sink.release(move replies)
     std.sync.Channel.release(move requests)
 }
 
-priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random } {
+/// The descriptor is borrowed from the listener, which the owner outlives.
+/// On Windows an iceoryx PAL descriptor isn't a Blood socket table index.
+priv fn watch_peer(wake: Wake, mut poll: std.sys.Poller) -> bool needs { Iox, std.sys.Poll } {
+    if std.os.target() is .Windows { return false }
+    let fd = match wake {
+        .Darwin { socket, .. } => socket.borrow().raw_fd()
+        .Events { listener, .. } => {
+            let descriptor = Iox.listener_fd(listener)
+            if descriptor == 0 { return false }
+            Iox.native_fd(descriptor)
+        }
+    }
+    (try std.sys.Poll.register(mut poll,fd,std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))) is .Ok(_)
+}
+
+priv fn run_owner(move t: OwnerTask) needs { std.sys.Poll, Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random } {
     defer drop_task(move t)
     // Iceoryx changes umask while binding sockets. Isolate only this thread.
     if std.os.linux() && (try WriterSys.unshare(0x200)) is .Err(_) { // CLONE_FS
@@ -205,6 +223,8 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
     }
     if t.replies.send(.Done) is .Err { return }
     let next = 0u64
+    let events: Vec<std.sys.PollEvent> = []
+    let registered = watch_peer(ep.wake,mut t.poll)
     loop {
         let served: Option<()> = try service_endpoint(mut ep, mut next)
         if served is .None {
@@ -216,11 +236,16 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
             if t.timeline && revision != ep.history.seq { update.archive = .Some(ep.history.clone()) }
             if watch.try_send(move update) is .Ok(_) { shown = ep.view.clone(); revision = ep.history.seq }
         }
-        // The native listener and a Blood channel have separate wake
-        // domains. Bound the wait on the local queue, not the turn.
-        match t.requests.recv_timeout(20_000_000) {
+        // Senders publish to the queue *before* waking this poller. A
+        // concurrent send between try_recv and wait leaves a pending wake.
+        match t.requests.try_recv() {
             .Err(.Closed) => break
-            .Err(.Timeout) => continue
+            .Err(.Empty) => {
+                let ns = next.saturating_sub(std.sys.Clock.now())
+                if !registered { ns = std.num.min(ns,50_000_000) }
+                if t.watch is .Some(_) && (shown != ep.view || t.timeline && revision != ep.history.seq) { ns = std.num.min(ns,20_000_000) }
+                if (try std.sys.Poll.wait(mut t.poll,mut events,.Some(ns))) is .Err(_) { registered = false }
+            }
             .Ok(request) => {
                 let result = dispatch(mut ep, request) ?? Reply.Failed(.Invalid)
                 if t.replies.send(move result) is .Err { break }
@@ -230,31 +255,40 @@ priv fn run_owner(move t: OwnerTask) needs { Iox, WriterSys, std.sys.Fs, std.os.
 }
 
 pub fn disconnect(move client: Client) {
-    let Client { requests, replies, owner, .. } = move client
+    let Client { requests, replies, owner, wake, .. } = move client
     requests.close()
+    wake.wake()
+    std.sys.Waker.release(move wake)
     std.sync.Sink.release(move requests)
     std.sync.Channel.release(move replies)
     std.sys.Thread.join(move owner)
 }
 
 pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.sync.Sink<PeerView>> = .None, timeline: bool = false) -> Client needs {
-    Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+    std.sys.Poll, Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { Failure } {
+    let poll = std.sys.Poll.open() ?? { if move watch is .Some(s) { std.sync.Sink.release(move s) }; fail Failure.Unavailable }
+    let wake = poll.waker(std.sys.Token { raw: 2 }) ?? {
+        let _ = try std.sys.Poll.close(mut poll)
+        if move watch is .Some(s) { std.sync.Sink.release(move s) }
+        fail Failure.Unavailable
+    }
     let requests = std.sync.Channel.new<Request>(1)
     let replies = std.sync.Channel.new<Reply>(1)
     let sink = requests.sink()
-    let task = OwnerTask { timeline, watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
+    let task = OwnerTask { poll: move poll, timeline, watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
     let owner = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_owner) {
         .Ok(thread) => thread
         .Err(error) => {
             let std.sys.Thread.SpawnError { arg, .. } = move error
+            std.sys.Waker.release(move wake)
             drop_task(move arg)
             std.sync.Sink.release(move sink)
             std.sync.Channel.release(move replies)
             fail Failure.Disconnected
         }
     }
-    let client = Client { session, requests: move sink, replies: move replies, owner: move owner }
+    let client = Client { wake: move wake, session, requests: move sink, replies: move replies, owner: move owner }
     errdefer disconnect(move client)
     match client.replies.recv() ?? fail Failure.Disconnected {
         .Done => move client
@@ -265,6 +299,7 @@ pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.s
 
 priv fn exchange_request(c: Client, move request: Request) -> Reply fails { Failure } {
     if c.requests.send(move request) is .Err { fail Failure.Disconnected }
+    c.wake.wake()
     let reply = c.replies.recv() ?? fail Failure.Disconnected
     if reply is .Failed(e) { fail e }
     reply

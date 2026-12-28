@@ -100,7 +100,7 @@ priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<b
     prepare_chat(mut e, mut s, move modes, .Session { cwd: dir.clone(), folder, trusted, resume: .None, options: opts, cfg })?
 }
 
-priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) needs {
+priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) needs { std.sys.Poll,
     freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process,
 } fails { std.sys.IoError } {
     s.relocate_failed = true

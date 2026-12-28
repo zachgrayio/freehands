@@ -111,7 +111,7 @@ priv fn remove_checkout(mut runner: ProjectGit, home: str, main: str, linked: st
     }
 }
 
-priv fn manage_checkout(home: str, cwd: str, target: Option<str>, integrate: bool, remove: bool, delete: bool) -> str needs {
+priv fn manage_checkout(home: str, cwd: str, target: Option<str>, integrate: bool, remove: bool, delete: bool) -> str needs { std.sys.Poll,
     freehands.peer.Iox, freehands.peer.WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
 } fails { std.sys.IoError } {
     let layout = checkout_layout(cwd)?

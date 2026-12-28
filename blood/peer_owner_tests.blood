@@ -1,7 +1,7 @@
 namespace freehands.peer
 
 test "owners answer concurrently, preserve observations through contention and release pinned readers" {
-    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let a = connect(home, home, repeated(1))?
@@ -89,7 +89,7 @@ priv fn refused_join(mut pending: Participant) -> bool needs { Iox } fails { Ipc
 }
 
 test "worktree fence sees unregistered nodes and survives the returning editor leaving" {
-    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let returning = repeated(2)
@@ -126,7 +126,7 @@ test "worktree fence sees unregistered nodes and survives the returning editor l
 }
 
 test "worktree fence rechecks an interrupted scan but still refuses a pending join" {
-    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let ep = endpoint(home, home, repeated(1), std.sys.Env.vars())?
@@ -150,7 +150,7 @@ test "worktree fence rechecks an interrupted scan but still refuses a pending jo
 }
 
 test "worktree refusal releases every partial lease and aliases reserve only once" {
-    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let roots: Vec<str> = [std.path.join_in(std.path.host_flavor(), home, "a"), std.path.join_in(std.path.host_flavor(), home, "b")]
@@ -179,7 +179,7 @@ test "worktree refusal releases every partial lease and aliases reserve only onc
 }
 
 test "disconnect after a grant without a submitted writer retires and invalidates" {
-    provide { Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let observer = connect(home, home, repeated(3))?
