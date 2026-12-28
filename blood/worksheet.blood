@@ -254,7 +254,8 @@ priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Even
         scroll_sheet(mut s.sheets[i],row.to_u64(),col.to_u64(),kind == terminal.MOUSE_SCROLL_UP)
         return .Redraw
     }
-    if s.sheets[i].filtering && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE && mods & terminal.MOD_CTRL == 0 {
+    if s.sheets[i].filtering && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE &&
+        !(mods & terminal.MOD_CTRL != 0 && (code == 113 || code == 99 && (busy || s.direct is .Some(_)))) {
         s.sheets[i].env_scroll = 0
         if code == terminal.KEY_ESCAPE { s.sheets[i].filter.clear(); s.sheets[i].filtering = false }
         else if code == terminal.KEY_ENTER { s.sheets[i].filtering = false }

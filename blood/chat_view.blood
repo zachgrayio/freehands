@@ -123,7 +123,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             ensure_sheets(mut s, e.defaults.modes)
             receive_cell(mut s, SheetResult { id, title, output, cell })
         }
-        .Usage { used, size } => { s.used = used; s.percent = used.saturating_mul(100) / std.num.max(1u64, size) }
+        .Usage { used, budget, cost } => { s.meter.cost = cost; update_meter(mut s,used,budget) }
         .Finished { error, stopped, final_text, updates, patch } => {
             if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
             let direct = s.direct.take()
@@ -194,6 +194,8 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
 }
 
 priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    if s.armed > v.now() { v.request_redraw_at(s.armed) }
+    else if s.notice == "Press Ctrl+C again to quit" { s.notice = "" }
     s.feed.gallery.visible_frame = false
     let image_root = if s.images && s.folder.trusted == .Some(true) { s.cwd.clone() } else { "" }
     let elapsed: Option<u64> = .None
@@ -278,7 +280,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         return
     }
     if s.sid.is_empty() || s.pending is .Some(_) {
-        let root = if s.pending is .Some(row) { row.cwd.clone() } else { s.folder.root.clone() }
+        let root = if s.pending is .Some(_) { s.pending_root.clone() } else { s.folder.root.clone() }
         v.col(width: .Fill, height: .Fill, background: t.base, padding: tui.Insets.xy(2,1)) { mut v =>
             v.text("Freehands   /   Folder trust", foreground: t.title.foreground, bold: true)
             v.text("")
@@ -418,7 +420,8 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         for _ in 0..frame.gap { v.text("") }
         draw_input(mut s, e.defaults.modes, t, mut v, e.defaults.endpoint.base)
         draw_tray(tray,t,mut v)
-        draw_status(mut s, t, mut v)
+        let cost = e.defaults.cfg.get_view("show_cost") is .Some(value) && value.as_bool() == .Some(true)
+        draw_status(mut s, t, mut v,cost,!e.defaults.modes.warnings.is_empty())
         }
     }
     if !searching { keep_flow(mut s.feed, move rows, retained) }

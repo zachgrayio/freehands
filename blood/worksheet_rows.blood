@@ -44,7 +44,7 @@ priv fn grid_byte(line: str, offset: u64, x: u64, target: u64) -> u64 {
 /// identify separators by searching untrusted cell strings for box glyphs.
 priv fn paint_table_line(block: SheetBlock, j: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
     let text = block.lines[j]
-    let footer = j+3 >= block.lines.len()
+    let footer = j >= block.footer
     let base = if j < 2 { t.border } else if footer { t.quiet.foreground } else { t.text.foreground }
     v.cached_rich(j,width: .Fill) { mut v =>
         let at = 0u64

@@ -27,6 +27,12 @@ test "settings: Rust schema, project keys and selectable auto tabs share the JSO
     advance_field(mut p,32,0,terminal.KEY_PRESS)
     advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
     assert p.tree.tabs == ["sql"] && field_label(p.tree.rows[1]) == "1 enabled ▾"
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_DELETE,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == p.tree.bundled && p.tree.cursor is .None
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    assert p.tree.rows[1].current is .None && p.tree.cursor is .None
     assert scalar_value(p.tree.rows[2],"0") is .None
     assert scalar_value(p.tree.rows[2],"2") is .Some(_)
 }

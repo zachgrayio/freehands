@@ -63,6 +63,24 @@ priv fn was_cleaned(p: Participant, owner: std.Uuid) -> bool {
 priv fn confirmed_dead(node: Node, scope: str, m: Member, clean: bool) -> bool needs { Iox } fails { Invalid, IpcError } {
     let confirm = Scan { confirm: true }
     expect_owner(mut confirm, scope, m.session, m.instance)?
+    recheck_node(node, mut confirm, clean)?
+}
+
+/// Sweep abandoned observers before opening services: enough orphaned CLI
+/// readers can otherwise exhaust max_nodes before a roster sweep can run.
+/// Process a bounded inventory, outside the callback, and recheck both the
+/// physical ID and the full name before attempting middleware cleanup.
+priv fn clean_observers(node: Node) needs { Iox } {
+    let scan = Scan { auxiliary: true }
+    if Iox.list(IPC,Iox.node_config(node.handle),Iox.visitor(),mut scan) != 0 { return }
+    for i in 0..scan.count {
+        let confirm = Scan { count: 1, confirm: true }
+        confirm.probes[0] = scan.probes[i]
+        let _ = try recheck_node(node,mut confirm,true)
+    }
+}
+
+priv fn recheck_node(node: Node, mut confirm: Scan, clean: bool) -> bool needs { Iox } fails { IpcError } {
     let config = Iox.node_config(node.handle)
     let rc = Iox.list(IPC, config, Iox.visitor(), mut confirm)
     defer { if confirm.captured != 0 { Iox.drop_id(confirm.captured) } }

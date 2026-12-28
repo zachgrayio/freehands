@@ -60,6 +60,7 @@ priv fn query(home: str, root: str, command: Command) -> str needs {
     let hash = std.enc.hex_32(std.crypto.sha256(ipc))
     let node = open_node(state_root(ipc, hash)?, "fh${hash[0..12]}_", "fh-cli/${std.sys.Process.pid()}")?
     defer close_node(move node)
+    clean_observers(node)
     let members = discover(node, scope)?
     let recipient: Option<std.Uuid> = .None
     let targets: Vec<Member> = match command {

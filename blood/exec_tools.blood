@@ -125,7 +125,7 @@ priv struct Outcome {
 
 /// Inspect never borrows the live child. Discard an unresponsive live
 /// interpreter before accepting another cell, not the other providers.
-priv fn invoke_cell(mut jobs: Jobs, mut books: Notebooks, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str) -> Outcome needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+priv fn invoke_cell(mut jobs: Jobs, mut books: Notebooks, index: u64, p: Plugin, cell: Cell, seconds: u64, r: Recording, path: str, user: bool = false) -> Outcome needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError } {
     let slot = books.slots.swap_remove(index) ?? fail ModelError.Worker
@@ -135,7 +135,7 @@ priv fn invoke_cell(mut jobs: Jobs, mut books: Notebooks, index: u64, p: Plugin,
     let cache: Option<str> = if p.table_cache && p.capabilities.persistent && cell.action == .Eval {
         row_file(mut books.rows, jobs.env)
     } else { .None }
-    let result = try execute_cell(mut jobs, mut slot, p, r.meta.cwd, r.dir, cell, path, deadline, cache)
+    let result = try execute_cell(mut jobs, mut slot, p, r.meta.cwd, r.dir, cell, path, deadline, cache, user)
     if result is .Err(_) && !inspect { discard_worker(slot.take()); reset_jobs(mut jobs, p.name) }
     books.slots.push_linear(move slot)
     books.slots.swap(index, books.slots.len_linear() - 1)

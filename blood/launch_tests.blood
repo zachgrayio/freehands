@@ -1,6 +1,8 @@
 namespace freehands
 
 test "launch: optional argument precedence and explicit interactive flags" {
+    assert (try parse(["exec","--allow-private-http","task"])) is .Err
+    assert parse(["--auth=api","exec","--allow-private-http","task"])?.exec.allow_private_http
     assert parse(["--worktree", "acp"])?.launch_tree == .Some("")
     assert parse(["--worktree", "topic", "--base=HEAD", "tui"])?.launch_tree == .Some("topic")
     assert parse(["tui", "--notebook=false"])?.exec.notebook == .Some(false)

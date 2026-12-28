@@ -32,7 +32,7 @@ priv enum TurnEvent {
     Checked { id: u64, status: str },
     FirstResponse { ms: u64, http: bool },
     ResponseTiming { duration: u64, ttft: Option<u64>, bytes: u64 },
-    Usage { used: u64, size: u64 },
+    Usage { used: u64, budget: EditorBudget, cost: Option<f64> },
     Finished { error: str, stopped: bool, final_text: str, updates: Vec<GitUpdate>, patch: InlineDiff },
 }
 
@@ -94,7 +94,7 @@ priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell, command: bool
 }
 
 priv fn editor_usage(u: Updates, totals: UsageTotals) fails { ModelError } {
-    if u.console { emit_live(u, .Usage { used: totals.context, size: u.budget.size })?; return }
+    if u.console { emit_live(u, .Usage { used: totals.context, budget: u.budget.clone(), cost: if totals.priced == totals.calls { .Some(totals.cost) } else { .None } })?; return }
     let cost = if totals.priced != totals.calls { "" } else { ",\"cost\":{\"amount\":${std.json.encode(totals.cost)},\"currency\":\"USD\"}" }
     editor_emit(u, "{\"sessionUpdate\":\"usage_update\",\"used\":${totals.context},\"size\":${u.budget.size}$cost}")?
 }

@@ -128,3 +128,10 @@ test "usage keeps last measured context and clamps cached tokens" {
     record_usage(mut u, std.json.Value.parse(r#"{"usage":{"input_tokens":0}}"#)?)
     assert u.context == 0 && u.input == 9
 }
+
+test "provider metadata survives replay without granting a tool invocation" {
+    let output = model_output(r#"{"type":"custom_metadata","extra":true}"#)?
+    let reply = envelope(output,[])?
+    assert reply.calls.is_empty() && reply.items.len() == 1 && field(reply.items[0],"type") == "custom_metadata"
+    assert envelope(output,[],true)?.items.is_empty()
+}

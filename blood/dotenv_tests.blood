@@ -43,6 +43,12 @@ test "dotenv: explicit options outrank environment, files and saved settings" {
         model_settings(mut explicit, vars, cfg)?
         assert explicit.continuation && explicit.memory == "self" && explicit.window == .Some(70000) && explicit.model == "cli" && explicit.effort == "high"
     }
+    let blank = std.sys.EnvMap.from_in(.Exact, [("OPENAI_CONTEXT_WINDOW", "")])?
+    provide { std.sys.Env.Fixed(move blank) } {
+        let o = ExecOptions {}
+        model_settings(mut o,vars,cfg)?
+        assert o.window == .Some(20000)
+    }
     provide { std.sys.Env.Empty } {
         let o = ExecOptions {}
         model_settings(mut o, vars, cfg)?

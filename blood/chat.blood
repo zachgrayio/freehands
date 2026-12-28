@@ -19,6 +19,8 @@ priv struct Chat {
     priv images: bool = true
     priv theme: str = DEFAULT_THEME
     priv frame: ChatFrame = ChatFrame {}
+    priv meter: FooterMeter = FooterMeter {}
+    priv pending_root: str = ""
     priv percent: u64 = 0
     priv used: u64 = 0
     priv limits: Option<LimitsEditor> = .None
@@ -91,7 +93,7 @@ priv struct Chat {
 }
 
 priv fn decide(home: str, root: str, trusted: bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
+    ensure_home(home)?
     let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
     defer release(move lock)
     let cfg = config(home)?
@@ -220,10 +222,11 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     s.commands = ctx.commands
     s.folder.trusted = .Some(trusted)
     s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
-    s.http = !d.endpoint.chatgpt_websocket && (plan(d.home, d.endpoint, d.options.auth, lane.record.meta.mode) ?? false)
+    s.meter.plan = plan(d.home, d.endpoint, d.options.auth, lane.record.meta.mode) ?? false
+    s.http = !d.endpoint.chatgpt_websocket && s.meter.plan
     s.api = lane.record.meta.mode == .Api
-    s.used = lane.record.meta.context
-    s.percent = lane.record.meta.context.saturating_mul(100) / std.num.max(1u64, editor_budget(lane.record.meta, d.options.window, settings).size)
+    s.meter.cost = if lane.record.meta.cost_unknown || lane.record.meta.calls == 0 { .None } else { .Some(lane.record.meta.cost) }
+    update_meter(mut s,lane.record.meta.context,editor_budget(lane.record.meta,d.options.window,settings))
     cancel_discovery(mut e)
     s.models.clear()
     s.sid = lane.record.meta.id.clone()
@@ -363,7 +366,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         let m = metadata(child_path(e.defaults.home, "sessions"), s.sid) ?? { s.notice = "Session unavailable"; return .Redraw }
         let window = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
         let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
-        s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window)}"
+        s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window, s.meter.plan)}"
     } else if text == "/copy" {
         if !select_message(mut s.feed, false) { s.notice = "No messages to copy" }
     } else if text == "/notebook" {
@@ -471,8 +474,8 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
             let ctrl = (mods & terminal.MOD_CTRL) != 0
             if ctrl && code == 113 { return .Quit }
-            if ctrl && code == 99 && s.started is .Some(_) { s.processes.open = false }
-            else if ctrl && code == 99 {
+            if ctrl && (code == 99 || code == 67) && s.started is .Some(_) { s.processes.open = false }
+            else if inspector_copy(code,mods) {
                 if s.processes.scroll < s.processes.visible.len() { s.copy = .Some(s.processes.visible[s.processes.scroll].detail.clone()) }
             } else if code == terminal.KEY_F1+4 {
                 refresh_processes(mut e,mut s) catch { std.sys.IoError { path,.. } => s.processes.notice = path }
@@ -489,7 +492,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             } else { s.processes.notice = "Session unavailable" }
         }
         if s.processes.open { return .Redraw }
-        if !(ev is .Key { code: 99, mods, .. } && (mods & terminal.MOD_CTRL) != 0) { return .Redraw }
+        if !(ev is .Key { code, mods, .. } && (code == 99 || code == 67) && (mods & terminal.MOD_CTRL) != 0) { return .Redraw }
     }
     if s.transcript is .Some(_) {
         if s.transcript is .Some(page) && page.back is .Some(i) {
@@ -516,7 +519,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
             let ctrl = (mods & terminal.MOD_CTRL) != 0
             if ctrl && code == 113 { return .Quit }
-            if ctrl && code == 99 && s.started is .Some(_) { s.transcript = .None; s.processes.open = false }
+            if ctrl && (code == 99 || code == 67) && s.started is .Some(_) { s.transcript = .None; s.processes.open = false }
             else if s.transcript is .Some(view) && !view.confirm && view.loading is .None && code == terminal.KEY_F1 + 4 {
                 let page = view.tab
                 let back = view.back
@@ -524,7 +527,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 else if page == .Notebook { code_history(mut e,mut s,back ?? (s.selected_sheet ?? 0),back is .Some(_)) catch { std.sys.IoError { path, .. } => s.notice = path } }
                 else { open_page(mut e,mut s,if page == .Trace { .Trace } else { .Edits },back) catch { std.sys.IoError { path, .. } => s.notice = path } }
                 return .Redraw
-            } else if ctrl && code == 99 && s.transcript.take() is .Some(doc) {
+            } else if inspector_copy(code,mods) && s.transcript.take() is .Some(doc) {
                 let pane = doc
                 if !pane.rows.is_empty() && !pane.confirm {
                     let row = pane.rows[pane.selected]
@@ -560,7 +563,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         }
         let physical = if s.drawer.open { ev.clone() } else { body_event(s.frame, ev) }
         let shortcut = ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_F1 + 5
-        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && s.frame.context > 0 && col.to_u64() >= s.frame.context && row.to_u64() + (if s.height < 12 { 2u64 } else { 3u64 }) >= s.height
+        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && meter_hit(s.frame,col.to_u64(),row.to_u64())
         if !s.drawer.open && (shortcut || meter) {
             if e.ready.len() > 0 { s.limits = .Some(edit_limits(e.ready.view_linear()[0].record.meta,e.defaults.cfg,e.defaults.options.window)) }
             return .Redraw
@@ -851,4 +854,8 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
     provide { std.sys.SystemStdio } { saved_hint(home, sid, here == final_cwd) }
     if status != 0 { fail provider_error("Terminal I/O failed (status $status)") }
     0
+}
+
+priv fn inspector_copy(code: u32, mods: u8) -> bool {
+    (code == 99 || code == 67) && (mods & terminal.MOD_CTRL != 0 || std.os.target() is .MacOs && mods & terminal.MOD_SUPER != 0)
 }

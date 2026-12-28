@@ -40,20 +40,37 @@ priv fn step_grid(mut page: GridPage, t: Table, action: GridAction) {
     }
 }
 
-// DuckDB emits fixed-scale decimals and 128-bit integers. Use the floating
-// ordering first, then compare equal-scale digit strings to break ties
-// above the 53-bit precision boundary without narrowing to a machine word.
+// DuckDB decimals and HUGEINTs can differ below the precision of f64.
+// Only on a tie, compare the decimal point position and significant digits.
+// Trim both ends so 001, 1.00 and 10e-1 have the same key.
+priv fn grid_significand(text: str) -> (i64,str) {
+    let start = if text.starts_with("-") || text.starts_with("+") { 1u64 } else { 0u64 }
+    let end = text.find("e") ?? text.find("E") ?? text.len()
+    let exponent = 0i64
+    if end < text.len() {
+        let n = std.num.parse_i64(text[end+1..text.len()]) ?? 0i64
+        exponent = std.num.clamp(n,-1000000000i64,1000000000i64)
+    }
+    let point = text.find(".") ?? end
+    let digits = text[start..end].clone().replace(".","")
+    let a = 0u64
+    let b = digits.len()
+    while a < b && digits.byte(a) == 48 { a += 1 }
+    if a == b { return (-2000000000i64,"") }
+    while b > a && digits.byte(b-1) == 48 { b -= 1 }
+    (point.to_i64()-start.to_i64()-a.to_i64()+exponent,digits[a..b].clone())
+}
+
 priv fn grid_number(a: str, b: str) -> std.Ordering {
+    if a == b { return .Equal }
     let x = std.num.parse_f64(a) ?? return a.cmp(b)
     let y = std.num.parse_f64(b) ?? return a.cmp(b)
-    if x != y || a == b { return x.cmp(y) }
-    let minus = a.starts_with("-")
-    if minus != b.starts_with("-") { return if minus { .Less } else { .Greater } }
-    let i = std.text.find_byte_in(a, 0, a.len(), 46u8)
-    let j = std.text.find_byte_in(b, 0, b.len(), 46u8)
-    if a.len() - i != b.len() - j { return .Equal }
-    if a.contains("e") || b.contains("e") || a.contains("E") || b.contains("E") { return .Equal }
-    let order = i.cmp(j).then(a.cmp(b))
+    if x != y { return x.cmp(y) }
+    let (i,left) = grid_significand(a)
+    let (j,right) = grid_significand(b)
+    let minus = a.starts_with("-") && !left.is_empty()
+    if minus != (b.starts_with("-") && !right.is_empty()) { return if minus { .Less } else { .Greater } }
+    let order = i.cmp(j).then(left.cmp(right))
     if minus { order.reverse() } else { order }
 }
 

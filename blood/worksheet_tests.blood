@@ -226,18 +226,24 @@ test "chat dock: sort a thousand bindings once, move only visible labels and anc
     let f = ChatFeed {}
     for _ in 0..160 {
         let rows = dock_rows(mut d,f,modes,mut sheets)
-        assert rows.len() == 13 && d.headers == [(3u64,0u64)]
+        assert rows.len() == 13 && d.headers == [(3u64,"py",6u64)]
         assert rows[1] == "  Values  1000" && !prepare_dock_bindings(mut sheets[0],"")
     }
     d.scroll = 10000
     let end = dock_rows(mut d,f,modes,mut sheets)
-    assert end.len() == 13 && d.headers == [(15u64,1u64)] && end[12].contains("sql")
+    assert end.len() == 13 && d.headers == [(15u64,"sql",7u64)] && end[12].contains("sql")
     d.query.set_text("item999")
     let found = dock_rows(mut d,f,modes,mut sheets)
     assert d.scroll == 0 && found.len() == 6 && found[2] == "  item999"
     record_sheet(mut sheets[0],CellDisplay { index: 0,action: .Eval,code: "",completed: .None,reset: true },"")
     let fresh = dock_rows(mut d,f,modes,mut sheets)
-    assert fresh.len() == 2 && d.headers == [(3u64,0u64),(4u64,1u64)]
+    assert fresh.len() == 2 && d.headers == [(3u64,"py",6u64),(4u64,"sql",7u64)]
+    assert dock_pointer(mut d,mut f,terminal.MOUSE_PRESS,0,12,3)
+    modes.modes.swap(0,1)
+    modes.modes[1].label = "Python Notebook"
+    let moved = dock_rows(mut d,f,modes,mut sheets)
+    assert moved[0].starts_with("▾ sql") && moved[1].starts_with("▸ Python Notebook")
+    assert d.headers[1].2 == "▸ Python Notebook".len
 }
 
 test "syntax rows: keep oversized unhighlighted text addressable after the Rust source cutoff" {

@@ -31,6 +31,30 @@ priv fn before_interval(mut jobs: Jobs, declared: Vec<str>) -> Option<Boundary> 
     captured
 }
 
+/// Ask the private index in bounded batches, not one Git process per
+/// declared path. The ./ prefix prevents a colon-prefixed path from being
+/// parsed as pathspec magic. core.quotePath=false leaves UTF-8 literal.
+priv fn ignored_names(s: Snapshots, names: Vec<str>) -> std.Set<str> needs { std.sys.Fs, std.sys.Process } {
+    let ignored = std.Set.new<str>()
+    let at = 0u64
+    while at < names.len() {
+        let args: Vec<str> = ["check-ignore","--"]
+        let bytes = 0u64
+        while bytes < 8192 && at < names.len() {
+            let name = names[at]
+            at += 1
+            args.push("./$name")
+            bytes += name.len()+5
+        }
+        let output = snapshot_git(s,args) ?? continue
+        for line in output.split("\n") {
+            let value = if line.starts_with("\"") { std.json.decode<str>(line) ?? continue } else { line }
+            if value.starts_with("./") { let _ = ignored.insert(value[2..value.len()].clone()) }
+        }
+    }
+    ignored
+}
+
 priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
@@ -39,14 +63,17 @@ priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary
     defer release(move lock)
     let boundary = Boundary { before: snapshot_commit(s, "before command")? }
     let _ = advance_git(mut turn.tracker, s, boundary.before, true) ?? fail provider_error("Cannot verify external Git transition")
+    let names: Vec<str> = []
     for i in 0..std.num.min(EDIT_PATHS, declared.len()) {
         let name = declared[i].trim().replace("\\", "/")
         while name.starts_with("./") { name = name[2..name.len()].clone() }
-        if !valid_edit_path(name) || boundary.targets.contains_str(name) { continue }
+        if valid_edit_path(name) && !names.contains(name) { names.push(name) }
+    }
+    let ignored = ignored_names(s,names)
+    for name in names {
+        if !ignored.contains_str(name) { continue }
         let old = stamp(s.root, name) ?? continue
-        if (try snapshot_git(s, ["check-ignore", "-q", "--", name.clone()])).ok() is .Some(_) {
-            boundary.targets.put(name, old)
-        }
+        boundary.targets.put(name.clone(), old)
     }
     boundary
 }
@@ -161,7 +188,20 @@ priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") ->
     let args: Vec<str> = ["--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
         "--no-ext-diff", "--no-textconv", "--unified=3", before.clone(), after.clone(), "--"]
     if !only.is_empty() { args.push(only.clone()) }
-    command_patch(snapshot_git(s, args)?)?
+    let parts = command_patch(snapshot_git(s, args)?)?
+    // Across an ignore transition Git reports an index removal even though
+    // the file still exists. Keep true deletions, including missing ignores.
+    let existing: Vec<str> = []
+    for part in parts {
+        if part.status == "D" && valid_edit_path(part.path) && (std.sys.Fs.exists(child_path(s.root,part.path)) ?? false) {
+            existing.push(part.path.clone())
+        }
+    }
+    if !existing.is_empty() {
+        let ignored = ignored_names(s,existing)
+        parts.retain(|p| p.status != "D" || !ignored.contains_str(p.path))
+    }
+    parts
 }
 
 priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, unrestricted: bool = false) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {

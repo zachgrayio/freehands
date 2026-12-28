@@ -39,7 +39,7 @@ priv fn model_settings(mut o: ExecOptions, vars: Map<str, str>, cfg: std.json.Va
         if o.model.is_empty() { o.model = "gpt-6.3-astra" }
     }
     if o.window is .None {
-        if std.sys.Env.var("OPENAI_CONTEXT_WINDOW") is .Some(n) {
+        if std.sys.Env.var_non_empty("OPENAI_CONTEXT_WINDOW") is .Some(n) {
             o.window = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid OPENAI_CONTEXT_WINDOW"))
         } else if vars.get_cloned_str("OPENAI_CONTEXT_WINDOW") is .Some(n) { o.window = (try std.num.parse_u64(n)).ok() }
     }

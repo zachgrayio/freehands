@@ -648,3 +648,23 @@ test "an orphaned wake service must not strand an editor reopening its session" 
         leave_endpoint(mut ep)?
     }
 }
+
+test "auxiliary cleanup never accepts roster names or cleans a live observer" {
+    assert transient_name(b"fh-cli/1234") && transient_name(b"fh-wake-cli") && transient_name(b"fh-wake/session")
+    assert !transient_name(b"fh/0123456789abcdef/session") && !transient_name(b"fh-wake-cli-other") && !transient_name(b"fh-cli/")
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, Iox } {
+        let home = fixture_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let hash = std.enc.hex_32(std.crypto.sha256(home))
+        let root = state_root(home,hash)?
+        defer { if root != home { let _ = try std.sys.Fs.remove(root) } }
+        let node = open_node(root,"fh${hash[0..12]}_","fh-cli/1234")?
+        defer close_node(move node)
+        clean_observers(node)
+        let confirm = Scan { count: 1, confirm: true }
+        let label = "fh-cli/1234"
+        confirm.probes[0] = Probe { high: node.id.hi, low: node.id.lo, length: label.len() }
+        for i in 0..label.len() { confirm.probes[0].name[i] = label.byte(i) }
+        assert !recheck_node(node,mut confirm,true)? && confirm.probes[0].found
+    }
+}

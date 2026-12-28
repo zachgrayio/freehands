@@ -129,6 +129,7 @@ priv fn sheet_hit(b: SheetButtons, y: u64, x: u64) -> SheetButton {
 /// Cache by cell identity (the preview itself), width and table page. Actions
 /// stay block-relative until paint: a pop, eviction or fold can shift every row.
 priv struct SheetBlock {
+    priv footer: u64 = 0
     priv width: u64 = 0
     priv page: GridPage = GridPage {}
     priv lines: Vec<str> = []
@@ -142,6 +143,7 @@ priv fn measure_cell(mut c: CellPreview, width: u64, language: str) -> bool {
     layout_code(mut c.source,c.code,language,n)
     if n >= 12 && c.table is .Some(table) {
         let visible = if c.grid_rows.is_empty() { table.rows.view_of() } else { c.grid_rows.view_of() }
+        block.footer = 2 + std.num.min(PAGE_ROWS,available_rows(table))
         grid_lines(table,c.grid,visible,n,0,false,mut block.lines,mut block.hits)
         for j in 0..block.lines.len() { block.lines[j] = "   ${block.lines[j]}" }
     } else {

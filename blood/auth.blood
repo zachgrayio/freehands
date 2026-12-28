@@ -129,6 +129,7 @@ priv fn auth_http(target: str, headers: str, form: str, limit: u64, end: u64, st
     let cap = if status >= 200 && status < 300 { limit } else { 64u64 << 10 }
     let bytes = std.bytes.Bytes.new()
     while read_reply_body(mut reply, mut wire, mut bytes, cap, end, stop) ?? fail err {}
+    if status < 200 || status >= 300 { return (status, std.text.from_utf8_lossy(bytes.view_of())) }
     (status, bytes.into_str() ?? fail err)
 }
 
@@ -232,7 +233,8 @@ priv fn doctor(endpoint: ApiEndpoint, o: ExecOptions) -> u8 needs {
     let mode: Mode = if o.memory == "api" { .Api } else { .Local }
     let (models, use_plan) = discover_models(endpoint, mode, || false)?
     let route = if use_plan { "ChatGPT" } else { "API key" }
-    std.sys.Stdio.write_out("${models.len()} models · $route · WebSocket · ${endpoint.base}\n")?
+    let transport = if use_plan && !endpoint.chatgpt_websocket { "HTTP/2" } else { "WebSocket" }
+    std.sys.Stdio.write_out("${models.len()} models · $route · $transport · ${endpoint.base}\n")?
     0
 }
 

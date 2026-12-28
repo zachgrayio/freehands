@@ -72,7 +72,7 @@ priv fn mcp_names(data: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.
         let active = fields[2].split(",")
         active.sort_by(|a, b| std.Ord.cmp(a, b))
         for i in 0..active.len() {
-            if i == 0 || active[i] != active[i - 1] { names.push(active[i].clone()) }
+            if !active[i].is_empty() && (i == 0 || active[i] != active[i - 1]) { names.push(active[i].clone()) }
         }
     }
     names
@@ -84,7 +84,7 @@ priv fn mcp(home: str, command: Mcp) -> u8 needs { std.sys.Env, std.sys.Stdio, s
         let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.text.join(names, "\n")}\n")?
         return 0
     }
-    std.sys.Fs.make_dir_all(home)?
+    ensure_home(home)?
     let lock = acquire(std.path.join(home, "config.lock"), if std.os.target() is .Windows { .Exclusive } else { .ExclusiveNonBlocking })?
     defer release(move lock)
     let data = config(home)?

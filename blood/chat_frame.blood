@@ -57,7 +57,39 @@ priv fn model_badge(model: str) -> str {
     "${model[0..i]} $dots"
 }
 
-priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+priv struct FooterMeter {
+    priv window: u64 = 272000
+    priv limit: Option<u64> = .None
+    priv plan: bool = false
+    priv cost: Option<f64> = .None
+}
+
+priv fn update_meter(mut s: Chat, used: u64, budget: EditorBudget) {
+    s.used = used
+    s.meter.window = std.num.max(1u64,if budget.window == 0 { budget.size } else { budget.window })
+    s.meter.limit = if budget.working && !s.api { .Some(budget.size) } else { budget.automatic }
+    s.percent = used.saturating_mul(100)/s.meter.window
+}
+
+priv fn meter_hit(f: ChatFrame, col: u64, row: u64) -> bool {
+    let first = f.input+f.lines+2*f.inset+2
+    f.context != 0 && col >= f.context && col+1 < f.x+f.width && row >= first && row < first+2
+}
+
+priv fn meter_tick(m: FooterMeter, cells: u64) -> Option<u64> {
+    let n = m.limit ?? return .None
+    if cells < 6 || n >= m.window { return .None }
+    .Some(std.num.clamp(std.f64.round(cells.to_f64()*n.to_f64()/m.window.to_f64()).to_u64(),1u64,cells-2))
+}
+
+priv fn meter_cost(m: FooterMeter, show: bool) -> str {
+    if !show { return "" }
+    let value = m.cost ?? return ""
+    let approx = if m.plan { "≈" } else { "" }
+    "  $approx$$${std.text.fmt_f64_fixed_ties_even(value,3)}"
+}
+
+priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>, show_cost: bool, provider_warnings: bool) {
     let width = s.frame.width.saturating_sub(2)
     let selected = s.feed.selected is .Some(_)
     let search = s.feed.search is .Some(_)
@@ -65,16 +97,22 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
         else if s.notebook { "F4 search · Alt+↓ input" } else { "F4 search" }
     let pct = std.num.min(s.percent, 100u64)
     let suffix = " $pct%"
+    let cost = meter_cost(s.meter,show_cost)
+    let suffix_width = suffix.len()+std.text.str_width(cost)
+    let key_width = std.text.str_width(keys)
+    let warnings = s.notice != "Press Ctrl+C again to quit" && (provider_warnings || !s.diagnostics.log.is_empty())
+    let badge = if warnings { "  F5 warnings" } else { "" }
     let model = if s.notice == "Press Ctrl+C again to quit" { s.notice.clone() } else if s.feed.scroll != 0 { "↓ Ctrl+End · latest" } else { model_badge(s.model) }
     let label = if s.api { "API-managed context 🧠" } else { "self-managed context 🧠" }
     let context = if selected || search { 0u64 } else {
-        let reserve = keys.len() + 4 + std.text.str_width(model)
+        let reserve = key_width + 4 + std.text.str_width(model) + badge.len()
         let desired = std.num.max(width.saturating_sub(reserve), std.num.min(std.text.str_width(label), width.saturating_sub(17)))
-        std.num.min(width, std.num.min(20 + suffix.len(), std.num.max(desired, suffix.len() + 6)))
+        std.num.min(width, std.num.min(20 + suffix_width, std.num.max(desired, suffix_width + 6)))
     }
     let left = width - context
     let room = left.saturating_sub(if context > 0 { 2u64 } else { 0u64 })
-    let start = if context != 0 && room >= keys.len() + 2 + std.text.str_width(model) { keys.len() + 2 } else { 0u64 }
+    if warnings && room < std.text.str_width(model)+badge.len() { model = ""; badge = "F5 warnings" }
+    let start = if context != 0 && room >= key_width + 2 + std.text.str_width(model) + badge.len() { key_width + 2 } else { 0u64 }
     s.frame.context = if context > 0 { s.frame.x + 1 + left } else { 0 }
     let path = chat_footer(s, room-start)
     let hint = if !s.drawer.view.peers.is_empty() { "F2 · ${s.drawer.view.peers.len()} 👥" } else { "? keys" }
@@ -82,9 +120,12 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
         let count = match q.count { 0 => "No matches", 1 => "1 message", _ => "${q.count} messages" }
         "Search  $count · Esc close · ↑↓ scroll"
     } else if selected { "↑↓ Message · Enter copy · Esc cancel" } else { model }
-    let meter = context.saturating_sub(suffix.len())
-    let filled = (meter * pct + 50) / 100
-    let color = if pct >= 85 { t.danger.foreground } else if pct >= 65 { t.warn.foreground } else { t.accent.foreground }
+    let meter = context.saturating_sub(suffix_width)
+    let tick = meter_tick(s.meter,meter)
+    let filled = if tick is .Some(_) { std.f64.round(meter.to_f64()*s.used.to_f64()/s.meter.window.to_f64()).to_u64() }
+        else { (meter * pct + 50) / 100 }
+    let over = s.meter.limit is .Some(at) && s.used >= at
+    let color = if pct >= 85 { t.danger.foreground } else if pct >= 65 || over { t.warn.foreground } else { t.accent.foreground }
     let short = if s.api { "API 🧠" } else { "self 🧠" }
     let caption = if context >= std.text.str_width(label) { label } else if context >= std.text.str_width(short) { short } else { "" }
     v.col(width: .Fill, height: .Fixed { cells: 2 }, padding: tui.Insets.x(1), clip: true) { mut v =>
@@ -94,12 +135,21 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>) {
                 let split = top.rfind(" •") ?? top.len()
                 v.span(terminal.sanitize(top[0..split].clone()),tui.Style { foreground: if search || selected { t.accent.foreground } else { t.quiet.foreground } })
                 if split < top.len() { v.span(terminal.sanitize(top[split..top.len()].clone()),tui.Style { foreground: t.text.foreground }) }
+                if warnings && !selected && !search { v.span(badge,tui.Style { foreground: t.warn.foreground,bold: true }) }
             }
             if context > 0 {
                 v.rich(width: .Fill) { mut v =>
-                    v.span("━".repeat(filled), tui.Style { foreground: color })
-                    v.span("━".repeat(meter-filled), tui.Style { foreground: t.border })
+                    if tick is .Some(mark) {
+                        for i in 0..meter {
+                            if i == mark { v.span("┃",tui.Style { foreground: t.warn.foreground,bold: true }) }
+                            else { v.span("━",tui.Style { foreground: if i < filled { color } else { t.border } }) }
+                        }
+                    } else {
+                        v.span("━".repeat(filled), tui.Style { foreground: color })
+                        v.span("━".repeat(meter-filled), tui.Style { foreground: t.border })
+                    }
                     v.span(suffix, tui.Style { foreground: color, bold: true })
+                    if !cost.is_empty() { v.span(cost,tui.Style { foreground: t.ok.foreground }) }
                 }
             }
         }

@@ -11,6 +11,7 @@ priv struct Rates {
 }
 
 priv struct ModelPolicy {
+    priv cache_ttl: str = ""
     priv verbosity: str = ""
     priv reasoning: str = ""
     priv custom: Option<Rates> = .None
@@ -38,11 +39,36 @@ priv fn preference(model: std.json.Value, cfg: std.json.Value, local: std.json.V
     if global.is_empty() { default } else { global }
 }
 
+/// Validate all configured models, not only the one that happens to be
+/// selected when saving the draft. Zero disables only the working budget.
+priv fn validate_model(value: std.json.Value, local: bool) fails { std.sys.IoError } {
+    if local && !value.is_object() { fail provider_error("Expected model override object") }
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if !local && key != "context_window" && key != "verbosity" && key != "reasoning_context" { continue }
+            let v = values[i]
+            let valid = match key {
+                "context_window" | "auto_compact_tokens" => v.is_null() || (v.as_u64() ?? 0) > 0
+                "working_context_window" => v.is_null() || v.as_u64() is .Some(_)
+                "verbosity" => v.is_null() || match v.as_str() ?? "" { "auto" | "provider" | "low" | "medium" | "high" => true, _ => false }
+                "reasoning_context" => v.is_null() || match v.as_str() ?? "" { "auto" | "all_turns" | "current_turn" => true, _ => false }
+                "prompt_cache_ttl" => v.is_null() || match v.as_str() ?? "" { "5m" | "1h" => true, _ => false }
+                "pricing_per_token" => true // checked by rates()
+                _ => false
+            }
+            if !valid { fail provider_error("Invalid model setting: $key") }
+        }
+    }
+}
+
 priv fn model_policy(id: str, cfg: std.json.Value) -> ModelPolicy fails { std.sys.IoError } {
     let catalog = std.json.Value.parse(models_template) ?? fail provider_error("Invalid bundled model catalog")
     let empty = std.json.object().finish()
     let model = catalog.get(id) ?? empty.clone()
     let overrides = cfg.get("model_overrides") ?? empty.clone()
+    validate_model(cfg,false)?
+    if !overrides.is_object() { fail provider_error("Expected model_overrides object") }
     let local = overrides.get(id) ?? empty.clone()
     let verbosity = preference(model, cfg, local, "verbosity")
     let reasoning = preference(model, cfg, local, "reasoning_context")
@@ -59,12 +85,13 @@ priv fn model_policy(id: str, cfg: std.json.Value) -> ModelPolicy fails { std.sy
     let custom = rates(cfg, "pricing_per_token")?
     if overrides is .Object { keys, values } {
         for i in 0..keys.len() {
+            validate_model(values[i],true)?
             let price = rates(values[i], "pricing_per_token")?
             if keys[i] == id && price is .Some(_) { custom = price }
         }
     }
     let tier = model.get("long_context") ?? empty
-    ModelPolicy { verbosity, reasoning, custom, normal: rates(model, "pricing_per_million")?,
+    ModelPolicy { cache_ttl: field(local,"prompt_cache_ttl"), verbosity, reasoning, custom, normal: rates(model, "pricing_per_million")?,
         above: count(tier, "above_input_tokens") ?? 0, long: rates(tier, "pricing_per_million")? }
 }
 
@@ -105,6 +132,7 @@ priv fn account(mut total: UsageTotals, policy: ModelPolicy, response: std.json.
 
 priv struct EditorBudget {
     priv size: u64
+    priv automatic: Option<u64> = .None
     priv working: bool
     priv fallback: bool
     priv compact_threshold: u64
@@ -135,7 +163,7 @@ priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> E
     if auto is .Some(n) { limit = .Some(std.num.min(n, limit ?? n)) }
     let compact_threshold = limit ?? size
     let show = meta.mode == .Local && working > 0 && working < compact_threshold
-    EditorBudget { size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold,
+    EditorBudget { automatic: auto, size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold,
         window: window_size, limit, keep, proactive: meta.compaction.enabled || auto is .Some(_) }
 }
 

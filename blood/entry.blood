@@ -37,6 +37,12 @@ pub fn main() -> u8 {
             child_path(cwd, dir)
         }
         try {
+            // Create the profile before IPC, legacy import, or a subdirectory
+            // can implicitly create it with the process default permissions.
+            match options.command {
+                .List | .Export | .Providers | .Doctor | .Logout => ()
+                _ => ensure_home(home)?
+            }
             if options.command == .Tui {
                 if !options.gui && !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
                 provide { UiOutput } {

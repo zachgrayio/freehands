@@ -191,10 +191,10 @@ priv fn discard_worker(move slot: Option<Interpreter>) needs { std.sys.Process }
     }
 }
 
-priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0, cache: Option<str> = .None) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+priv fn execute_cell(mut jobs: Jobs, mut live: Option<Interpreter>, p: Plugin, cwd: str, session: str, cell: Cell, path: str, deadline: u64 = 0, cache: Option<str> = .None, user: bool = false) -> CellResult needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
     std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { WireError } {
-    if cell.action == .Inspect || !p.capabilities.persistent && (!p.turn_scoped || jobs.peering.client is .Some(_)) {
+    if cell.action == .Inspect || !p.capabilities.persistent && (!p.turn_scoped || user || !cell.editing.is_empty() || jobs.peering.client is .Some(_)) {
         return isolated(mut jobs, p, cwd, session, cell, path, deadline)?
     }
     let end = if deadline == 0 { std.sys.Clock.now().saturating_add(120_000_000_000) } else { deadline }

@@ -9,6 +9,7 @@ priv struct Probe {
     priv high: u64 = 0
     priv low: u64 = 0
     priv name: [u8; 56] = [0u8; 56]
+    priv length: u64 = 56
     priv found: bool = false
     priv dead: bool = false
 }
@@ -23,21 +24,47 @@ priv struct Scan {
     priv strict: bool = false
     priv confirm: bool = false
     priv captured: u64 = 0
+    priv auxiliary: bool = false
+}
+
+/// These three name formats belong only to short-lived observers and event
+/// hints. An authoritative fh/<workspace>/<session> is never eligible here.
+priv fn transient_name(text: [u8]) -> bool {
+    if std.bytes.eq(text,b"fh-wake-cli") { return true }
+    if text.len() > 7 && std.bytes.eq(text[0..7],b"fh-cli/") { return true }
+    text.len() > 8 && std.bytes.eq(text[0..8],b"fh-wake/")
 }
 
 @c_fn("fh_iox_visit")
 priv fn visit(state: i32, ptr: u64, _exe: u64, name: u64, _config: u64, mut scan: Scan) -> i32 {
     if scan.discover && (state == 1 || !scan.strict && (state != 0 || name == 0)) { return 1 }
-    if state != 0 && state != 1 || state == 0 && name == 0 { scan.uncertain = true; return 0 }
+    if scan.auxiliary && (state != 1 || name == 0 || scan.count == 17) { return 1 }
     provide { Iox } {
         let id = instance(ptr)
+        // node_list supplies a physical ID even for Inaccessible/Undefined.
+        // Emulate Rust state_of only on the second, single-ID check. Initial
+        // roster and last-owner inventories still fail closed on uncertainty.
+        if scan.confirm && scan.count == 1 && (id.hi != scan.probes[0].high || id.lo != scan.probes[0].low) { return 1 }
+        if state != 0 && state != 1 || state == 0 && name == 0 { scan.uncertain = true; return 0 }
+        if scan.auxiliary {
+            let len = 0u64
+            let data = Iox.node_text(name, mut len)
+            if len > 56 { return 1 }
+            let text = [0u8; 56]
+            let _ = Iox.copy(mut text,data,len)
+            if transient_name(text[0..len]) {
+                scan.probes[scan.count] = Probe { high: id.hi,low: id.lo,name: text,length: len }
+                scan.count += 1
+            }
+            return 1
+        }
         if scan.inventory { return inventory_visit(state, id, name, mut scan) }
         for i in 0..scan.count {
             if scan.probes[i].high != id.hi || scan.probes[i].low != id.lo { continue }
             if name == 0 || scan.probes[i].found || scan.probes[i].dead { scan.uncertain = true; return 0 }
             let len = 0u64
             let data = Iox.node_text(name, mut len)
-            if len != 56 { scan.uncertain = true; return 0 }
+            if len != scan.probes[i].length || len > 56 { scan.uncertain = true; return 0 }
             let text = [0u8; 56]
             let _ = Iox.copy(mut text, data, len)
             if !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return 0 }

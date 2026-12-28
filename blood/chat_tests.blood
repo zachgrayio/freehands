@@ -326,3 +326,23 @@ test "notebook shell command positions and Blood calls keep their lexer colors" 
     }
     assert syntax_label("rust,no_run") == "rust" && syntax_label("mermaid title=Example") == "mermaid"
 }
+
+test "footer: opt-in price, plan approximation, working budget marker and no overlapping compact controls" {
+    let s = Chat { cwd: "/repo",folder: Project { root: "/repo",git: false,trusted: .None } }
+    let budget = EditorBudget { working: true, size: 40, window: 100, fallback: false, compact_threshold: 90, automatic: .Some(90) }
+    update_meter(mut s,32,budget)
+    assert s.percent == 32 && meter_tick(s.meter,20) == .Some(8u64) && meter_tick(s.meter,5) is .None
+    s.meter.cost = .Some(99.12)
+    assert meter_cost(s.meter,false).is_empty() && meter_cost(s.meter,true) == "  $$99.120"
+    s.meter.plan = true
+    s.api = true
+    update_meter(mut s,8,budget)
+    assert meter_cost(s.meter,true) == "  ≈$$99.120" && meter_tick(s.meter,20) == .Some(18u64)
+    for height in [9u64,11,12,24,42] {
+        let f = chat_bounds(80,height,1,0,false)
+        f.context = 54
+        let first = height - if height < 12 { 2u64 } else { 3u64 }
+        assert !meter_hit(f,60,first-1) && meter_hit(f,60,first) && meter_hit(f,60,first+1)
+        assert !meter_hit(f,60,first+2) && !meter_hit(f,50,first)
+    }
+}

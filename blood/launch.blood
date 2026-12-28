@@ -241,6 +241,7 @@ priv fn parse(args: Vec<str>) -> Options fails { cli.Usage } {
             e.json = json
             e.max_turns = max_turns
             e.threshold = compaction_threshold
+            if allow_private_http && g.auth is .None { fail cli.refuse("--allow-private-http requires --auth") }
             e.allow_private_http = allow_private_http
         }
         .Login { logout } => o.command = if logout { .Logout } else { .Login }

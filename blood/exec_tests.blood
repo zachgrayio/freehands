@@ -143,3 +143,53 @@ test "large output files preserve both ends without a size cutoff or a second tr
         assert preview_file(path)? == "$head\n[middle truncated; full output: $path]\n$tail"
     }
 }
+
+test "model overrides validate all IDs and reserve zero only for the working window" {
+    for text in [r#"{"context_window":0}"#, r#"{"model_overrides":{"other":{"auto_compact_tokens":0}}}"#,
+        r#"{"model_overrides":{"other":{"context_window":0}}}"#, r#"{"model_overrides":{"other":{"future":null}}}"#,
+        r#"{"model_overrides":{"other":{"prompt_cache_ttl":"30m"}}}"#, r#"{"model_overrides":{"other":{"verbosity":false}}}"#] {
+        let cfg = std.json.Value.parse(text)?
+        assert (try model_policy("selected",cfg)) is .Err
+    }
+    let cfg = std.json.Value.parse(r#"{"model_overrides":{"m":{"working_context_window":0,"context_window":null,"prompt_cache_ttl":"5m"}}}"#)?
+    assert model_policy("m",cfg)?.cache_ttl == "5m" && model_policy("m2",cfg)?.cache_ttl.is_empty()
+}
+
+test "Claude bridge: mark system and stable text only and rewrite late developer messages even after a continuation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let r = create_recording("/home",NewSession { id: FIRST.clone(),cwd: "/repo",model: "claude-bridge" },"")?
+        defer close_recording(move r)
+        let cfg = std.json.object().finish()
+        let budget = editor_budget(r.meta,.None,cfg)
+        let history: Vec<std.json.Value> = [message("developer","project"),message("user","go"),message("developer","meter",["image"]),
+            message("user"," "),std.json.Value.parse(r#"{"type":"function_call_output","output":"out","call_id":"c"}"#)?]
+        let original = std.json.encode(history)
+        for ttl in ["1h","5m",""] {
+            let policy = ModelPolicy { cache_ttl: ttl.clone() }
+            for base in [API_BASE,"http://localhost/v1"] {
+                for start in [0u64,2] {
+                    let parent = if start == 0 { "" } else { "resp" }
+                    let request = request_body(r,policy,[],"system",budget,history,start,parent,"",false,"peers changed",false,base)
+                    let body = std.json.Value.parse(request)?
+                    let input = body.get("input") ?? fail Usage {}
+                    let bridge = base != API_BASE
+                    let meter = if start == 0 { 3u64 } else { 0u64 }
+                    let late = if bridge { "user" } else { "developer" }
+                    assert field(input.at_view(meter) ?? fail Usage {},"role") == late
+                    assert field(input.at_view(input.len()-1) ?? fail Usage {},"role") == late
+                    for i in 0..input.len() {
+                        let item = input.at_view(i) ?? fail Usage {}
+                        let marked = bridge && !ttl.is_empty() && (i == meter || start == 0 && i == 1)
+                        assert std.json.encode(item).contains("cache_control") == marked
+                        if marked {
+                            let part = (item.get_view("content") ?? fail Usage {}).at_view(0) ?? fail Usage {}
+                            let control = part.get_view("cache_control") ?? fail Usage {}
+                            assert field(control,"ttl") == ttl && field(control,"type") == "ephemeral"
+                        }
+                    }
+                }
+            }
+        }
+        assert std.json.encode(history) == original
+    }
+}

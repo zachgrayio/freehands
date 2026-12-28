@@ -57,7 +57,10 @@ priv fn diagnostic_tail(bytes: [u8]) -> str {
 
 priv fn checked_process(cmd: std.sys.Command, label: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let out = std.sys.run_bytes(cmd, 16 << 20)?
-    if out.stdout.len() > 128 << 10 { fail provider_error("mise which output too large") }
+    if out.stdout.len() > 128 << 10 {
+        let source = if label.starts_with("mise which ") { "mise which" } else { label }
+        fail provider_error("$source output too large")
+    }
     if out.truncated || out.timed_out || out.status != (.Code { code: 0 }) {
         fail provider_error("$label failed: ${out.status} ${diagnostic_tail(out.stderr.view_of())}")
     }

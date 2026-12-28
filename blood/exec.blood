@@ -2,7 +2,7 @@
 /// socket-local; API sessions resume from the last clean server response.
 namespace freehands
 
-priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false, tail: str = "", post: bool = false) -> str {
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false, tail: str = "", post: bool = false, base: str = API_BASE) -> str {
     let input: Vec<std.json.Value> = []
     if r.meta.mode == .Local && previous.is_empty() {
         input.push(message("developer", prompt))
@@ -11,7 +11,11 @@ priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Valu
     for i in start..history.len() {
         if replay_item(history[i]) is .Some(item) { input.push(item) }
     }
+    let stable = input.len()
     if !tail.is_empty() { input.push(message("developer", tail)) }
+    if r.meta.mode == .Local && base != API_BASE && r.meta.model.contains("claude") {
+        bridge_history(mut input,history,start,stable,policy.cache_ttl)
+    }
     let continuation = if previous.is_empty() { "" } else { "\"previous_response_id\":${std.json.encode(previous)}," }
     let memory = if r.meta.mode == .Api {
         let text = std.json.encode("$prompt$instructions")
@@ -80,7 +84,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
             let timed = read ?? {
                 let start = std.sys.Clock.now()
-                let outcome = try { invoke_cell(mut jobs, mut books, index, p, cell, seconds, r, path)? } catch {
+                let outcome = try { invoke_cell(mut jobs, mut books, index, p, cell, seconds, r, path, user)? } catch {
                     ModelError.Interrupted => {
                         if p.capabilities.persistent && cell.action != .Inspect { books.notes.push(reset_note(p)) }
                         let data = """
@@ -224,7 +228,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
         let body = if socket_state.steer is .Some(s) {
             let results = required_results(s, prefix.items)?
             request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions, conn.identity is .Some(_))
-        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_), tail, conn.post) }
+        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_), tail, conn.post, endpoint.base) }
         let segments = try { api_call(pool, mut conn, mut socket_state, jobs, r, body, parent)? } catch {
             // A pending or even rejected steer cannot be regenerated on
             // a fresh connection. Leave its input available for review.
@@ -377,7 +381,9 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
     let vars = assistant_settings(home, cwd, cfg)?
     let endpoint = configured_endpoint(home, mut o, vars.get_cloned_str("OPENAI_API_KEY") ?? "")?
     if options.command == .Doctor { return doctor(endpoint, o)? }
-    if std.sys.Env.var("FREEHANDS_PEER_SHARE") == .Some("true") { o.peer_share = true }
+    if !o.peer_share && std.sys.Env.var("FREEHANDS_PEER_SHARE") is .Some(value) {
+        o.peer_share = boolish(value) ?? fail provider_error("Invalid FREEHANDS_PEER_SHARE")
+    }
     if o.advertise is .None {
         if std.sys.Env.var("FREEHANDS_ADVERTISE_EDITING") is .Some(s) {
             o.advertise = .Some(match s { "true" => true, "false" => false, _ => fail provider_error("Invalid advertise_editing") })

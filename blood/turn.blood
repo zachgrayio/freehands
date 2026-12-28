@@ -37,6 +37,50 @@ priv fn replay_item(item: std.json.Value) -> Option<std.json.Value> {
     .Some(item.clone())
 }
 
+/// src/session/input.rs: cache one nonblank text part per stable region.
+/// The peer tail is deliberately outside both regions. Only the outgoing
+/// copy is rewritten; the SELF journal keeps its original roles and parts.
+priv fn mark_cache(mut input: Vec<std.json.Value>, first: u64, end: u64, ttl: str) {
+    let i = end
+    while i > first {
+        i -= 1
+        if field(input[i],"type") != "message" { continue }
+        let content = input[i].get_view("content") ?? continue
+        if content is .List { items } {
+            let j = items.len()
+            while j > 0 {
+                j -= 1
+                if field(items[j],"type") != "input_text" || field(items[j],"text").trim_view().is_empty() { continue }
+                let marker = std.json.object()
+                marker.push("type", .Str { value: "ephemeral" })
+                marker.push("ttl", .Str { value: ttl.clone() })
+                let parts = items.clone()
+                parts[j] = replace_key(items[j],"cache_control",.Some(marker.finish()))
+                input[i] = replace_key(input[i],"content",.Some(.List { items: move parts }))
+                return
+            }
+        }
+    }
+}
+
+priv fn bridge_history(mut input: Vec<std.json.Value>, history: Vec<std.json.Value>, start: u64, stable: u64, ttl: str) {
+    let conversation = false
+    for i in 0..start { if field(history[i],"role") == "user" { conversation = true; break } }
+    let system = 0u64
+    for i in 0..input.len() {
+        let role = field(input[i],"role")
+        if role == "user" { conversation = true }
+        if role == "developer" {
+            if conversation { input[i] = replace_key(input[i],"role",.Some(.Str { value: "user" })) }
+            else if i == system && i < stable { system += 1 }
+        }
+    }
+    if !ttl.is_empty() {
+        mark_cache(mut input,0,system,ttl)
+        mark_cache(mut input,system,stable,ttl)
+    }
+}
+
 @derive(Copy)
 priv struct UsageTotals {
     priv cost: f64 = 0.0
@@ -105,7 +149,9 @@ priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>, stored:
             }
             "reasoning" => ()
             "compaction" if stored => result.compacted = true
-            _ => fail ModelError.Malformed
+            "" | "function_call_output" => fail ModelError.Malformed
+            // Preserve opaque provider metadata, never dispatch it as a tool.
+            _ => ()
         }
         if !stored && replay_item(item) is .Some(wire) { result.items.push(wire) }
     }

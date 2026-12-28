@@ -103,6 +103,7 @@ priv fn open_ports(home: str, resolved: str, session: std.Uuid, vars: Vec<(str, 
         std.sys.Fs.make_dir_all(root)?
         open_node(state_root(root, hash)?, "fh${hash[0..12]}_", "$scope/${session.text()}")?
     }
+    clean_observers(node)
     let name = "$scope/roster"
     let path = std.path.join(root, "roster-${std.enc.hex_32(std.crypto.sha256(name))}.lock")
     let start = std.sys.Clock.now()

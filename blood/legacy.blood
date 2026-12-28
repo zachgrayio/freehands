@@ -28,7 +28,7 @@ priv fn import_profile(old: str, home: str) needs {
     if std.sys.Fs.exists(done)? || !std.sys.Fs.exists(source)? { return }
     legacy_directory(old)?
     legacy_directory(source)?
-    std.sys.Fs.make_dir_all(home)?
+    ensure_home(home)?
     let gate = acquire(child_path(home, ".import-rust.lock"), .Exclusive)?
     defer release(move gate)
     if std.sys.Fs.exists(done)? { return }

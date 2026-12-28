@@ -440,3 +440,22 @@ test "an unrestricted command owns its patch even with no advertised paths" {
         assert p.read("solo")? == "old"
     }
 }
+
+test "diff all omits newly ignored index removals but retains actual deletions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root,"local 说明.log"),"private\n")?
+        std.sys.write_text(child_path(p.repo.root,"deleted.log"),"deleted\n")?
+        let first = begin_snapshot(p.repo.clone(),p.dir,FIRST,"edit")?
+        let _ = finish_edit(move first, [])?
+        std.sys.write_text(child_path(p.repo.root,".gitignore"),"*.log\n")?
+        std.sys.Fs.remove(child_path(p.repo.root,"deleted.log"))?
+        let second = begin_snapshot(p.repo.clone(),p.dir,FIRST,"edit")?
+        let b = command_boundary(mut second,["local 说明.log","deleted.log","tracked"])?
+        assert b.targets.len() == 2 && b.targets.contains_str("local 说明.log")
+        let _ = finish_edit(move second, [])?
+        let text = snapshot_changes(p.repo,p.dir,FIRST,true,"")?
+        assert !text.contains("local 说明.log") && !text.contains("private") && text.contains("deleted.log")
+    }
+}

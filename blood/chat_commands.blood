@@ -8,6 +8,7 @@ priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer
     let settings = config(e.defaults.home)?
     let folder = project(selected.cwd, settings)
     let trusted = folder.trusted ?? answer ?? {
+        current.pending_root = folder.root.clone()
         current.pending = .Some(selected.clone())
         current.picker = .None
         current.notice = ""
@@ -22,9 +23,9 @@ priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer
     prepare_chat(mut e, mut current, move modes, .Session { cwd: selected.cwd.clone(), folder, trusted, resume: .Some(selected.id.clone()), options: defaults, cfg: settings })?
 }
 
-priv fn chat_usage(m: Meta, window: u64) -> str {
+priv fn chat_usage(m: Meta, window: u64, plan: bool = false) -> str {
     let memory = if m.mode == .Local { "self" } else { "api" }
-    let cost = if m.cost_unknown { "" } else { " · ≈$$${std.text.fmt_f64_fixed_ties_even(m.cost, 3)}" }
+    let cost = if m.cost_unknown { "" } else { " · ${if plan { "≈" } else { "" }}$$${std.text.fmt_f64_fixed_ties_even(m.cost, 3)}" }
     let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
     let cached = m.cached.saturating_mul(100) / std.num.max(1u64, m.input)
     "${m.calls} calls · ${m.model} · ${m.effort} · memory=$memory · $pct% context$cost · input ${m.input} (cached ${m.cached} · $cached%) · output ${m.output}"
@@ -163,7 +164,7 @@ priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freeh
             let i = resolve(rows, arg) ?? fail provider_error("Missing or ambiguous session prefix")
             switch_chat(mut e, mut s, rows[i])?
         }
-        "usage" => command_notice(mut s.feed, chat_usage(m, editor_budget(m, e.defaults.options.window, e.defaults.cfg).size))
+        "usage" => command_notice(mut s.feed, chat_usage(m, s.meter.window, s.meter.plan))
         "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
         "export" => {
             let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }

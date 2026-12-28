@@ -4,6 +4,9 @@ test "grid: stable numeric ordering including u128 and decimals; nulls last in e
     assert grid_number("340282366920938463463374607431768211454", "340282366920938463463374607431768211455") is .Less
     assert grid_number("-12345678901234567890.11", "-12345678901234567890.12") is .Greater
     assert grid_number("2", "10") is .Less
+    assert grid_number("001", "1.000") is .Equal && grid_number("-0", "0") is .Equal
+    assert grid_number("9007199254740992.1", "9007199254740992.02") is .Greater
+    assert grid_number("-900719925474099210e-2", "-9007199254740992.02") is .Less
     let t = Table { columns: ["n"], numeric: [true], total_rows: 3, total_columns: 1, rows: [[.None], [.Some("10")], [.Some("2")]] }
     let page = GridPage {}
     step_grid(mut page, t, .Sort(0))

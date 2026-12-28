@@ -100,7 +100,8 @@ priv fn limits_key(mut e: Dispatcher,mut s: Chat,ev: terminal.Event) needs { std
                 .Err(error) => page.error = error.path
                 .Ok(cfg) => {
                     let budget = editor_budget(e.ready.view_linear()[0].record.meta,e.defaults.options.window,cfg)
-                    s.percent = s.used.saturating_mul(100)/std.num.max(1u64,budget.size)
+                    let used = s.used
+                    update_meter(mut s,used,budget)
                     e.defaults.cfg = move cfg
                     s.notice = "Context settings saved for this model"
                     return
