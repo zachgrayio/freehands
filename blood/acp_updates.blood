@@ -17,7 +17,7 @@ priv enum TurnEvent {
     Steered { text: str },
     Text { text: str, thought: bool },
     Tool { id: str, mode: str, title: str, code: str },
-    Preview { text: str },
+    Waiting { since: u64 },
     Foreground { sample: Running },
     ProcessHistory { id: u64, catalog: ProcessCatalog },
     ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
@@ -137,7 +137,9 @@ priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool nee
     std.sys.Clock, std.sys.Fs, std.sys.Process,
 } {
     if stopping(jobs) { return true }
-    if jobs.editor is .Some(u) && preview.sent < 40000 && std.sys.Clock.now() >= preview.next {
+    // ACP has replaceable per-tool output. Chat publishes a cell atomically
+    // on ToolEnd; never read or paint a second, unscoped output stream.
+    if jobs.editor is .Some(u) && !u.console && preview.sent < 40000 && std.sys.Clock.now() >= preview.next {
         preview.next = std.sys.Clock.now().saturating_add(200_000_000)
         let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
         defer std.sys.Fs.close_quiet(move fd)
@@ -145,10 +147,6 @@ priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool nee
         let bytes = std.bytes.Bytes.new()
         let size = std.sys.Fs.read_at(fd, 0, 40000, mut bytes) ?? return false
         if size <= preview.sent { return false }
-        if u.console {
-            if u.out.try_send(.Preview { text: bytes.into_str_lossy() }) is .Ok(_) { preview.sent = size }
-            return false
-        }
         let file = std.path.file_name_in(std.path.host_flavor(), path) ?? return false
         let id = "${u.sid}:$file"
         let content = tool_content(bytes.into_str_lossy())

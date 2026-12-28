@@ -39,6 +39,21 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         desk_rebuild(mut d, false)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
         assert d.tabs.is_empty_linear() && hit_chrome(w.chrome,246.0,192.0) == .Some(.Add {cwd: "/work"})
+        // The plus must not launch anything on press or release. The popup
+        // keeps the reviewed folder through background catalog refreshes.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let plus = ui.engine.HostEvent { kind,mods: 0,a: 246*16,b: 192*16,t_ns: 1 }
+            assert window_input(sh,wake.waker(),mut w,mut scene,mut d,plus) is .Redraw
+        }
+        assert d.tabs.is_empty_linear() && w.chrome.popup
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        assert hit_chrome(w.chrome,143.0,227.0) == .Some(.Create { cwd: "/work", worktree: false })
+        let choice = hit_chrome(w.chrome,143.0,262.0) ?? { assert false; return }
+        assert choice == .Create { cwd: "/work", worktree: true }
+        assert chrome_input(mut w.chrome,mut d,move choice,false) is .Stay
+        assert !w.chrome.popup && d.nav.menu is .Some(m) && m.form == .Some(.Worktree) && m.target.cwd == "/work"
+        d.nav.menu = .None
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
         let welcome = false
         for i in 0..rt.grid.rows { if window_row(rt.grid, i).contains("Choose a workspace") { welcome = true } }
         assert welcome && rt.title == "Freehands"
@@ -174,5 +189,16 @@ test "desktop ownership indication probes a real lock without creating one or ch
             assert in_other_window(path)
         }
         assert !in_other_window(path)
+    }
+}
+
+test "desktop status textures are nonempty square RGBA icons" {
+    for (cluster,source) in desk_symbols() {
+        assert std.text.str_width(cluster) == 2
+        let canvas = svg.render(source,64,64)?
+        assert canvas.pixels.len() == 64*64*4
+        let samples = 0u64
+        for i in 0..4096 { if canvas.pixels[i*4+3] > 0 { samples += 1 } }
+        assert samples > 500 && samples < 4096
     }
 }

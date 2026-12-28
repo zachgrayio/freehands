@@ -38,23 +38,35 @@ priv fn member_label(m: ProcessInfo) -> str {
     name
 }
 
-priv fn member_metrics(m: ProcessInfo, room: u64) -> str {
+priv fn member_metrics(m: ProcessInfo, room: u64) -> Body {
+    let end = Body {}
     let duration = if m.duration_s is .Some(n) { process_elapsed(n) } else { "" }
     if room >= 30 && (m.cpu is .Some(_) || m.bytes is .Some(_)) {
         let ram = if m.bytes is .Some(n) { process_memory(n) } else { "—" }
-        return "CPU ${process_number(utilization(m.cpu),5)}  RAM ${process_number(ram,6)}  ${process_number(duration,7)}"
+        let cpu_ink = Ink { tone: if m.running && m.cpu is .Some(_) { .Number } else { .Comment }, frozen: !m.running && m.cpu is .Some(_) }
+        let ram_ink = Ink { tone: if m.running && m.bytes is .Some(_) { .Addition } else { .Comment }, frozen: !m.running && m.bytes is .Some(_) }
+        ink_text(mut end,"CPU ${process_number(utilization(m.cpu),5)}  ",cpu_ink)
+        ink_text(mut end,"RAM ${process_number(ram,6)}  ",ram_ink)
     }
-    if room >= 7 && !duration.is_empty() { process_number(duration,7) } else { "" }
+    if room >= 7 && (!duration.is_empty() || !end.text.is_empty()) {
+        ink_text(mut end,process_number(duration,7),Ink { tone: .Comment })
+    }
+    end
 }
 
-priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str>) {
+priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, owner: u64) {
     let n = std.num.min(MEMBER_LIMIT, r.members.len())
     if n == 0 { return }
     let active = 0u64
     for i in 0..n { if r.members[i].running { active += 1 } }
     let mark = if open { "▾" } else { "▸" }
     let detail = if active > 0 { " · $active running" } else if open { " · sampled" } else { "" }
-    rows.push("  │  $mark Processes ($n)$detail")
+    let head = "  │  $mark Processes ($n)"
+    let style = cell_row(rows.len(),owner)
+    style.spans.push(InkRange { end: head.len(), ink: Ink { tone: .Comment } })
+    if !detail.is_empty() { style.spans.push(InkRange { end: head.len()+detail.len(), ink: Ink { tone: if active > 0 { .Type } else { .Comment } } }) }
+    styles.push(move style)
+    rows.push("$head$detail")
     if !open { return }
     for (index,indent,edge) in process_tree(r,n) {
         let m = r.members[index]
@@ -62,8 +74,14 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
         let start = "  │  $indent$edge $state ${m.pid}  "
         let space = width.saturating_sub(std.text.str_width(start))
         let metrics = member_metrics(m, space.saturating_sub(12))
-        let label = grid_fit(member_label(m),space.saturating_sub(std.text.str_width(metrics)),false)
-        rows.push("$start$label$metrics")
+        let room = space.saturating_sub(std.text.str_width(metrics.text))
+        let label = if metrics.text.is_empty() { ui.tokens.fit(member_label(m),room,.Right) } else { "${grid_fit(member_label(m),room.saturating_sub(1),false)} " }
+        let style = cell_row(rows.len(),owner)
+        style.spans.push(InkRange { end: start.len(), ink: Ink { tone: if m.running { .Property } else { .Comment } } })
+        if !label.is_empty() { style.spans.push(InkRange { end: start.len()+label.len(), ink: Ink { tone: if m.running { .Plain } else { .Comment } } }) }
+        for span in metrics.spans { style.spans.push(InkRange { end: start.len()+label.len()+span.end, ink: span.ink }) }
+        styles.push(move style)
+        rows.push("$start$label${metrics.text}")
     }
 }
 

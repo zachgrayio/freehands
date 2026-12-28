@@ -15,9 +15,8 @@ priv fn receive_cell(mut s: Chat, move result: SheetResult) {
         request.result = .Some(move result)
         s.direct = .Some(move request)
     } else {
-        s.activity = "Thinking"
-        s.preview = ""
         publish_cell(mut s, move result)
+        s.activity = tool_phase(s.feed.running.len())
     }
 }
 
@@ -25,6 +24,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     match move msg {
+        .Waiting { since } => { s.activity = "Thinking"; s.summary = ""; s.waiting = .Some(since) }
         .FirstResponse { ms, http } => { s.latency = .Some(ms); s.timing = .None; s.http = http }
         .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
         .Frame { .. } => return .None
@@ -62,21 +62,24 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Steering { live, notice } => { s.live = live; s.notice = notice }
         .Steered { text } => { end_stream(mut s.feed); feed_prompt(mut s.feed, text); s.notice = "" }
         .Text { text, thought } => {
+            s.waiting = .None
             if thought {
                 if !s.thinking { return .None }
-                s.activity = preview_chars(single(text), 100)
+                append_summary(mut s.summary,text)
                 return .Redraw
             }
             s.output_bytes += text.len()
+            s.summary = ""
             s.activity = "Writing"
             feed_delta(mut s.feed,text)
         }
         .Tool { id, mode, title, code } => {
             end_stream(mut s.feed)
-            feed_start(mut s.feed, id, mode, title, code)
-            s.activity = title
+            s.summary = ""
+            feed_start(mut s.feed, id, mode, title, code, .Some(std.sys.Clock.now()))
+            s.waiting = .None
+            s.activity = tool_phase(s.feed.running.len())
         }
-        .Preview { text } => s.preview = text
         .Foreground { sample } => {
             feed_sample(mut s.feed, sample.id, sample.report)
             observe_foreground(mut s.processes, move sample)
@@ -146,8 +149,9 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             }
             s.started = .None
             s.stopping = false
-            s.preview = ""
+            s.waiting = .None
             s.activity = ""
+            s.summary = ""
             s.live = false
             s.notice = ""
             if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
@@ -168,6 +172,17 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         }
     }
     .Redraw
+}
+
+/// Keep the opt-in summary in a single transient activity row. Its deltas
+/// can split words; bound retained bytes without cutting UTF-8 sequences.
+priv fn append_summary(mut summary: str, delta: str) {
+    summary.push(terminal.sanitize(delta))
+    if summary.len() > 512 {
+        let start = summary.len()-512
+        while !boundary(summary,start) { start += 1 }
+        summary = summary[start..summary.len()].clone()
+    }
 }
 
 priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
@@ -316,10 +331,12 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     if gallery_layout(mut s.feed.gallery, image_root, width, metrics) { s.feed.reflow = true }
     if !searching { rows = take_flow(mut s.feed, s.notebook, width, height, move rows) }
     let retained = rows.len()
-    if !s.preview.is_empty() { chat_tail(s.preview, width, mut rows) }
+    let thinking = s.thinking && !s.summary.is_empty() && !searching && !copying
+    if thinking { rows.push(ui.tokens.fit(" │  ${single(s.summary)}",width,.Left)) }
     if !s.notice.is_empty() && s.notice != "Press Ctrl+C again to quit" { chat_tail(s.notice, width, mut rows) }
     let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
         else { feed_viewport(mut s.feed, rows.len(), height) }
+    if !searching && s.notebook { live_headers(mut s.feed, width, first, last, v.now(), screen, mut rows) }
     show_patch_rows(mut s.feed,width,first,last,mut rows)
     let range = s.feed.highlight ?? (first,last)
     let before = std.num.min(height,range.0.saturating_sub(first))
@@ -357,6 +374,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                     while styled < styles.len() && styles[styled].row < i { styled += 1 }
                     let rich = styled < styles.len() && styles[styled].row == i
                     let color = if searching { t.text.foreground } else if selected { t.accent.foreground }
+                        else if thinking && i == retained { t.quiet.foreground }
                         else if text == " │" { t.border }
                         else if text.starts_with("› ") { t.link.foreground }
                         else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
@@ -397,7 +415,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
         v.col(width: .Fixed { cells: frame.width.to_u16() }, height: .Fill, clip: true) { mut v =>
         draw_followups(mut s,queue,t,mut v)
         for _ in 0..frame.gap { v.text("") }
-        draw_input(mut s, e.defaults.modes, t, mut v)
+        draw_input(mut s, e.defaults.modes, t, mut v, e.defaults.endpoint.base)
         draw_tray(tray,t,mut v)
         draw_status(mut s, t, mut v)
         }

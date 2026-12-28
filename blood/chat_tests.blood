@@ -250,3 +250,59 @@ test "settings select all, replace and undo retain original JSON, not a cleared 
     let _ = field_input(mut p,settings_key(terminal.KEY_ENTER),[],90)
     assert p.json.text().ends_with("\n")
 }
+
+test "notebook source keeps syntax across reflow; success is muted and errors are red" {
+    let f = ChatFeed {}
+    for i in 0..2 {
+        feed_start(mut f,"x","Bash","Read","echo 'red blue green'")
+        feed_complete(mut f,"x","Read · exit $i · 0.2s","result
+[eval $i]",.None)
+        f.cells[i].expanded = true
+    }
+    for width in [80u64,15,60] {
+        let lines: Vec<str> = []
+        feed_layout(mut f,true,width,mut lines)
+        assert !lines[0].contains("Bash   ")
+        let colored = 0u64
+        let results = 0u64
+        for style in f.styles {
+            let text = lines[style.row]
+            assert style.spans[style.spans.len()-1].end == text.len()
+            if text == "  │  result" {
+                assert style.spans[0].ink.gutter
+                assert style.spans[1].ink.tone == (if results == 0 { syntax.Tone.Comment } else { syntax.Tone.Deletion })
+                results += 1
+            }
+            for span in style.spans { if span.ink.tone == .StringLit { colored += 1 } }
+        }
+        assert results == 2 && colored >= (if width == 15 { 4u64 } else { 2u64 })
+    }
+}
+
+test "live parallel commands tick inside cached headers and leave descriptions out of the input border" {
+    let s = Chat { cwd: "work", folder: Project { root: "work",git: false,trusted: .None } }
+    for id in ["a","b"] { feed_start(mut s.feed,id,"Bash","Read file $id","cat $id",.Some(100)) }
+    s.activity = tool_phase(s.feed.running.len())
+    assert s.activity == "Running 2 commands" && composer_phase(s,100,"") == "Waiting"
+    let banner: Vec<str> = []
+    let rows = take_flow(mut s.feed,true,85,18,move banner)
+    live_headers(mut s.feed,85,0,rows.len(),100,false,mut rows)
+    assert rows[0].contains("Bash ⠋  Read file a") && rows[1].ends_with("0.0s")
+    keep_flow(mut s.feed,move rows,2)
+    let next = take_flow(mut s.feed,true,85,18,[])
+    live_headers(mut s.feed,85,0,2,1_040_000_100,false,mut next)
+    assert s.feed.cache.measured == 0 && !next[0].contains("⠋") && next[1].ends_with("1.0s")
+    feed_complete(mut s.feed,"a","Read file a · exit 0 · 1.1s","first result",.None)
+    assert tool_phase(s.feed.running.len()) == "Running command"
+    assert !feed_snapshot(mut s.feed,true).contains("first result")
+    feed_complete(mut s.feed,"b","Read file b · exit 0 · 1.1s","second result",.None)
+    s.waiting = .Some(100)
+    s.activity = "Thinking"
+    append_summary(mut s.summary,"Read")
+    append_summary(mut s.summary,"ing the file")
+    assert s.summary == "Reading the file"
+    append_summary(mut s.summary,"é".repeat(300))
+    assert s.summary == "é".repeat(256)
+    assert composer_phase(s,5_000_000_099,"https://api.example/v1") == "Thinking"
+    assert composer_phase(s,5_000_000_100,"https://api.example/v1") == "Waiting for api.example…"
+}

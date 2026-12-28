@@ -44,6 +44,7 @@ priv struct Chat {
     priv warnings: bool = false
     priv diagnostics: WarningView = WarningView {}
     priv thinking: bool = false
+    priv summary: str = ""
     priv choices: Option<SettingPicker> = .None
     priv relocate_failed: bool = false
     priv worktree: Option<CheckoutPicker> = .None
@@ -83,7 +84,7 @@ priv struct Chat {
     priv started: Option<u64> = .None
     priv stopping: bool = false
     priv live: bool = false
-    priv preview: str = ""
+    priv waiting: Option<u64> = .None
     priv activity: str = ""
     priv output_bytes: u64 = 0
 }

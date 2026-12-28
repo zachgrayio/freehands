@@ -77,7 +77,7 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     let probe = "if ! { : </dev/tty; } 2>/dev/null; then : >isolated; fi";
     let command = format!(
         r#"{probe}
-printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
+printf 'uncollapsed-probe'; printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     );
     term.until("Thinking | ").await;
     let barrier = blocked_tool(&mut ws, "run", &command).await?;
@@ -94,10 +94,14 @@ printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     }
     term.type_keys("literal [12;34R ");
     term.type_keys("\x1b[<64;5;6M\x1b[<65;5;6M\x1b[200~[200~\x1b[201~");
-    // A frame may split the typed word over several redraws. Synchronize on
-    // a single visible glyph that does not occur in the activity line.
+    // Assert on the chat frame rather than matching an OSC title. The CPU
+    // meters can truncate the title. Its prefix must occur only in the cell.
     term.type_keys("draftZ");
-    term.until("Z").await;
+    term.until_visible("draftZ").await;
+    let frame = term.screen();
+    assert!(frame.contains("▸ Bash"), "{frame}");
+    assert_eq!(frame.matches("Check terminal").count(), 1, "{frame}");
+    assert!(!frame.contains("uncollapsed-probe"), "{frame}");
     // F4 during a running command must neither send the filter nor drop
     // the draft. SS3 S is the xterm F4 sequence.
     term.type_keys("\x1bOS");

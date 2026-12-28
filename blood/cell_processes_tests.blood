@@ -11,7 +11,10 @@ test "cell process tree: newest preceding parent wins; no cycles or self-parents
     ] }
     r.members[3].command = .Some("[arguments hidden]")
     let lines: Vec<str> = []
-    draw_members(r, true, 92, mut lines)
+    let styles: Vec<StyledRow> = []
+    draw_members(r, true, 92, mut lines, mut styles, 0)
+    assert styles.len() == lines.len()
+    for style in styles { assert style.spans[0].ink.gutter && style.spans[1].ink.tone == .Comment }
     assert lines.len() == 5 && lines[0].contains("Processes (4) · sampled")
     assert lines[1].contains("├─   1  first") && lines[2].contains("│  └─   2  child")
     assert lines[3].contains("└─   1  reused [arguments hidden]") && lines[4].contains("   └─   3  later")
@@ -148,4 +151,25 @@ test "cell process tree: resize drops bars then metrics, never duration or discl
     let marks = Body {}
     gauge(mut marks,0.1,5,Ink { tone: .Number },true)
     assert marks.spans.len() == 2 && marks.spans[0].end == "━".len && marks.spans[1].ink.gutter
+}
+
+test "cell process tree: last live sample freezes on cancellation and completion even without a final update" {
+    for stopped in [false,true] {
+        let f = ChatFeed {}
+        feed_start(mut f,"id","Bash","Report","echo example")
+        let m = test_member(7,1,2,"command".repeat(15))
+        m.running = true
+        m.cpu = .Some(4.0)
+        m.bytes = .Some(2048)
+        feed_sample(mut f,"id",ProcessReport { cpu: m.cpu, ram: .None, members: [m] })
+        f.cells[0].expanded = true
+        f.cells[0].processes = true
+        let live = feed_snapshot(mut f,true)
+        assert live.contains("1 running") && live.contains("… CPU")
+        if stopped { feed_finish(mut f) } else { feed_complete(mut f,"id","Report · exit 0 · 0.5s","ok",.None) }
+        let saved = feed_snapshot(mut f,true)
+        assert !saved.contains("1 running") && saved.contains("sampled")
+        let row = f.styles[f.styles.len()-1]
+        assert row.spans[2].ink.tone == .Comment && row.spans[3].ink.frozen && row.spans[4].ink.frozen
+    }
 }

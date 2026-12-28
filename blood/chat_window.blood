@@ -19,6 +19,7 @@ priv struct ChatWindow {
     priv sidebar: SidebarRail = SidebarRail {}
     priv font: u8 = 15
     priv advance: f32 = 0.0
+    priv icons: Vec<tui.gpu.CellIcon> = []
     priv thumbnails: Vec<WindowPicture> = []
     priv image: WindowPicture = WindowPicture {}
     priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
@@ -126,7 +127,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     slab(mut frame,0.0,0.0,w.width,w.height,colors[0])
     shell_header(mut c,mut frame,desk,w.width,theme,colors)
     if !old_rail { shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors) }
-    let popup = theme_popover(mut c,w.width,w.height,theme,colors)
+    let popup = if c.add is .Some(_) { add_popover(mut c,w.height,colors) } else { theme_popover(mut c,w.width,w.height,theme,colors) }
     w.chrome = move c
     if w.rail != 0 && old_rail {
         rail.paint_with_canvas(now, |mut v| { draw_nav(mut desk.nav, desk.selected, theme, mut v) }, |_, _, mut _| {})
@@ -169,6 +170,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let width = w.width
     let height = w.height
     let expanded = w.chrome.popup
+    let icons = w.icons.view_of()
     scene.invalidate()
     let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
         view.stack("window",ui.Box.fixed(width,height)) { mut view =>
@@ -181,13 +183,13 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
                     view.col("page",ui.Box.fill()) { mut view =>
                         view.spacer("bar",.Fill,.Fixed { pt: top })
                         view.stack("document",ui.Box.fill()) { mut view =>
-                            tui.gpu.draw(mut view,"chat",grid,metrics)
+                            tui.gpu.draw_with_icons(mut view,"chat",grid,metrics,icons)
                             for i in 0..inline.len() { draw_texture(mut view,inline[i],i) }
                         }
                     }
                 }
             }
-            if expanded { view.stack("theme",ui.Box.fill()) { mut view => draw_chrome(mut view,popup) } }
+            if expanded { view.stack("popup",ui.Box.fill()) { mut view => draw_chrome(mut view,popup) } }
         }
     })
     let _ = sh.present(mut scene, kind, false)
@@ -351,7 +353,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
     if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
-    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None }
+    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None; close_popup(mut w.chrome) }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
         let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
@@ -361,14 +363,17 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
     let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }
+        if w.chrome.popup { close_popup(mut w.chrome) }
         w.width = width; w.height = height
         w.advance = 0.0
         let empty = 0u8
         scene.input_with(mut empty, input, |_, mut _| {}, |mut _, move _, move cmds| { move cmds })
         return .Redraw
     }
+    if w.chrome.add is .Some(_) && input is .Commit { .. } { return .None }
     let paste = match input {
         .Key { key: .Char { ch }, mods } if mods.cmd => {
+            if w.chrome.add is .Some(_) { return .None }
             if w.zoom(ch) { return .Redraw }
             if ch == 118 || ch == 86 { sh.clipboard_read() ?? return .None } else { "" }
         }
@@ -382,7 +387,22 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
     }
     let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
     if event is .Key { code, .. } && code == terminal.KEY_F1 + 7 { w.sidebar.folded = false }
-    if w.chrome.popup && event is .Key { code, .. } && code == terminal.KEY_ESCAPE { w.chrome.popup = false; return .Redraw }
+    if w.chrome.popup && event is .Key { code,kind,.. } {
+        if code == terminal.KEY_ESCAPE { close_popup(mut w.chrome); return .Redraw }
+        if w.chrome.add.take() is .Some(m) {
+            if kind != terminal.KEY_RELEASE && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) {
+                m.worktree = !m.worktree
+                w.chrome.hover = .None
+            }
+            let choice = ChromeAction.Create { cwd: m.cwd.clone(),worktree: m.worktree }
+            w.chrome.add = .Some(move m)
+            if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS {
+                let action = chrome_input(mut w.chrome,mut d,move choice,false)
+                return desk_action(mut d,move action,wake,sh.waker())
+            }
+            return .Redraw
+        }
+    }
     if event is .Mouse { kind,button,mods,.. } && w.chrome.showing {
         let x = w.pointer.x
         let y = w.pointer.y
@@ -393,11 +413,15 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
             return .Redraw
         }
         if kind == terminal.MOUSE_MOVE && w.chrome.hover != hover {
+            if hover is .Some(.Create { worktree,.. }) && w.chrome.add.take() is .Some(m) {
+                m.worktree = worktree
+                w.chrome.add = .Some(move m)
+            }
             w.chrome.hover = move hover
             return .Redraw
         }
         if kind == terminal.MOUSE_PRESS {
-            if w.chrome.popup && hover is .None { w.chrome.popup = false; return .Redraw }
+            if w.chrome.popup && hover is .None { close_popup(mut w.chrome); return .Redraw }
             if hover is .Some(_) { w.chrome.pressed = move hover; return .Redraw }
         }
         if kind == terminal.MOUSE_RELEASE && w.chrome.pressed.take() is .Some(pressed) {
@@ -444,7 +468,8 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
     }
     let rt = desktop_runtime()
     let rail = desktop_runtime()
-    let w = ChatWindow {}
+    let w = ChatWindow { icons: desk_icons(mut sh) }
+    defer release_icons(mut sh,w.icons)
     defer release_picture(mut sh, mut w.image)
     defer trim_textures(mut sh, mut w.thumbnails, 0)
     let scene = ui.Scene.new<u8>(w.width, w.height)

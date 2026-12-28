@@ -350,7 +350,19 @@ priv fn composer_size(s: Chat, r: Route, f: ChatFrame) -> (str,u64,u16) {
     (label,size,width)
 }
 
-priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+priv fn tool_phase(n: u64) -> str {
+    match n { 0 => "Recording workspace", 1 => "Running command", _ => "Running $n commands" }
+}
+
+priv fn composer_phase(s: Chat, now: u64, endpoint: str) -> str {
+    if s.waiting is .Some(start) && now.saturating_sub(start) >= 5_000_000_000 && (try http.parse_url(endpoint)).ok() is .Some(url) {
+        return "Waiting for ${single(url.host)}…"
+    }
+    // This is a phase label, never the command title, reasoning or output.
+    if !s.feed.running.is_empty() || s.activity == "Recording workspace" { "Waiting" } else { "Thinking" }
+}
+
+priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>, endpoint: str) {
     let f = s.frame
     let (label,size,width) = composer_size(s,r,f)
     let color = if !s.composer.diagnostic.is_empty() { t.warn.foreground } else if s.composer.valid { t.ok.foreground }
@@ -377,8 +389,10 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
     }
     if !badge.is_empty() { s.frame.badge = f.x + f.width.saturating_sub(std.text.str_width(badge)+2) }
     let room = f.width.saturating_sub(std.text.str_width(badge)+4)
+    let phase = 0u64
     if hint.is_empty() && s.started is .Some(start) {
-        hint = " • ${single(s.activity)}"
+        hint = " • ${composer_phase(s,v.now(),endpoint)}"
+        phase = hint.len()
         let stop = if s.feed.search is .Some(_) { "Ctrl+C stop" } else { "Esc stop" }
         for part in ["  ${v.now().saturating_sub(start)/1_000_000_000}s", " · ↓ ~${s.output_bytes/4} tokens", " · $stop"] {
             if std.text.str_width(hint)+std.text.str_width(part) >= room { break }
@@ -391,7 +405,12 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
     let edge = tui.Style { foreground: if coding { color } else { t.border } }
     v.rich(width: .Fill) { mut v =>
         v.span("╭─", edge)
-        v.span(status, tui.Style { foreground: color,background: if coding { t.raised } else { t.base },bold: !coding })
+        if phase > 0 && status.starts_with(" • ") {
+            v.span(" • ",tui.Style { foreground: t.accent.foreground })
+            let cut = if status.starts_with(hint[0..phase]) { phase } else { status.len() }
+            v.span(status[" • ".len..cut],tui.Style { foreground: t.text.foreground })
+            if cut < status.len() { v.span(status[cut..status.len()],tui.Style { foreground: t.quiet.foreground }) }
+        } else { v.span(status, tui.Style { foreground: color,background: if coding { t.raised } else { t.base } }) }
         v.span("─".repeat(room.saturating_sub(std.text.str_width(status))), edge)
         v.span(badge, tui.Style { foreground: t.quiet.foreground })
         v.span("─╮", edge)

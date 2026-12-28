@@ -109,3 +109,44 @@ priv fn trim_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, count: 
         release_picture(mut sh, mut img)
     }
 }
+
+/// The Linux R8 text atlas cannot sample bitmap emoji. Use one reusable
+/// texture per status symbol, not a substituted character or a new grid.
+priv fn desk_symbols() -> [(str,str);3] {
+    [
+        ("🧠", """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+          <path fill="#f68eac" d="M10 6C11 1 20 1 22 6C27 5 30 10 29 14C34 20 28 26 23 25C22 31 13 31 11 26C5 28 0 22 3 17C0 12 4 6 10 6Z"/>
+          <path fill="none" stroke="#b84975" stroke-width="1.8" stroke-linecap="round" d="M15 4Q18 7 15 11L15 23Q14 27 17 29M8 12Q9 16 15 15M15 20Q9 19 10 25M21 7Q21 11 16 12M22 25Q24 20 19 18M23 16Q24 13 28 14M4 17Q6 16 8 18"/>
+          <path fill="none" stroke="#ffcada" stroke-width="2" stroke-linecap="round" d="M5 12Q6 9 10 9M12 7L13 6M23 8L25 9"/>
+        </svg>
+        """),
+        ("👥", """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+          <circle cx="21" cy="10" r="6" fill="#3678bd"/><path fill="#3678bd" d="M12 26Q12 17 21 17Q31 17 31 26Z"/>
+          <circle cx="11" cy="13" r="6.5" fill="#68bafa"/><path fill="#68bafa" d="M1 29Q1 20 11 20Q21 20 21 29Z"/>
+        </svg>
+        """),
+        ("🔒", """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+          <path fill="none" stroke="#b6c9da" stroke-width="4" d="M9 15V10C9 1 23 1 23 10V15"/>
+          <rect fill="#f7bc44" x="5" y="13" width="22" height="17" rx="3"/>
+          <circle fill="#563d28" cx="16" cy="20" r="2.5"/><path stroke="#563d28" stroke-width="3" d="M16 20V26"/>
+        </svg>
+        """),
+    ]
+}
+
+priv fn desk_icons(mut sh: ui.Window) -> Vec<tui.gpu.CellIcon> needs { ui.WindowHost } {
+    let icons: Vec<tui.gpu.CellIcon> = []
+    for (cluster,source) in desk_symbols() {
+        let pixels = svg.render(source,64,64) ?? continue
+        let image = sh.upload_image(pixels.pixels.view_of(),64,64)
+        if !image.is_none() { icons.push(tui.gpu.CellIcon { cluster: cluster.clone(), image }) }
+    }
+    icons
+}
+
+priv fn release_icons(mut sh: ui.Window, icons: Vec<tui.gpu.CellIcon>) needs { ui.WindowHost } {
+    for icon in icons { sh.release_image(icon.image) }
+}
