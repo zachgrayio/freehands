@@ -61,7 +61,10 @@ priv fn measure_tree(mode: str) needs { CensusSys, std.os.Libc, std.sys.Env, std
     cmd.cwd = dir.clone()
     cmd.timeout_ns = 120_000_000_000
     let output = std.path.join(dir, "log")
-    let job = start_job(1, "ocaml", dir, move exe, move cmd, output.clone()) ?? fail std.sys.io(.Invalid, "launch")
+    let events = std.sync.Channel.new<TurnEvent>(32)
+    defer std.sync.Channel.release(move events)
+    let view = WatchFeed { sid: "test", sink: events.sink() }
+    let job = start_job(1, "ocaml", dir, move exe, move cmd, output.clone(), .Some(move view)) ?? fail std.sys.io(.Invalid, "launch")
     let pid = {
         defer end_job(move job)
         if (job.status.recv() ?? -1) != 0 { fail std.sys.io(.Invalid, "startup") }
@@ -73,9 +76,26 @@ priv fn measure_tree(mode: str) needs { CensusSys, std.os.Libc, std.sys.Env, std
             let id = std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "leaf-pid")) ?? "") ?? continue
             let found = false
             for row in s.members { if row.running && row.pid.to_u64() == id { found = true } }
-            if found { break id }
+            if !found { continue }
+            let visible = false
+            while events.try_recv() is .Ok(event) {
+                if event is .Foreground { sample } {
+                    assert sample.id == "test:log" && !sample.finished && !sample.command.contains("tree_fixture")
+                    for p in sample.report.members { if p.running && p.pid.to_u64() == id { visible = true } }
+                }
+            }
+            if visible { break id }
         }
     }
+    let finished = false
+    while events.try_recv() is .Ok(event) {
+        if event is .Foreground { sample } && sample.finished {
+            assert sample.id == "test:log" && sample.status == "cancelled"
+            for p in sample.report.members { assert !p.running }
+            finished = true
+        }
+    }
+    assert finished
     let lock = acquire(std.path.join(dir, "leaf-lock"), .Shared)?
     release(move lock)
     let text = std.sys.Fs.read_text(std.path.join(dir, "events.jsonl")) ?? fail std.sys.io(.Invalid, "job history")
