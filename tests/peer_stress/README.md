@@ -18,6 +18,6 @@ bazel test //tests:peer_stress //tests:blood_peer_stress --nocache_test_results 
 
 ## What the test verifies
 
-Each participant runs a real local agent, session and IPC worker. Its model is a loopback WebSocket fixture. No external provider or API key is needed. The Rust target calls Agent directly; the Blood target runs a separate test-only executable with the same session lane as the editor, not a Rust Agent. Both use the same model, phase barriers, predicates and Rust CLI observer. A loopback rendezvous synchronizes phases; it does not carry peer messages. The parent collects child logs and terminates unfinished children on failure.
+Each participant runs a real local agent, session and IPC worker against a loopback WebSocket fixture—no external provider or API key is needed. Both `peer_stress` (Rust) and `blood_peer_stress` (Blood) share the same model, phase barriers, predicates and observer. The parent collects child logs and terminates unfinished children on failure.
 
 The test checks simultaneous joins, four rounds of intent replacement (including a 20-draft burst), current 1 KiB notes in the public view and CLI, handoffs in model input, simultaneous disjoint reservations, reads during an active write reservation, one winning writer, withdrawal and exit. Half the sessions restart with their original session IDs and new instances. At 16 participants it also checks rejection of a seventeenth.
