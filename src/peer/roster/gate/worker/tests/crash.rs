@@ -163,18 +163,17 @@ async fn interrupted_writer_waits_for_children_and_reverification() -> Result<()
         .await;
     assert!(blocked.is_err_and(|e| e.to_string().contains("timed out")));
     drop(lock);
+    // Reverification and OS resource cleanup happen off the caller's clock.
+    // Wait for the survivor to observe retirement before testing the old epoch.
+    let departed = victim.to_string();
+    view.wait_for(|v| v.departures.iter().any(|(_, id)| id == &departed))
+        .await?;
     let stale = survivor
         .reserve(&old, Paths::workspace(), WAIT, &cancel, || {})
         .await;
     assert!(stale.is_err_and(|e| e.to_string().contains("invalidated")));
     let fresh = survivor.observe().await?;
     assert!(fresh.alone());
-    assert!(
-        view.borrow()
-            .departures
-            .iter()
-            .any(|(_, sid)| sid == &victim.to_string())
-    );
     survivor
         .reserve(&fresh, Paths::workspace(), WAIT, &cancel, || {})
         .await?

@@ -34,7 +34,9 @@ impl Group {
             );
             self.barrier(&format!("ready-{round}")).await?;
             if !parallel && i > 0 {
-                wait_for_file(&self.dir.join(format!("timing-{round}-{}", i - 1))).await?;
+                self.markers
+                    .wait(&self.dir.join(format!("timing-{round}-{}", i - 1)))
+                    .await?;
             }
             let start = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?

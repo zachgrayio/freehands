@@ -1610,8 +1610,6 @@ print(status, out.strip())"#;
     Ok(())
 }
 
-// The first import ingests the embedded library. Exercise it via the Code
-// view rather than imposing the mock model server's per-message deadline.
 #[tokio::test]
 async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
     let (dir, _home, mut child, mut ws) =
@@ -1619,6 +1617,29 @@ async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
     std::fs::write(dir.path().join("a file"), "first\nπ needle\n")?;
     for (id, code, expected) in [
         ("version", r#"run("rg --version")"#, "bgrep "),
+        (
+            "argv",
+            r#"let path = "a file"; let needle = "π needle"
+               let hit = fh.run(["rg", "-nF", needle.clone(), path.clone()])
+               hit.output"#,
+            "2:π needle",
+        ),
+        ("status", "hit.code == 0", "true"),
+        (
+            "batch",
+            r#"fh.parallel([["rg", "--version"], ["rg", "-q", "missing", path.clone()]])"#,
+            "[2: exit 1]",
+        ),
+        (
+            "results",
+            r#"let hits = fh.parallel_capture([["rg", "-q", "missing", path.clone()],
+                ["rg", "-nF", needle.clone(), path.clone()], ["rg", "--version"]])
+               hits[0].code == 1 && hits[0].output == "" && hits[1].output == hit.output"#,
+            "true",
+        ),
+        ("retained", "hits[2].output", "bgrep "),
+        ("empty", "std.buf.len(fh.parallel_capture([])) == 0", "true"),
+        ("invalid", "fh.run([])", "empty command"),
         (
             "literal",
             r##"run(r#"["rg","-nF","π needle","a file"]"#)"##,
@@ -1635,6 +1656,11 @@ async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
             "bgrep ",
         ),
         ("managed", r#"wait(spawn("rg --version"))"#, "bgrep "),
+        (
+            "managed_argv",
+            r#"wait(spawn(fh.argv(["rg", "-nF", needle.clone(), path.clone()])))"#,
+            "2:π needle",
+        ),
         #[cfg(unix)]
         (
             "bash",
@@ -1656,6 +1682,8 @@ async fn blood_alone_uses_bgrep_when_rg_is_missing() -> Result<()> {
     Ok(())
 }
 
+// The first import ingests the embedded library. Exercise it via the Code
+// view rather than imposing the mock model server's per-message deadline.
 #[tokio::test]
 async fn blood_embedded_library_and_typed_bindings() -> Result<()> {
     let (_root, _listener, mut agent) = setup(Mode::Api).await;
@@ -1703,7 +1731,41 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
     .await?;
     assert_eq!(std::fs::read_to_string(&path)?, "π");
     std::fs::write(&path, "after")?;
+    std::fs::write(dir.path().join("a file"), "first\nπ second\nthird")?;
+    std::fs::write(dir.path().join("chunk"), vec![b'x'; 2 * 1024 * 1024])?;
     for (i, (action, code, expected)) in [
+        (
+            "inspect",
+            r#"read_lines("a file", 2, 1) == "π second\n""#,
+            "true",
+        ),
+        ("eval", r#"read_lines("a file", 3, 5) == "third\n""#, "true"),
+        ("eval", r#"read_lines(file, 1, 0).len == 0"#, "true"),
+        ("eval", r#"read_lines(file, 0, 1)"#, "start >= 1"),
+        (
+            "eval",
+            r#"let lost = 1; read_many(["chunk"]); read_many(["chunk"])"#,
+            "Cell output exceeds 4 MiB",
+        ),
+        ("eval", "lost", "unbound_name"),
+        (
+            "eval",
+            r#"let files = ["a file", file.clone()]; read_many(files); print("done")"#,
+            "--- a file ---\nfirst\nπ second\nthird\n--- example.txt ---\nafter\ndone",
+        ),
+        (
+            "eval",
+            r#"read_many(["missing", file.clone()])"#,
+            "--- example.txt ---\nafter",
+        ),
+        #[cfg(unix)]
+        (
+            "eval",
+            r##"let literal = r#"a b'"$HOME\end"#
+                let echoed = fh.run(["printf", r#"%s\0π:"#, literal.clone()])
+                echoed.output == "$literal\x00π:""##,
+            "true",
+        ),
         (
             "eval",
             concat!(

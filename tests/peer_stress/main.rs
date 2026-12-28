@@ -15,13 +15,13 @@ use freehands::{
     session::{Mode, Session},
 };
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use marker::wait_for_file;
 use std::{fs, path::PathBuf, process::Stdio};
 use tokio::process::{Child, Command as Process};
 
 const CHILD: &str = "FREEHANDS_STRESS_INDEX";
 struct Group {
     dir: PathBuf,
+    markers: marker::Markers,
     i: usize,
     n: usize,
 }
@@ -31,7 +31,7 @@ impl Group {
         let mark = |i| self.dir.join(format!("{phase}-{i}"));
         fs::write(mark(self.i), [])?;
         for i in 0..self.n {
-            wait_for_file(&mark(i)).await?;
+            self.markers.wait(&mark(i)).await?;
         }
         Ok(())
     }
@@ -288,8 +288,10 @@ async fn participant() -> Result<()> {
     let Ok(i) = std::env::var(CHILD) else {
         return Ok(());
     };
+    let dir = std::env::current_dir()?;
     let group = Group {
-        dir: std::env::current_dir()?,
+        markers: marker::Markers::new(&dir)?,
+        dir,
         i: i.parse()?,
         n: std::env::var("FREEHANDS_STRESS_COUNT")?.parse()?,
     };

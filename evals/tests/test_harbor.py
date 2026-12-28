@@ -54,7 +54,7 @@ class ExecTests(IsolatedAsyncioTestCase):
 
     async def test_install_and_run_once(self):
         self.env.exec.side_effect = [
-            result(), result('freehands 0.1.0'), result(), result(json.dumps(self.report)), result(),
+            result(), result('freehands 0.2.0'), result(), result(json.dumps(self.report)), result(),
         ]
         await self.agent.setup(self.env)
         distribution = [b'production-cli', self.manifest.read_bytes(), b'provider']
@@ -94,7 +94,7 @@ class ExecTests(IsolatedAsyncioTestCase):
             self.assertFalse(self.files)
             bundle.unlink()
             bundle.write_bytes(b'locked runtime')
-            self.env.exec.side_effect = [result(), result('freehands 0.1.0'), result()]
+            self.env.exec.side_effect = [result(), result('freehands 0.2.0'), result()]
             await agent.setup(self.env)
         self.assertCountEqual(self.files.values(), [b'production-cli', b'locked runtime'])
         install, _, check = self.env.exec.call_args_list
@@ -132,7 +132,7 @@ class ExecTests(IsolatedAsyncioTestCase):
             worker.write_bytes(mode.encode())
             worker.chmod(0o755)
         self.stage_cpp_resources()
-        self.env.exec.side_effect = [result(), result('freehands 0.1.0'), *(result() for _ in modes)]
+        self.env.exec.side_effect = [result(), result('freehands 0.2.0'), *(result() for _ in modes)]
         await agent.setup(self.env)
         self.assertEqual(len(self.files), 4 + 2 * len(modes))
         self.assertNotIn(b'never-upload', self.files.values())
@@ -159,7 +159,7 @@ class ExecTests(IsolatedAsyncioTestCase):
         original = digest(headers)
         (headers / 'stddef.h').write_text('changed')
         self.assertNotEqual(original, digest(headers))
-        self.env.exec.side_effect = [result(), result('terminal 0.1.0'), result()]
+        self.env.exec.side_effect = [result(), result('terminal 0.2.0'), result()]
         await agent.setup(self.env)
         self.assertEqual(len(self.files), 6)
         contents = []
@@ -199,7 +199,7 @@ class ExecTests(IsolatedAsyncioTestCase):
         manifest = self.manifest.with_name('new-mode.toml')
         manifest.write_text('name = "new-mode"\ncommand = "../freehands_worker"\n')
         self.worker.rename(self.worker.with_name('freehands_worker'))
-        self.env.exec.side_effect = [result(), result('freehands 0.1.0'), result()]
+        self.env.exec.side_effect = [result(), result('freehands 0.2.0'), result()]
         await RustAgent(**self.options, tool='new-mode').setup(self.env)
         self.assertCountEqual(self.files.values(), [b'production-cli', manifest.read_bytes(), b'provider'])
         self.assertTrue(self.env.exec.call_args.args[0].endswith('code_mode check new-mode'))
@@ -216,7 +216,7 @@ class ExecTests(IsolatedAsyncioTestCase):
         self.env.exec.assert_not_called()
 
     async def test_failed_handshake_stops_setup(self):
-        self.env.exec.side_effect = [result(), result('freehands 0.1.0'), result(code=1)]
+        self.env.exec.side_effect = [result(), result('freehands 0.2.0'), result(code=1)]
         with self.assertRaisesRegex(RuntimeError, 'provider: ocaml'):
             await self.agent.setup(self.env)
 
