@@ -36,7 +36,7 @@ priv fn launch_git(mut runner: ProjectGit, root: str, move args: Vec<str>) -> st
         for g in runner.writers { for job in freehands.peer.writer_jobs(g.session, g.command) { jobs.push(job.clone()) } }
         std.sys.spawn_io_in_jobs(cmd, io, jobs)?
     } else {
-        cmd.program = std.os.self_path() ?? fail provider_error("Missing Freehands executable")
+        cmd.program = host_reexec() ?? fail provider_error("Missing Freehands executable")
         cmd.args.insert(0, "--internal-git") ?? fail provider_error("Missing Git arguments")
         io.detached = true
         let child = std.sys.spawn_io(cmd, io)?

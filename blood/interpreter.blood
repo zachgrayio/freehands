@@ -36,7 +36,7 @@ priv fn serve_interpreter(args: Vec<str>, probe: bool, mut started: bool) needs 
     if supervisor_stopping(watch) { return }
     let cmd = std.sys.command(args[1])
     if std.os.linux() {
-        cmd.program = std.os.self_path() ?? fail std.os.Errno { code: std.os.ENOENT }
+        cmd.program = host_reexec()?
         cmd.args = ["--internal-interpreter", "${std.os.current_pid()}", args[1].clone()]
     }
     for i in 2..args.len() { cmd.args.push(args[i].clone()) }
@@ -113,7 +113,7 @@ priv fn open_interpreter(p: Plugin, cwd: str, session: str, env: Vec<(str, str)>
         return Interpreter { child: move child, leader, writers, pinned: .None }
     }
     let wrapped = p.clone()
-    wrapped.command = if supervisor.is_empty() { std.os.self_path() ?? fail WireError.Invalid } else { supervisor.clone() }
+    wrapped.command = if supervisor.is_empty() { host_reexec() ?? fail WireError.Invalid } else { supervisor.clone() }
     wrapped.args = ["--internal-worker", p.command.clone()]
     for arg in p.args { wrapped.args.push(arg.clone()) }
     let child = launch_worker(wrapped, cwd, session, env, 0, true, std.os.target() is .MacOs)?

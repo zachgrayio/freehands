@@ -71,3 +71,18 @@ test "notebook foreground tree retains child arguments after exit" {
         held_notebook()?
     }
 }
+
+test "Linux notebook supervisor survives replacement of the running host" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let exe = std.sys.Env.var_non_empty("FH_TEST_HOST") ?? fail std.sys.io(.Invalid, "host")
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "reexec") ?? fail std.sys.io(.Invalid, "directory")
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        // Hold the old inode through unlink, then start its real worker trampoline.
+        let cmd = std.sys.command("/bin/sh")
+        cmd.cwd = dir.clone()
+        cmd.args = ["-ec", r#"cp "$1" host; exec 9<host; rm host; exec /proc/self/fd/9 --internal-probe /bin/echo live"#, "test", exe]
+        let out = std.sys.run_bytes(cmd, 4096)?
+        assert out.status == (.Code { code: 0 }) && out.stdout.to_str()? == "live\n"
+    }
+}

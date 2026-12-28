@@ -55,7 +55,7 @@ priv fn release_verifier(move t: ProviderTask) {
 }
 
 priv fn verify_provider(t: ProviderTask, name: str, directory: str) -> str needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    let cmd = std.sys.command(std.os.self_path() ?? fail provider_error("Host unavailable"))
+    let cmd = std.sys.command(host_reexec() ?? fail provider_error("Host unavailable"))
     cmd.args = ["--home", t.stage.clone(), "code_mode", "add", "--mise", name.clone(), directory.clone()]
     let options = std.sys.SpawnOptions.piped()
     options.stdout = .Null

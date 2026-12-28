@@ -172,7 +172,7 @@ priv fn install_provider(home: str, directory: str, expected: str, force: bool, 
     let source = std.path.join(staged, "${p.name}.toml")
     std.sys.Fs.write_atomic(source, resolved_manifest(text, p, dir)?)?
     if mise {
-        let check = std.sys.command(std.os.self_path() ?? fail provider_error("Missing host executable"))
+        let check = std.sys.command(host_reexec() ?? fail provider_error("Missing host executable"))
         check.args = ["--home", stage.clone(), "code_mode", "check", p.name.clone()]
         check.stdout = .Null
         let _ = checked_process(check, "Code mode check")?

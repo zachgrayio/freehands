@@ -3,6 +3,13 @@
 /// stdin is a lease. stdout is exclusively for the binary supervisor protocol.
 namespace freehands
 
+/// Linux keeps the running image open across atomic upgrades. The text of
+/// its link can end in " (deleted)" or name a different build. Only use this
+/// for immediate self-spawns, never for discovery or an exported worker path.
+priv fn host_reexec() -> str needs { std.os.Libc } fails { std.os.Errno } {
+    if std.os.linux() { "/proc/self/exe" } else { std.os.self_path()? }
+}
+
 @repr(C)
 priv struct ChildUsage { priv words: [i64; 18] }
 
@@ -117,7 +124,7 @@ priv fn supervisor(args: Vec<str>, fd: i32, mut started: bool) needs { CensusSys
     if supervisor_stopping(watch) || lease_closed(0)? { return }
     let cmd = std.sys.command(args[2])
     if std.os.linux() {
-        cmd.program = std.os.self_path() ?? fail std.os.Errno { code: std.os.ENOENT }
+        cmd.program = host_reexec()?
         // Resolve before acknowledging startup; a missing program is a
         // launch error, not a successful spawn with a later exit code.
         let program = std.sys.which(args[2], .BinaryOnly) ?? fail std.os.Errno { code: std.os.ENOENT }
