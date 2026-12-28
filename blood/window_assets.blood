@@ -1,0 +1,56 @@
+/// Resolve only beside the real host, exactly like bundled providers. A bare
+/// development binary without its runfiles keeps the OS faces and icon.
+namespace freehands
+
+@derive(Copy)
+priv struct DeskFaces {
+    priv normal: u8 = ui.FACE_REGULAR
+    priv strong: u8 = ui.FACE_BOLD
+    priv mono: u8 = ui.FACE_MONO
+    priv bold: u8 = ui.FACE_MONO
+}
+
+priv fn desk_font(name: str) -> str {
+    match std.text.ascii_lower_str(name.trim()) {
+        "system mono" => ""
+        "ibm plex mono" => "IBMPlexMono"
+        _ => "JetBrainsMono"
+    }
+}
+
+priv fn desk_icon(root: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(child_path(root,"freehands.png"), 4 << 20) ?? return .None
+    let icon = image.decode(bytes.view_of(), image.Caps { max_pixels: 1024*1024 }) ?? return .None
+    (try image.resize(icon,128,128)).ok()
+}
+
+priv fn desk_assets(mut sh: ui.Window) -> DeskFaces needs { std.sys.Env, std.sys.Fs, std.os.Libc, ui.WindowHost } {
+    let faces = DeskFaces {}
+    let exe = std.os.self_path() ?? return faces
+    let dir = std.path.parent_in(std.path.host_flavor(),exe) ?? return faces
+    let root = child_path(dir,"desktop_assets")
+    if !(std.sys.Fs.exists(root) ?? false) { return faces }
+    if desk_icon(root) is .Some(icon) { let _ = sh.set_icon_rgba(icon.pixels.view_of(),icon.w,icon.h) }
+    let slot = ui.FACE_USER
+    if sh.font(slot,child_path(root,"Geist-400.ttf"),0) { faces.normal = slot }
+    if sh.font(slot+1,child_path(root,"Geist-600.ttf"),2) { faces.strong = slot+1 }
+    let mono = desk_font(std.sys.Env.var("FREEHANDS_GUI_FONT") ?? "")
+    if !mono.is_empty() && sh.font(slot+2,child_path(root,"$mono-Regular.ttf"),0) {
+        faces.mono = slot+2
+        faces.bold = if sh.font(slot+3,child_path(root,"$mono-Bold.ttf"),3) { slot+3 } else { slot+2 }
+    }
+    faces
+}
+
+priv fn composer_tip(s: Chat,x: u64,y: u64) -> str {
+    if current_page(s) != .Chat { return "" }
+    match composer_hit(s,x,y) ?? return "" {
+        .Mode => "Choose code mode · /code"
+        .Send => "Send message · Enter"
+        .Queue => "Send after this turn · Enter"
+        .Priority => if std.os.target() is .MacOs { "Send as soon as possible · Cmd+Enter" } else { "Send as soon as possible · Ctrl+Enter" }
+        .Stop => "Stop this turn · Esc"
+        .Promote(_) => "Send this follow-up as soon as possible"
+        .Remove(_) => "Remove from queue"
+    }
+}

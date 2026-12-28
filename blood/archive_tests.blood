@@ -107,6 +107,11 @@ priv fn archive_case(id: str) needs { rustls.Native, std.sys.Dns, CensusSys, std
     cmd.cwd = dir.clone()
     let ids = (std.sys.Env.var_non_empty("FH_TEST_MODES") ?? fail Usage {}).split(",")
     if id.is_empty() {
+        let assets = child_path(bin,"desktop_assets")
+        assert desk_icon(assets) is .Some(icon) && icon.w == 128 && icon.h == 128
+        for name in ["Geist-400","Geist-600","JetBrainsMono-Regular","JetBrainsMono-Bold","IBMPlexMono-Regular","IBMPlexMono-Bold"] {
+            assert std.sys.Fs.exists(child_path(assets,"$name.ttf"))?
+        }
         cmd.args = ["--home", dir.clone(), "code_mode", "list"]
         let listing = std.sys.Process.run(cmd)?
         let expected = ids.clone()

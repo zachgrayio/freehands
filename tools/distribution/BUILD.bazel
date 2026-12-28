@@ -38,7 +38,7 @@ pkg_files(
 
 pkg_files(
     name = "resources",
-    srcs = ["//src/bin:clang_headers", "//src/bin:optional_code_modes"],
+    srcs = ["//src/bin:clang_headers", "//src/bin:desktop_assets", "//src/bin:optional_code_modes"],
 )
 
 pkg_files(

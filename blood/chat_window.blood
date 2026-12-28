@@ -19,6 +19,9 @@ priv struct ChatWindow {
     priv height: f32 = WINDOW_HEIGHT
     priv rail: u16 = 0
     priv sidebar: SidebarRail = SidebarRail {}
+    priv faces: DeskFaces = DeskFaces {}
+    priv hovering: bool = false
+    priv hint: str = ""
     priv font: u8 = 15
     priv advance: f32 = 0.0
     priv icons: Vec<tui.gpu.CellIcon> = []
@@ -43,7 +46,7 @@ priv fn ChatWindow.zoom(mut w: ChatWindow, ch: u32) -> bool {
 priv fn ChatWindow.metrics(w: ChatWindow) -> tui.gpu.Options {
     let size = w.font.to_f32()
     let scale = size / 15.0
-    tui.gpu.Options { width: if w.advance > 0.0 { w.advance } else { 9.0 * scale }, height: 21.0 * scale, size }
+    tui.gpu.Options { face: w.faces.mono, bold: w.faces.bold, italic: w.faces.mono, bold_italic: w.faces.bold, width: if w.advance > 0.0 { w.advance } else { 9.0 * scale }, height: 21.0 * scale, size }
 }
 
 priv fn window_extent(points: f32, step: f32) -> u16 {
@@ -91,7 +94,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     // Native text runs are ellipsized if even a fractional point too narrow.
     // Use a multi-glyph measurement to account for the host font and DPI.
     if w.advance == 0.0 {
-        let width = sh.measure_text("0000000000000000", w.font.to_f32(), ui.FACE_MONO, "")
+        let width = sh.measure_text("0000000000000000", w.font.to_f32(), w.faces.mono, "")
         if width > 0.0 { w.advance = width / 16.0 + 0.01 }
     }
     let metrics = w.metrics()
@@ -182,13 +185,24 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let top = w.chrome.top
     let width = w.width
     let height = w.height
-    let expanded = w.chrome.popup || desk.nav.menu is .Some(_)
+    let faces = w.faces
+    let hint = window_hint(w,desk)
+    let tip_changed = hint != w.hint
+    w.hint = hint.clone()
+    if !hint.is_empty() {
+        let span = std.num.min(width-20.0,sh.measure_text(hint,13.0,faces.normal,"")+20.0)
+        let x = width-span-16.0
+        slab(mut popup,x,height-30.0,span,26.0,colors[2],5.0)
+        slab(mut popup,x+1.0,height-29.0,span-2.0,24.0,colors[0],4.0)
+        glyph(mut popup,x+9.0,height-25.0,span-16.0,hint,colors[3],13.0)
+    }
+    let expanded = w.chrome.popup || desk.nav.menu is .Some(_) || !hint.is_empty()
     let icons = w.icons.view_of()
     metrics.underlay = !inline.is_empty()
     // Native chrome changes on events. An animation deadline alone need
     // not rebuild the entire GPU scene when the canvas stayed identical.
     let cursor = (rt.grid.cursor_visible,rt.grid.cursor_col,rt.grid.cursor_row)
-    let changed = redraw || w.cursor != .Some(cursor) || !inline.is_empty() || w.textured
+    let changed = redraw || tip_changed || w.cursor != .Some(cursor) || !inline.is_empty() || w.textured
     if !changed {
         for row in 0..rt.grid.rows { if terminal.row_differs(rt.grid,row) { changed = true; break } }
     }
@@ -198,7 +212,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     terminal.commit(mut rt.grid)
     let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
         view.stack("window",ui.Box.fixed(width,height)) { mut view =>
-            draw_chrome(mut view,frame)
+            draw_chrome(mut view,frame,faces)
             view.row("panes",ui.Box.fill()) { mut view =>
                 if cleanup && left > 0.0 { tui.gpu.draw(mut view,"sessions",rail.grid,metrics) }
                 else if left > 0.0 { view.spacer("workspaces",.Fixed { pt: left },.Fill) }
@@ -213,7 +227,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
                     }
                 }
             }
-            if expanded { view.stack("popup",ui.Box.fill()) { mut view => draw_chrome(mut view,popup) } }
+            if expanded { view.stack("popup",ui.Box.fill()) { mut view => draw_chrome(mut view,popup,faces) } }
         }
     })
     let _ = sh.present(mut scene, kind, false)
@@ -378,13 +392,14 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
     if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
-    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
+    if ev.kind == ui.engine.EV_BLUR { w.hovering = false; w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
         let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
         cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
         d.tabs.push_linear(move tab)
     }
+    if ev.kind == ui.engine.EV_BLUR { return .Redraw }
     let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }
@@ -433,6 +448,8 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
         }
     }
     if event is .Mouse { kind,button,mods,.. } {
+        w.hovering = kind == terminal.MOUSE_MOVE
+        let hint_changed = window_hint(w,d) != w.hint
         let x = w.pointer.x
         let y = w.pointer.y
         let left = w.chrome.rail
@@ -484,12 +501,13 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
             return .Redraw
         }
         let drag = kind == terminal.MOUSE_RELEASE || kind == terminal.MOUSE_DRAG
-        if !drag && (x < left || y < w.chrome.top) { return .None }
+        if !drag && (x < left || y < w.chrome.top) { return if hint_changed { .Redraw } else { .None } }
         let metrics = w.metrics()
         let col = (std.num.max(0.0,x-left-w.chrome.pad)/metrics.width).to_u32()
         let row = (std.num.max(0.0,y-w.chrome.top)/metrics.height).to_u32()
         let local = terminal.Event.Mouse { col,row,kind,button,mods }
-        return window_dispatch(sh,mut d,move local,b"",0)
+        let action = window_dispatch(sh,mut d,move local,b"",0)
+        return if hint_changed && action is .None { .Redraw } else { action }
     }
     window_dispatch(sh, mut d, move event, b"", w.rail)
 }
@@ -510,7 +528,7 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
     }
     let rt = desktop_runtime()
     let rail = desktop_runtime()
-    let w = ChatWindow { icons: desk_icons(mut sh) }
+    let w = ChatWindow { faces: desk_assets(mut sh), icons: desk_icons(mut sh) }
     defer release_icons(mut sh,w.icons)
     defer release_picture(mut sh, mut w.image)
     defer trim_textures(mut sh, mut w.thumbnails, 0)
@@ -537,4 +555,14 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
             }
         }
     }
+}
+
+priv fn window_hint(w: ChatWindow,d: WindowDesk) -> str {
+    if !w.hovering || w.chrome.popup || d.nav.menu is .Some(_) || d.nav.browsing { return "" }
+    let left = w.chrome.rail+w.chrome.pad
+    if w.pointer.x < left || w.pointer.y < w.chrome.top { return "" }
+    let id = d.selected ?? return ""
+    let i = desk_index(d,id) ?? return ""
+    let m = w.metrics()
+    composer_tip(d.tabs.view_linear()[i].panel.app.chat,((w.pointer.x-left)/m.width).to_u64(),((w.pointer.y-w.chrome.top)/m.height).to_u64())
 }

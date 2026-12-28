@@ -44,9 +44,14 @@ priv fn glyph(mut f: ChromeFrame,x: f32,y: f32,w: f32,s: str,rgb: u32,size: f32 
     f.labels.push((s.clone(),mark))
 }
 
-priv fn draw_chrome(mut v: ui.View<u8>,frame: ChromeFrame) {
+priv fn draw_chrome(mut v: ui.View<u8>,frame: ChromeFrame,faces: DeskFaces) {
     for mark in frame.fills { let _ = v.paint_rect(mark) }
-    for (label,style) in frame.labels { let _ = v.paint_text(label,style) }
+    for (label,style) in frame.labels {
+        let mark = style
+        if style.font.face == ui.FACE_REGULAR { mark.font.face = faces.normal }
+        if style.font.face == ui.FACE_BOLD { mark.font.face = faces.strong }
+        let _ = v.paint_text(label,mark)
+    }
 }
 
 priv fn chrome_button(mut c: Chrome,mut f: ChromeFrame,move target: ChromeAction,x: f32,y: f32,w: f32,h: f32,color: u32) {

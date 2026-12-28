@@ -350,3 +350,22 @@ test "footer: opt-in price, plan approximation, working budget marker and no ove
         assert !meter_hit(f,60,first+2) && !meter_hit(f,50,first)
     }
 }
+
+
+test "native clipboard passes selection as literal input and checks the helper exit" {
+    provide { std.sys.SystemProcess } {
+        if !(std.os.target() is .Windows) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(r#"  $(pwd) ' 🧠  "#)
+            bytes.push_str("\n")
+            assert copy_pipe("/bin/sh", ["-c", r#"IFS= read -r line && test "$line" = '  $(pwd) '\'' 🧠  '"#],bytes.view_of())
+            assert !copy_pipe("/bin/false",[],bytes.view_of())
+        }
+    }
+}
+
+test "desktop face preferences match the Rust selector" {
+    assert desk_font(" IBm Plex Mono ") == "IBMPlexMono"
+    assert desk_font("SYSTEM MONO").is_empty()
+    assert desk_font("unknown") == "JetBrainsMono"
+}

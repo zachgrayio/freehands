@@ -1,0 +1,33 @@
+/// Feed the exact selection on stdin, never via argv, a shell, or the workspace.
+namespace freehands
+
+priv fn copy_pipe(program: str, args: Vec<str>, data: [u8]) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = 2_000_000_000
+    let io = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd,io) ?? return false
+    if (try child.write_all(data)) is .Err(_) { std.sys.IoChild.abort(move child); return false }
+    (try std.sys.IoChild.close_exit(move child)) is .Ok(.Code { code: 0 })
+}
+
+priv fn native_copy(text: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    // Remote sessions must target the user's terminal, not the remote desktop.
+    for key in ["SSH_CLIENT","SSH_TTY","SSH_CONNECTION"] { if std.sys.Env.var_non_empty(key) is .Some(_) { return false } }
+    let bytes = std.bytes.Bytes.new()
+    if std.os.target() is .Windows {
+        let root = std.sys.Env.var_non_empty("SystemRoot") ?? return false
+        if !absolute_dir(root) { return false }
+        for unit in std.utf16.utf8_to_utf16(text) { bytes.push_u16_le(unit) }
+        return copy_pipe(child_path(child_path(root,"System32"),"clip.exe"),[],bytes.view_of())
+    }
+    bytes.push_str(text)
+    if std.os.target() is .MacOs { return copy_pipe("/usr/bin/pbcopy",[],bytes.view_of()) }
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) && std.sys.which("wl-copy",.BinaryOnly) is .Some(wl) {
+        if copy_pipe(wl,["--type","text/plain;charset=utf-8"],bytes.view_of()) { return true }
+    }
+    if std.sys.Env.var_non_empty("DISPLAY") is .None { return false }
+    if std.sys.which("xclip",.BinaryOnly) is .Some(x) && copy_pipe(x,["-selection","clipboard"],bytes.view_of()) { return true }
+    if std.sys.which("xsel",.BinaryOnly) is .Some(x) { return copy_pipe(x,["--clipboard","--input"],bytes.view_of()) }
+    false
+}

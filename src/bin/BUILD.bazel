@@ -40,8 +40,16 @@ copy_file(
 native_binary(
     name = "blood",
     src = ":blood_executable",
-    data = _HOST_DATA,
+    data = _HOST_DATA + [":desktop_assets"],
     visibility = ["//blood:__pkg__", "//tests:__pkg__"],
+)
+
+copy_to_directory(
+    name = "desktop_assets",
+    srcs = ["//gui:desktop_fonts", "//icons:freehands.png"],
+    root_paths = ["gui/assets", "icons"],
+    out = "desktop_assets",
+    visibility = ["//tools/distribution:__pkg__"],
 )
 
 copy_to_directory(
