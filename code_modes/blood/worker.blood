@@ -123,12 +123,13 @@ priv fn serve() needs { std.sim.Disk, DrainSys, std.sys.ProcSys, std.sys.Clock, 
     let check_only = handshake()? ?? return
     let s = blood.repl.Session.new()?
     let host = Host {}
-    for name in ["read", "fh_field", "fh_write", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
+    for name in ["read", "fh_lines", "read_many", "fh_field", "fh_write", "run", "shell", "capture", "parallel", "parallel_capture", "spawn", "fh_spawn_for", "poll", "wait", "await", "cancel"] {
         s.bind_host(name)?
     }
     s.bind_host("count_matches", .Measure)?
     s.bind_host("replace_once", .Edit)?
-    // Only write and spawn_for need a NUL-delimited field for the unary host API.
+    // Pack multiple arguments for the unary host API without quoting paths.
+    let _ = s.eval(r#"fn read_lines(path: str, start: u64, count: u64) -> str { fh_lines(std.text.concat(fh_field(path), std.text.concat(fh_field("$start"), "$count"))) }"#)?
     let _ = s.eval("fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }")?
     let _ = s.eval("fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }")?
     let project = blood.repl.Project {}

@@ -18,6 +18,54 @@ priv fn read_helper(path: str) -> str needs { std.sys.Fs } fails { blood.eval.Ga
     std.bytes.Bytes.into_str(move data) ?? fail gap("stream did not contain valid UTF-8")
 }
 
+/// Like code_modes/protocol/src/worker/batch.rs: skipped lines need not be
+/// UTF-8 and must not count towards the memory limit for the selected range.
+priv fn read_range(input: str) -> str needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let fields = input.split("\x00")
+    if fields.len() != 3 { fail gap("Expected path, start and count") }
+    let path = fields[0]
+    let start = std.num.parse_u64(fields[1]) ?? fail gap("Invalid first line")
+    let count = std.num.parse_u64(fields[2]) ?? fail gap("Invalid line count")
+    if start == 0 { fail gap("read_lines: start >= 1 and count >= 0") }
+    let fd = std.sys.Fs.open(path, .Read) ?? fail gap("Opening $path")
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let skip = start-1
+    let data = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while count != 0 {
+        chunk.clear()
+        if (std.sys.Fs.read_some(fd, mut chunk) ?? fail gap("Reading $path")) == 0 { break }
+        let bytes = chunk.view_of()
+        let first = 0u64
+        let last = bytes.len()
+        for i in 0..bytes.len() {
+            if bytes[i] != 10 { continue }
+            if skip != 0 { skip -= 1; first = i+1; continue }
+            count -= 1
+            if count == 0 { last = i+1; break }
+        }
+        if skip != 0 { continue }
+        if data.len() + last-first > text_limit { fail gap("read_lines exceeds 16 MiB") }
+        data.push_bytes(bytes[first..last])
+    }
+    let text = std.bytes.Bytes.into_str(move data) ?? fail gap("stream did not contain valid UTF-8")
+    if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    text
+}
+
+priv fn read_many_helper(arg: str) -> str needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let paths = std.json.decode<Vec<str>>(arg) ?? fail gap("Expected JSON array of paths")
+    let out = ""
+    for path in paths {
+        let result = match try read_helper(path) { .Ok(text) => text, .Err(e) => e.what }
+        if out.len() + path.len() + result.len() + 10 > text_limit { fail gap("Combined files exceed 16 MiB; use read_lines") }
+        out.push("--- $path ---\n")
+        out.push(result)
+        if !result.ends_with("\n") { out.push("\n") }
+    }
+    out
+}
+
 priv fn command_args(input: str) -> Vec<str> fails { blood.eval.Gap } {
     let args = if input.trim().starts_with("[") {
         std.json.decode<Vec<str>>(input) ?? fail gap(r#"Expected JSON argv like ["git","status"]; use shell(script) for shell syntax"#)
@@ -202,6 +250,8 @@ priv fn batch(mut host: Host, args: Vec<Vec<str>>, formatted: bool) -> str needs
 priv fn helper(mut host: Host, op: str, arg: str) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } fails { blood.eval.Gap } {
     match op {
         "read" => read_helper(arg)?
+        "fh_lines" => read_range(arg)?
+        "read_many" => read_many_helper(arg)?
         "fh_field" => {
             if arg.contains("\x00") { fail gap("NUL in path or timeout") }
             "$arg\x00"

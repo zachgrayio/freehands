@@ -1746,6 +1746,13 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
             "42",
         ),
         ("eval", "double(numbers[0]) + answer", "62"),
+        ("eval", "read_lines(file, 1, 1)", "after"),
+        ("eval", "read_lines(file, 0, 1)", "start >= 1"),
+        (
+            "eval",
+            r##"read_many(r#"["missing.txt","example.txt"]"#)"##,
+            "--- example.txt ---",
+        ),
         (
             "eval",
             r#""$file: $answer (${answer > 0})""#,
