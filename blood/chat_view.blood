@@ -364,7 +364,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                     let i = first+y-skip
                     if paint_thumbnail(s.feed.gallery, i, t, mut v) { continue }
                     let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
-                    if !searching && s.feed.cache.start == 0 && i < 3 && i < last {
+                    if !searching && s.feed.cache.banner && i < 3 && i < last {
                         if copying {
                             v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
                                 v.text(" ")

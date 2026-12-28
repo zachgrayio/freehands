@@ -164,3 +164,22 @@ test "streamed blocks preserve link IDs, image slots and forward references" {
     prepare_messages(mut f)
     assert f.lines[0] is .Answer { body, .. } && body.links.contains("/guide")
 }
+
+
+test "Home and one-line anchored scrolls reproduce the full history including banner and prompt gaps" {
+    let f = ChatFeed {}
+    for i in 0..50 { feed_prompt(mut f,"prompt $i"); feed_answer(mut f,"reply $i") }
+    let banner: Vec<str> = ["Freehands","model","/cwd"]
+    let all = banner.clone()
+    append_layout(mut f,true,64,0,mut all)
+    f.scroll = 0xffff_ffff
+    for i in 0..30 {
+        let rows = take_flow(mut f,true,64,9,banner.clone())
+        let (first,last) = feed_viewport(mut f,rows.len(),9)
+        assert last-first == 9
+        for j in 0..9 { assert rows[first+j] == all[i+j] }
+        let n = rows.len()
+        keep_flow(mut f,move rows,n)
+        f.scroll -= 1
+    }
+}

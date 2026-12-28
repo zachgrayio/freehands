@@ -9,6 +9,9 @@ priv struct FeedCache {
     priv pinned: bool = false
     priv jumped: bool = false
     priv cut: u64 = 0
+    priv banner: bool = false
+    priv banner_rows: u64 = 0
+    priv count: u64 = 0
     priv start: u64 = 0
     priv measured: u64 = 0
     priv width: u64 = 0
@@ -22,6 +25,10 @@ priv struct FeedCache {
 // Scroll input is relative while anchored. Keep ample space on both sides
 // of this value for wheel events, distinct from Ctrl+Home and Ctrl+End.
 priv const PINNED_SCROLL: u64 = 0x8000_0000
+
+priv fn needs_gap(f: ChatFeed, index: u64) -> bool {
+    index < f.lines.len() && (f.lines[index] is .Prompt { .. } || f.lines[index] is .Command { .. })
+}
 
 /// A virtual history item is the banner (0) or one feed line (id-1).
 /// Materialize exactly the visible range, keeping the flattened row and hit
@@ -41,29 +48,43 @@ priv fn anchored_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, ba
         vp.scroll(.Lines { delta: -f.scroll.to_i64() })
     }
     let count = f.lines.len()+1
+    // A separator before a prompt belongs to the preceding logical item.
+    // Appending can change both the former tail and the new tail.
     if count > 1 { vp.invalidate(count-1) }
+    if f.cache.count > 0 && f.cache.count != count { vp.invalidate(f.cache.count-1) }
+    f.cache.count = count
+    let gap = !banner.is_empty() && !banner[banner.len()-1].is_empty() && needs_gap(f,0)
+    let header = banner.len()+if gap { 1u64 } else { 0u64 }
+    if f.cache.banner_rows != header { vp.invalidate(0); reflow = true }
+    f.cache.banner_rows = header
     let scratch: Vec<str> = []
     let jumped = vp.update(count,width.to_u16(),page.to_u16()) { id =>
-        if id == 0 { return banner.len() }
+        if id == 0 { return header }
         let index = id-1
         let at = dirty_from(f.dirty_messages,index)
         if at < f.dirty_messages.len() && f.dirty_messages[at] == index { prepare_message(mut f,index) }
         reset_flow(mut f)
         scratch.clear()
         layout_range(mut f,notebook,width,index,id,mut scratch)
-        scratch.len()
+        let pad = !scratch.is_empty() && !scratch[scratch.len()-1].is_empty() && needs_gap(f,id)
+        scratch.len()+if pad { 1u64 } else { 0u64 }
     }
     f.cache.jumped = jumped || home || target is .Some(_)
     let first = if vp.visible.is_empty() { 0u64 } else { vp.visible[0].index }
     let end = if vp.visible.is_empty() { 0u64 } else { vp.visible[vp.visible.len()-1].index }
     f.cache.cut = if vp.visible.is_empty() { 0u64 } else { vp.visible[0].cut }
     let start = first.saturating_sub(1)
-    if reflow || f.cache.start != start || f.cache.through != end || f.cache.selected != f.selected || f.cache.measured > 0 {
+    let show = first == 0 && !vp.visible.is_empty()
+    if reflow || show != f.cache.banner || f.cache.start != start || f.cache.through != end || f.cache.selected != f.selected || f.cache.measured > 0 {
         reset_flow(mut f)
         rows.clear()
-        if first == 0 { for line in banner { rows.push(line.clone()) } }
+        if show { for line in banner { rows.push(line.clone()) } }
         layout_range(mut f,notebook,width,start,end,mut rows)
+        if !rows.is_empty() && !rows[rows.len()-1].is_empty() && needs_gap(f,end) { rows.push("") }
+    } else if show {
+        for i in 0..banner.len() { rows[i] = banner[i].clone() }
     }
+    f.cache.banner = show
     f.cache.pinned = vp.scrolled() || f.selected is .Some(_)
     if !f.cache.pinned { f.scroll = 0; f.reflow = true } else { f.reflow = false }
     f.cache.viewport = move vp
@@ -139,6 +160,7 @@ priv fn take_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, move b
         if start == 0 { rows = banner.clone() } else { rows.clear() }
         append_layout(mut f, notebook, width, start, mut rows)
     }
+    f.cache.banner = start == 0 && !banner.is_empty()
     f.cache.start = start
     f.cache.through = f.lines.len()
     move rows
