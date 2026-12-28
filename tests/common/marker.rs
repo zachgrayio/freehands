@@ -5,14 +5,24 @@ pub(crate) async fn wait_for_file(path: &std::path::Path) -> anyhow::Result<()> 
     if path.try_exists()? {
         return Ok(());
     }
+    let parent = path.parent().expect("fixture directory");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut watcher = notify::recommended_watcher(move |event| {
+    let send = move |event| {
         let _ = tx.send(event);
-    })?;
-    watcher.watch(
-        path.parent().expect("fixture directory"),
-        RecursiveMode::NonRecursive,
-    )?;
+    };
+    let mut watcher = notify::recommended_watcher(send.clone())?;
+    // Linux shares its inotify watch quota with IDEs and other builds. Keep
+    // the same event-driven predicate if the kernel refuses another watch.
+    let mut fallback;
+    if let Err(error) = watcher.watch(parent, RecursiveMode::NonRecursive) {
+        if !matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+            return Err(error.into());
+        }
+        let config =
+            notify::Config::default().with_poll_interval(std::time::Duration::from_millis(50));
+        fallback = notify::PollWatcher::new(send, config)?;
+        fallback.watch(parent, RecursiveMode::NonRecursive)?;
+    }
     while !path.try_exists()? {
         rx.recv()
             .await
