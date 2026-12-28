@@ -121,13 +121,13 @@ priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) ne
     let cfg = config(e.defaults.home)?
     s.folder = project(s.cwd, cfg)
     s.folder.trusted = .Some(s.folder.trusted ?? false)
-    let ctx = workspace_guidance(e.defaults.modes, e.defaults.home, s.cwd, cfg)?
+    let ctx = workspace_guidance(e.defaults.modes, e.defaults.home, s.cwd, cfg, e.defaults.login)?
     let watch = std.sync.Channel.new<freehands.peer.PeerView>(1)
     let warning = try { join_workspace(mut lane.peering, e.defaults.home, lane.record, lane.prefix, e.defaults.options, .Some(watch.sink()), true)? }
         catch { err => { std.sync.Channel.release(move watch); fail err } }
     if lane.peering.client is .None { std.sync.Channel.release(move watch); fail provider_error(warning) }
     attach_notices(mut lane, e.output, move watch, true)
-    let prompt = solo_prompt(e.defaults.modes, lane.record.dir, std.sys.Env.vars(), lane.record.meta.mode, false) ?? fail provider_error("Code mode prompt unavailable")
+    let prompt = solo_prompt(e.defaults.modes, lane.record.dir, notebook_env(e.defaults.login), lane.record.meta.mode, false) ?? fail provider_error("Code mode prompt unavailable")
     e.defaults.modes.chat_prompt = .Some(prompt)
     e.defaults.cfg = cfg
     lane.context = ctx.block

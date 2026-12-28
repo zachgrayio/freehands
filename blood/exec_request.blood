@@ -194,11 +194,11 @@ priv fn solo_prompt(r: Route, dir: str, env: Vec<(str, str)>, mode: Mode, allow_
     start
 }
 
-priv fn solo_context(r: Route, home: str, dir: str, cfg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
-    workspace_guidance(r, home, dir, cfg)?.block
+priv fn solo_context(r: Route, home: str, dir: str, cfg: std.json.Value, login: Vec<(str,str)> = []) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    workspace_guidance(r, home, dir, cfg, login)?.block
 }
 
-priv fn workspace_guidance(r: Route, home: str, dir: str, cfg: std.json.Value) -> Guidance needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn workspace_guidance(r: Route, home: str, dir: str, cfg: std.json.Value, login: Vec<(str,str)> = []) -> Guidance needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let cwd = std.os.physical_path(dir) ?? fail provider_error("Workspace root changed")
     let p = project(cwd, cfg)
     let text = "<context>\n<environment>cwd: $cwd"
@@ -212,7 +212,7 @@ priv fn workspace_guidance(r: Route, home: str, dir: str, cfg: std.json.Value) -
         let found: Vec<str> = []
         let missing: Vec<str> = []
         for command in ["git", "grep", "find", "python3", "pytest", "cargo", "rustfmt", "node", "npm", "go"] {
-            if std.sys.which(command, .AllowScripts) is .Some(_) { found.push(command.clone()) } else { missing.push(command.clone()) }
+            if notebook_has(login, command) { found.push(command.clone()) } else { missing.push(command.clone()) }
         }
         text.push("\nos: $os\ntool: $name\nAvailable via freehands: rg\n.git in cwd or ancestors: $present\nOn PATH: ${std.text.join(found, ", ")}\nNot on PATH: ${std.text.join(missing, ", ")}")
     }

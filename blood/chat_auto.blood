@@ -66,7 +66,7 @@ priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec
     s.dock.folded.clear()
 }
 
-priv fn reload_auto(mut s: Chat, mut lane: Lane, mut current: Route, next: Route) -> str needs {
+priv fn reload_auto(login: Vec<(str,str)>, mut s: Chat, mut lane: Lane, mut current: Route, next: Route) -> str needs {
     std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
 } fails { std.sys.IoError } {
     let ids = auto_names(next)
@@ -75,7 +75,7 @@ priv fn reload_auto(mut s: Chat, mut lane: Lane, mut current: Route, next: Route
     else {
         let r = next.clone()
         r.interactive = true
-        r.chat_prompt = .Some(solo_prompt(r, lane.record.dir, std.sys.Env.vars(), lane.record.meta.mode, lane.peering.client is .None) ?? fail provider_error("Code mode prompt unavailable"))
+        r.chat_prompt = .Some(solo_prompt(r, lane.record.dir, notebook_env(login), lane.record.meta.mode, lane.peering.client is .None) ?? fail provider_error("Code mode prompt unavailable"))
         reorder_books(mut lane.books, mut s, old, ids)
         if lane.socket.take() is .Some(conn) { abort_socket(move conn) }
         lane.socket_state = SocketState {}
@@ -90,6 +90,6 @@ priv fn commit_auto(mut e: Dispatcher, mut s: Chat) needs {
     let next = s.pending_auto.take() ?? return
     let lane = e.ready.swap_remove(0) ?? return
     defer e.ready.push_linear(move lane)
-    let status = reload_auto(mut s, mut lane, mut e.defaults.modes, next) ?? "Error: Auto update failed"
+    let status = reload_auto(e.defaults.login, mut s, mut lane, mut e.defaults.modes, next) ?? "Error: Auto update failed"
     feed_push(mut s.feed, status)
 }

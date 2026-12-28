@@ -5,6 +5,7 @@ namespace freehands
 priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
 
 priv struct EditorDefaults {
+    priv login: Vec<(str,str)> = []
     priv notices: bool = false
     priv home: str
     priv options: ExecOptions
@@ -206,7 +207,7 @@ priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, Rpc
     }
 }
 
-priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn serve_editor(login: Vec<(str,str)>, home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
 } fails { std.sys.IoError } {
     let lines = std.sync.Channel.new<TurnEvent>(1024)
@@ -244,7 +245,7 @@ priv fn serve_editor(home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg
         }
     }
     defer std.sys.Thread.join(move writer)
-    let defaults = EditorDefaults { home: home.clone(), options: options.clone(), modes: modes.clone(), cfg: cfg.clone(), endpoint: endpoint.clone() }
+    let defaults = EditorDefaults { login: login.clone(), home: home.clone(), options: options.clone(), modes: modes.clone(), cfg: cfg.clone(), endpoint: endpoint.clone() }
     defaults.modes.interactive = true
     let e = Dispatcher { defaults, priority: priority.share(), output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
     defer shutdown_editor(move e)

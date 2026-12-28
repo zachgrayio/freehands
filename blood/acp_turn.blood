@@ -184,7 +184,7 @@ priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt
     let stop = std.sync.Channel.new<()>(1)
     let cancel = stop.sink()
     let updates = Updates { priority: e.priority.share(), console: e.console, out: e.output.share(), sid: sid.clone(), budget }
-    let jobs = job_pool(.None, std.sys.Env.vars(), .Some(move stop), .Some(move updates), .Some(Inspectors { budget: e.permits.share() }))
+    let jobs = job_pool(.None, notebook_env(e.defaults.login), .Some(move stop), .Some(move updates), .Some(Inspectors { budget: e.permits.share() }))
     jobs.home = e.defaults.home.clone()
     if lane.pool is .Some(pool) { release_slots(std.mem.replace(mut jobs.slots, share_slots(pool.slots))) }
     let task = TurnTask { http_pool: share_plan_pool(e.http_pool), lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),

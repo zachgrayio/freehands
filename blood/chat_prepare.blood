@@ -14,7 +14,7 @@ priv fn prepare_chat(mut e: Dispatcher, mut s: Chat, move r: Route, move action:
     std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, std.sys.Clock,
 } fails { std.sys.IoError } {
     let changing = action is .Change
-    let step = Verification.Prepare { modes: r, env: std.sys.Env.vars(), changing }
+    let step = Verification.Prepare { modes: r, env: notebook_env(e.defaults.login), changing }
     start_check(mut e, move step)?
     s.preparing = .Some(action)
     s.notice = ""

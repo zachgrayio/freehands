@@ -147,11 +147,11 @@ priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTot
     "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
 }
 
-priv fn exec_turn(o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str, mut peer: Peering) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys,
+priv fn exec_turn(login: Vec<(str,str)>, o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str, mut peer: Peering) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
     let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
-    let jobs = job_pool(.Some(move watch), std.sys.Env.vars())
+    let jobs = job_pool(.Some(move watch), notebook_env(login))
     defer close_jobs(move jobs)
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut peer, Peering {})))
     defer close_peer(std.mem.replace(mut peer, std.mem.replace(mut jobs.peering, Peering {})))
@@ -403,6 +403,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
         std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
         o.tool = row.code_mode.clone() ?? ""
     }
+    let login = notebook_login()
     let modes = if options.gui { Route { auto: true } } else { route(o, cfg, registry(home)?)? }
     if options.command != .Tui && modes.auto {
         let stop = std.sync.Channel.new<()>(1)
@@ -411,7 +412,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
         defer std.sync.Receiver.release(move receiver)
         let scratch = std.os.temp_dir(std.sys.temp_dir(), "check") ?? fail provider_error("Temporary probe directory unavailable")
         defer { let _ = (try std.sys.Fs.remove_tree(scratch)).ok() }
-        modes = prepare_route(move modes, scratch, std.sys.Env.vars(), false, receiver)?
+        modes = prepare_route(move modes, scratch, notebook_env(login), false, receiver)?
     }
     modes.peered = o.peer
     if o.parallel_reads is .None {
@@ -432,10 +433,10 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
         o.checkout = .Some(add_checkout(home, cwd, name, options.base)?)
         cfg = config(home)? // Includes the trust decision copied by worktree add.
     }
-    if options.command == .Acp { provide { std.sys.SystemStdio } { return serve_editor(home, o, endpoint, cfg, modes)? } }
+    if options.command == .Acp { provide { std.sys.SystemStdio } { return serve_editor(login, home, o, endpoint, cfg, modes)? } }
     if options.gui {
         o.tool = launch_tool
-        let defaults = EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }
+        let defaults = EditorDefaults { login, home: home.clone(), options: o, endpoint, modes, cfg }
         return run_desktop(move defaults, cwd, options, resume)?
     }
     let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
@@ -443,7 +444,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
     if options.command == .Tui {
         if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }
         o.tool = launch_tool // A resumed session is not a launch override.
-        return run_chat(EditorDefaults { home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?
+        return run_chat(EditorDefaults { login, home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?
     }
     if !o.sync && o.prompt == "-" {
         let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
@@ -451,7 +452,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
     }
     if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
     let cwd = std.sys.Fs.resolve(".")?
-    let context = solo_context(modes, home, cwd, cfg)?
+    let context = solo_context(modes, home, cwd, cfg, login)?
     let id = std.Uuid.v4() ?? fail provider_error("session UUID")
     let policy = model_policy(o.model, cfg)?
     let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?
@@ -482,7 +483,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { WarningLog, freehand
         if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
     }
     let outcome: Result<u8, std.sys.IoError> = try {
-        .Ok(exec_turn(o, policy, budget, endpoint, modes, mut r, context, mut peer)?)
+        .Ok(exec_turn(login, o, policy, budget, endpoint, modes, mut r, context, mut peer)?)
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
         ModelError.StreamEnd { reason, count } => .Err(provider_error(end_message(reason, count)))

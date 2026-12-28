@@ -56,12 +56,12 @@ priv fn parse_drafts(move task: DraftTask) needs { std.sys.Fs, std.sys.Random, s
     }
 }
 
-priv fn new_drafts(move output: std.sync.Sink<TurnEvent>) -> Option<DraftService> needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+priv fn new_drafts(login: Vec<(str,str)>, move output: std.sync.Sink<TurnEvent>) -> Option<DraftService> needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
     let root = std.os.temp_dir(std.sys.temp_dir(), "drafts") ?? { std.sync.Sink.release(move output); return .None }
     let changed = std.sync.Channel.new<()>(1)
     let signal = changed.sink()
     let latest = std.sync.Shared.new_mutex<Option<DraftCheck>>(.None)
-    let task = DraftTask { root: root.clone(), env: std.sys.Env.vars(), latest: latest.share(), changed: move changed, output: move output }
+    let task = DraftTask { root: root.clone(), env: notebook_env(login), latest: latest.share(), changed: move changed, output: move output }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, parse_drafts) {
         .Ok(thread) => .Some(DraftService { latest: move latest, thread: move thread, changed: move signal })
         .Err(error) => {
@@ -99,7 +99,7 @@ priv fn schedule_draft(mut e: Dispatcher, code: str, mode: Plugin, open: bool) -
     if active && code.len() > 32768 { diagnostic = "Draft check unavailable" }
     let service = e.drafts.take() ?? {
         if !active { return (.None, diagnostic) }
-        new_drafts(e.output.share()) ?? { diagnostic = "Draft check unavailable"; return (.None, diagnostic) }
+        new_drafts(e.defaults.login, e.output.share()) ?? { diagnostic = "Draft check unavailable"; return (.None, diagnostic) }
     }
     defer {
         let old = std.mem.replace(mut e.drafts, .Some(move service))

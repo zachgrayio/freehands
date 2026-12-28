@@ -1,0 +1,66 @@
+/// shell/notebook/login.rs. Probe once per host, never in an inspect worker or
+/// inside a workspace. Keep only the allowlisted suffix, not profile output.
+namespace freehands
+
+priv fn tool_keys() -> Vec<str> { ["PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "JAVA_HOME", "GOPATH"] }
+
+priv fn login_values(text: str) -> Vec<(str,str)> {
+    let keys = tool_keys()
+    let fields = text.split("\0")
+    if fields.len() < keys.len()+2 || !fields[fields.len()-1].is_empty() { return [] }
+    let first = fields.len()-keys.len()-1
+    let pairs: Vec<(str,str)> = []
+    for i in 0..keys.len() {
+        let value = fields[first+i]
+        if !value.is_empty() { pairs.push((keys[i].clone(), value.clone())) }
+    }
+    pairs
+}
+
+priv fn login_probe(vars: Vec<(str,str)>) -> Option<std.sys.Command> {
+    let env: Vec<str> = []
+    let home = ""
+    for (key,value) in vars {
+        if key == "BASH_ENV" { continue }
+        if (key == "VIRTUAL_ENV" || key == "CONDA_PREFIX") && !value.is_empty() { return .None }
+        if key == "FREEHANDS_NOTEBOOK_LOGIN" && value == "0" { return .None }
+        if key == "HOME" { home = value.clone() }
+        env.push("$key=$value")
+    }
+    if !home.starts_with("/") { return .None }
+    let cmd = std.sys.command("/bin/bash")
+    cmd.cwd = home
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 3_000_000_000
+    cmd.args = ["-lc", r#"builtin printf '\0'; for key do builtin printf '%s\0' "${!key-}"; done"#, "freehands"]
+    for key in tool_keys() { cmd.args.push(key.clone()) }
+    .Some(move cmd)
+}
+
+priv fn notebook_login() -> Vec<(str,str)> needs { std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Windows { return [] }
+    let cmd = login_probe(std.sys.Env.vars()) ?? return []
+    let out = std.sys.run_bytes(cmd, 1 << 20) ?? return []
+    if out.truncated || out.timed_out || out.status != (.Code { code: 0 }) { return [] }
+    login_values(out.stdout.into_str() ?? return [])
+}
+
+priv fn notebook_env(login: Vec<(str,str)>) -> Vec<(str,str)> needs { std.sys.Env } {
+    let env = std.sys.Env.vars()
+    for (name,value) in login {
+        env.retain(|pair| pair.0 != name)
+        env.push((name.clone(),value.clone()))
+    }
+    env
+}
+
+priv fn notebook_has(login: Vec<(str,str)>, command: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for (key,value) in login {
+        if key != "PATH" { continue }
+        for dir in value.split(":") {
+            if dir.starts_with("/") && std.sys.which(child_path(dir,command),.BinaryOnly) is .Some(_) { return true }
+        }
+        return false
+    }
+    std.sys.which(command,.AllowScripts) is .Some(_)
+}
