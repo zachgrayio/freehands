@@ -198,3 +198,34 @@ test "disconnect after a grant without a submitted writer retires and invalidate
         assert !alone(prepare(again)?.0)
     }
 }
+
+
+test "a blocking peer listener wakes the local poller, coalesces hints and joins before port teardown" {
+    if !(std.os.target() is .MacOs) {
+        provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+            let home = exchange_home()?
+            defer { let _ = try std.sys.Fs.remove_tree(home) }
+            let ep = endpoint(home,home,repeated(1),std.sys.Env.vars())?
+            defer drop_endpoint(move ep)
+            let _ = poll_hints(ep.wake)?
+            let poll = std.sys.Poll.open()?
+            defer { let _ = try std.sys.Poll.close(mut poll) }
+            let local = poll.waker(std.sys.Token { raw: 2 })?
+            defer std.sys.Waker.release(move local)
+            let state = peer_wait(ep.wake,mut poll) ?? fail IpcError.Unavailable
+            defer stop_peer_wait(.Some(move state),ep.wake)
+            let events: Vec<std.sys.PollEvent> = []
+            signal(ep.wake,ep.peer,CLAIMED)?
+            signal(ep.wake,ep.peer,BUS)?
+            let a = false
+            let b = false
+            while !a || !b {
+                let _ = std.sys.Poll.wait(mut poll,mut events,.None)?
+                assert !state.thread.is_finished()
+                let h = take_hints(state)
+                a = a || h.changed
+                b = b || h.incoming
+            }
+        }
+    }
+}

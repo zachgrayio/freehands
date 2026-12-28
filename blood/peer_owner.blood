@@ -1,5 +1,6 @@
-/// src/peer/roster/gate/worker.rs. Exactly one thread owns all middleware
-/// handles of a session. Neither transport loans nor locks cross this boundary.
+/// src/peer/roster/gate/worker.rs. The owner alone operates on the
+/// roster and ports. A Windows listener task delivers only coalesced hints.
+/// Neither transport loans nor locks cross this boundary.
 namespace freehands.peer
 
 priv enum Request {
@@ -101,10 +102,10 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
     }
 }
 
-priv fn service_endpoint(mut ep: Endpoint, mut next: u64) needs {
+priv fn service_endpoint(mut ep: Endpoint, mut next: u64, relay: Option<PeerWait>) needs {
     WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random,
 } fails { Invalid, IpcError, WireError, std.sys.IoError } {
-    let hints = poll_hints(ep.wake)?
+    let hints = if relay is .Some(r) { take_hints(r) } else { poll_hints(ep.wake)? }
     let now = std.sys.Clock.now()
     let due = now >= next
     if !due && !hints.changed && !hints.incoming { return }
@@ -221,12 +222,18 @@ priv fn run_owner(move t: OwnerTask) needs { std.sys.Poll, Iox, WriterSys, std.s
         shown = ep.view.clone()
         let _ = watch.try_send(shown.clone())
     }
+    let relay: Option<PeerWait> = if std.os.target() is .Windows { peer_wait(ep.wake,mut t.poll) } else { .None }
+    defer stop_peer_wait(move relay,ep.wake)
     if t.replies.send(.Done) is .Err { return }
     let next = 0u64
     let events: Vec<std.sys.PollEvent> = []
     let registered = watch_peer(ep.wake,mut t.poll)
     loop {
-        let served: Option<()> = try service_endpoint(mut ep, mut next)
+        if relay is .Some(r) && r.thread.is_finished() {
+            stop_peer_wait(relay.take(),ep.wake)
+            next = 0 // A listener failure needs a fresh authoritative scan.
+        }
+        let served: Option<()> = try service_endpoint(mut ep, mut next,relay)
         if served is .None {
             ep.peer.uncertain = true
             next = std.sys.Clock.now().saturating_add(100_000_000)
@@ -242,7 +249,7 @@ priv fn run_owner(move t: OwnerTask) needs { std.sys.Poll, Iox, WriterSys, std.s
             .Err(.Closed) => break
             .Err(.Empty) => {
                 let ns = next.saturating_sub(std.sys.Clock.now())
-                if !registered { ns = std.num.min(ns,50_000_000) }
+                if !registered && relay is .None { ns = std.num.min(ns,50_000_000) }
                 if t.watch is .Some(_) && (shown != ep.view || t.timeline && revision != ep.history.seq) { ns = std.num.min(ns,20_000_000) }
                 if (try std.sys.Poll.wait(mut t.poll,mut events,.Some(ns))) is .Err(_) { registered = false }
             }
