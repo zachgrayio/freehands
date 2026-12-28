@@ -39,6 +39,29 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         desk_rebuild(mut d, false)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
         assert d.tabs.is_empty_linear() && hit_chrome(w.chrome,246.0,192.0) == .Some(.Add {cwd: "/work"})
+        // Right click a folder. The desktop rail and header must remain
+        // present; the popup owns pointer events, including over chat.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let right = ui.engine.HostEvent { kind,mods: 0x10000,a: 150*16,b: 192*16,t_ns: 1 }
+            assert window_input(sh,wake.waker(),mut w,mut scene,mut d,right) is .Redraw
+        }
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        assert w.chrome.showing && hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
+        assert d.nav.menu is .Some(m) && m.visible && m.buttons[0].x == 155.0 && m.buttons[0].y == 197.0
+        // A mismatched release must never act on another row.
+        for (kind,y) in [(ui.engine.EV_DOWN,212i32),(ui.engine.EV_UP,246i32)] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: y*16,t_ns: 1 }
+            let _ = window_input(sh,wake.waker(),mut w,mut scene,mut d,click)
+        }
+        assert d.nav.menu is .Some(m) && m.form is .None && d.tabs.is_empty_linear()
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: 246*16,t_ns: 1 }
+            let _ = window_input(sh,wake.waker(),mut w,mut scene,mut d,click)
+        }
+        assert d.nav.menu is .Some(m) && m.form == .Some(.Worktree) && !m.visible
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        let outside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN,mods: 0,a: 10*16,b: 10*16,t_ns: 1 }
+        assert window_input(sh,wake.waker(),mut w,mut scene,mut d,outside) is .Redraw && d.nav.menu is .None
         // The plus must not launch anything on press or release. The popup
         // keeps the reviewed folder through background catalog refreshes.
         for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
@@ -115,9 +138,11 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         let _ = desk_drain(mut d)
         assert d.tabs.view_linear()[background].panel.app.chat.branch == "live"
         assert d.tabs.view_linear()[foreground].panel.app.chat.branch == "" && d.tabs.view_linear()[foreground].panel.app.chat.draft.is_empty()
-        // Escape at trust retires only this panel. The first still owns the worksheet.
+        // Closing the active tab returns to the chooser, not a different
+        // session. Explicit refocus restores its worksheet and draft.
         assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
-        assert d.selected == .Some(1) && d.tabs.len_linear() == 1 && d.tabs.view_linear()[0].panel.app.chat.worksheet is .Some(_)
+        assert d.selected is .None && d.nav.browsing && d.tabs.len_linear() == 1 && d.tabs.view_linear()[0].panel.app.chat.worksheet is .Some(_)
+        desk_focus(mut d, 1)
         assert window_input(sh, wake.waker(), mut w, mut scene, mut d, key) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.worksheet is .None && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
     }

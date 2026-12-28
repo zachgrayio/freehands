@@ -49,6 +49,7 @@ priv fn drain_helpers() needs { DrainSys, std.sys.ProcSys, std.sys.Fs, std.sys.C
     signal_helpers(pid, 15)
     let status = std.sys.SpawnStatus { value: 0 }
     loop {
+        if !std.os.linux() && std.sys.Clock.now() >= end { fail gap("Worker helper did not exit") }
         let child = try { std.sys.ProcSys.wait(-1, mut status, std.sys.WNOHANG)? } catch {
             std.os.Errno { code } if code == std.os.ECHILD => return
             std.os.Errno { code } if code == std.os.EINTR => continue

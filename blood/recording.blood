@@ -8,6 +8,7 @@ priv linear struct Recording {
     priv dir: str
     priv meta: Meta
     priv resumed: bool = false
+    priv snapshot_timeouts: u64 = 0
 }
 
 priv fn close_recording(move r: Recording) needs { std.sys.Fs } {

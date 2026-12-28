@@ -306,3 +306,23 @@ test "live parallel commands tick inside cached headers and leave descriptions o
     assert composer_phase(s,5_000_000_099,"https://api.example/v1") == "Thinking"
     assert composer_phase(s,5_000_000_100,"https://api.example/v1") == "Waiting for api.example…"
 }
+
+test "notebook shell command positions and Blood calls keep their lexer colors" {
+    for (mode,code,name) in [("Bash","git status | head -3","git"),("Blood","let text = read(\"notes\")","read")] {
+        let feed = ChatFeed {}
+        feed_start(mut feed,"cell",mode,"Test",code)
+        feed.cells[0].expanded = true
+        let rows: Vec<str> = []
+        feed_layout(mut feed,true,80,mut rows)
+        let found = false
+        for style in feed.styles {
+            let at = 0u64
+            for span in style.spans {
+                if span.ink.tone == .Function && rows[style.row][at..span.end] == name { found = true }
+                at = span.end
+            }
+        }
+        assert found
+    }
+    assert syntax_label("rust,no_run") == "rust" && syntax_label("mermaid title=Example") == "mermaid"
+}

@@ -9,7 +9,7 @@ priv fn regular_text(mut db: git.object.Store, commit: str, path: str) -> (git.O
     (id, mode)
 }
 
-priv fn inverse_edits(parent: str, mut db: git.object.Store, e: Evidence, end: str, path: str) -> (git.Oid, u32) needs {
+priv fn inverse_edits(repo: Snapshots, mut db: git.object.Store, e: Evidence, end: str, path: str) -> (git.Oid, u32) needs {
     std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { git.Error, std.sys.IoError } {
     let owner = (e.ownership.get_view_str(path) ?? fail provider_error("Missing ownership")).as_str() ?? ""
@@ -25,7 +25,7 @@ priv fn inverse_edits(parent: str, mut db: git.object.Store, e: Evidence, end: s
         let new = regular_text(mut db, i.after, path)?
         if old.1 != recorded.1 || new.1 != recorded.1 { fail provider_error("File mode changed") }
         if result == new { result = old }
-        else { result = reverse_merge(parent, mut db, .Some(result), .Some(new), .Some(old))? ?? fail provider_error("Cannot separate overlapping edits") }
+        else { result = reverse_merge(repo, mut db, .Some(result), .Some(new), .Some(old))? ?? fail provider_error("Cannot separate overlapping edits") }
     }
     if result == recorded { fail provider_error("No verified edits to undo") }
     result
@@ -38,12 +38,12 @@ priv fn partial_plan(repo: Snapshots, owner: str, row: PeerCheckpoint, path: str
     let e = row.evidence ?? fail provider_error("Missing edit evidence")
     if !e.partial.contains(path) { fail provider_error("No verified partial restore for this path") }
     restore_overlap([row.clone()], [path.clone()], scan_peers(repo, owner, .Some(row.time))?)?
-    let inverse = inverse_edits(repo.dir, mut db, e, end, path)?
+    let inverse = inverse_edits(repo, mut db, e, end, path)?
     let now = snapshot_commit(repo, "before selective undo")?
     let current = regular_text(mut db, now, path)?
     let recorded = regular_text(mut db, end, path)?
     if current.1 != inverse.1 { fail provider_error("File mode changed") }
-    let result = reverse_merge(repo.dir, mut db, .Some(current), .Some(recorded), .Some(inverse))? ?? fail provider_error("File changed in the same places. Nothing was restored.")
+    let result = reverse_merge(repo, mut db, .Some(current), .Some(recorded), .Some(inverse))? ?? fail provider_error("File changed in the same places. Nothing was restored.")
     if result == current { fail provider_error("File already restored") }
     let step = FileStep { path: path.clone(), before: .Some(current), after: .Some(result) }
     (UndoPlan { now, start: row.commit.clone(), label: row.label.clone(), steps: [step], kept: [path.clone()] }, inverse)

@@ -1,5 +1,5 @@
 /// A Git disclosure stores just its label and two private IDs. Keep the
-/// actual diff off both the journal and the UI thread until first expansion.
+/// actual diff off both the journal and the UI thread until visible.
 namespace freehands
 
 priv fn git_patch(repo: Snapshots, update: GitUpdate) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -15,18 +15,27 @@ priv fn feed_git(mut feed: ChatFeed, update: GitUpdate) {
         files: [FileFold { heading: "Loading Git changes…" }] })
 }
 
-priv fn request_git_patch(mut e: Dispatcher, mut s: Chat, index: u64) needs {
-    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.os.Libc,
+/// An unloaded Git update occupies six rows. Only request visible disclosures,
+/// one at a time; the completion drives another frame. No disk I/O in paint.
+priv fn request_git_preview(mut e: Dispatcher, mut s: Chat, first: u64, last: u64) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } {
-    let update = s.feed.diffs[index].update ?? return
-    let dir = child_path(child_path(e.defaults.home, "sessions"), s.sid)
-    let repo = workspace_snapshots(s.cwd, dir, std.sys.Env.vars()) ?? {
-        s.feed.diffs[index].files[0].heading = "Saved Git changes unavailable"
+    for (row,index) in s.feed.patches.pending {
+        if row >= last { break }
+        if row+6 <= first { continue }
+        if s.feed.diffs[index].loading is .Some(_) { return }
+        let update = s.feed.diffs[index].update ?? continue
+        let repo = s.git_store ?? {
+            s.feed.diffs[index].files[0].heading = "Saved Git changes unavailable"
+            s.feed.diffs[index].update = .None
+            s.feed.reflow = true
+            continue
+        }
+        let request = ReadPage.Git { index, repo: repo.clone(), update: update.clone() }
+        let id = request_page(mut e, move request) ?? return
+        s.feed.diffs[index].loading = .Some(id)
         return
     }
-    let request = ReadPage.Git { index, repo, update: update.clone() }
-    let id = request_page(mut e, move request) ?? { s.notice = "History reader busy"; s.feed.diffs[index].expanded = false; return }
-    s.feed.diffs[index].loading = .Some(id)
 }
 
 priv fn complete_git_patch(mut feed: ChatFeed, id: u64, index: u64, text: str) {
@@ -35,7 +44,6 @@ priv fn complete_git_patch(mut feed: ChatFeed, id: u64, index: u64, text: str) {
     let next = parse_diff(title, text, true, false, Map.new())
     if next.files.is_empty() { next.files.push(FileFold { heading: "Saved Git changes unavailable" }) }
     next.git = true
-    next.expanded = feed.diffs[index].expanded
     feed.reflow = true
     feed.diffs[index] = move next
 }

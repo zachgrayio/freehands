@@ -43,7 +43,7 @@ priv fn update_property(dir: str, key: str, label: str) needs { std.sys.Fs } fai
         for i in 0..keys.len() {
             if keys[i] != key { next.push(keys[i], values[i]) }
         }
-        let text = label.trim()
+        let text = if key == "cwd" { label.clone() } else { label.trim() }
         if text.is_empty() { fail std.sys.io(.Invalid, "Expected a title") }
         next.push(key, .Str { value: text })
         let updated = std.json.encode(next.finish())
@@ -57,7 +57,7 @@ priv fn update_property(dir: str, key: str, label: str) needs { std.sys.Fs } fai
 priv fn rename_session(home: str, selected: Meta, label: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let root = std.path.join(home, "sessions")
     let lock = if std.os.target() is .Windows {
-        let gate = acquire(std.path.join(home, "sessions.lock"), .SharedNonBlocking)?
+        let gate = acquire(std.path.join(home, "sessions.lock"), .Shared)?
         defer release(move gate)
         claim(root, selected)?
     } else { claim(root, selected)? }
@@ -73,13 +73,14 @@ priv fn remove_session(home: str, selected: Meta, nonce: std.Uuid, purge: bool =
     let trash = std.path.join(home, "trash")
     std.sys.Fs.make_dir_all(trash)?
     if std.sys.Fs.lstat(trash)?.kind != .Dir { fail std.sys.io(.Invalid, trash) }
-    let dest = std.path.join(trash, nonce.text())
+    let dest = std.path.join(trash, selected.id)
+    if std.sys.Fs.exists(dest)? { dest.push("-${nonce.text()}") }
     match try std.sys.Fs.lstat(dest) {
         .Err(e) => if e.kind != .NotFound { fail e }
         .Ok(_) => fail std.sys.io(.Exists, dest)
     }
     if std.os.target() is .Windows {
-        let gate = acquire(std.path.join(home, "sessions.lock"), .ExclusiveNonBlocking)?
+        let gate = acquire(std.path.join(home, "sessions.lock"), .Exclusive)?
         defer release(move gate)
         release(claim(root, selected)?)
         std.sys.Fs.rename(dir, dest)?

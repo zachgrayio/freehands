@@ -179,6 +179,7 @@ priv fn project_objects(root: str) -> str needs { std.sys.Fs } fails { std.sys.I
 priv fn rebind_store(store: str, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let path = git_location(root)?
     let cmd = std.sys.command("git")
+    cmd.env = .Some(git_environment())
     cmd.args = ["config", "--file", child_path(store, "config"), "core.worktree", path]
     cmd.timeout_ns = 30_000_000_000
     if std.sys.run_bytes(cmd, 4096)?.status != (.Code { code: 0 }) { fail provider_error("Cannot rebind legacy snapshot store") }

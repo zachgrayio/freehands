@@ -86,6 +86,9 @@ priv fn parse_inline(mut parser: md.Inlines, text: [u8], cell: bool, emit: md.In
 
 priv fn syntax_label(label: str) -> str {
     let hint = label.trim().lower()
+    for i in 0..hint.len() {
+        if hint.byte(i) == ',' || hint.byte(i) == ' ' || hint.byte(i) == '\t' { hint = hint[0..i].clone(); break }
+    }
     match hint {
         "starlark" => "python"
         "ocaml" | "clojure" | "" => "generic"
@@ -95,15 +98,14 @@ priv fn syntax_label(label: str) -> str {
 }
 
 priv fn code_markdown(mut b: Body, code: str, label: str) {
-    let lexer = syntax.start(syntax_label(label))
-    let tokens: Vec<syntax.Span> = []
-    let first = true
-    for line in code.split("\n") {
-        if !first { ink_text(mut b, "\n") }
-        first = false
-        syntax.lex_line(mut lexer, line, mut tokens)
-        for token in tokens { ink_text(mut b, line[token.start..token.end], Ink { tone: token.tone, fenced: true }) }
+    let layout = CodeLayout {}
+    syntax_runs(mut layout,code,label)
+    let at = 0u64
+    for run in layout.runs {
+        ink_text(mut b,code[at..run.end],Ink { tone: run.tone, fenced: true })
+        at = run.end
     }
+    if at < code.len() { ink_text(mut b,code[at..code.len()],Ink { tone: .Property, fenced: true }) }
 }
 
 /// Measure rendered cells rather than source bytes. Keep an expansion bound:
@@ -226,7 +228,7 @@ priv fn markdown_body(source: str, starts: Vec<u64> = []) -> Body {
                 .Para { text, .. } => inline_markdown(mut b, mut parser, text.slice(batch.text), false)
                 .Rule => ink_text(mut b, "────────", Ink { tone: .Comment })
                 .Code { info, text } => {
-                    let label = md_clean(info.slice(batch.text)).trim()
+                    let label = syntax_label(md_clean(info.slice(batch.text)))
                     let start = b.text.len()
                     code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), label)
                     // CommonMark also emits a block at EOF for an open fence.
@@ -357,7 +359,10 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
     let fg = match ink.tone {
         .Info => t.title.foreground
         .Comment => t.quiet.foreground
-        .Keyword | .Type | .Function => t.accent.foreground
+        .Keyword | .Type => t.accent.foreground
+        .Function => t.ok.foreground
+        .Operator => t.warn.foreground
+        .Punctuation => t.quiet.foreground
         .StringLit | .Addition => t.ok.foreground
         .Number | .Constant => t.warn.foreground
         .Deletion => t.danger.foreground

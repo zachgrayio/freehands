@@ -111,14 +111,27 @@ priv fn finish_checkpoint(move turn: SnapshotTurn) -> FinishedCheckpoint needs {
 /// journal stay on the turn thread until it has joined this task.
 priv struct StartSnapshot { priv repo: Snapshots, priv dir: str, priv id: str, priv prompt: str }
 
-priv fn prepare_snapshot(move task: StartSnapshot) -> Option<SnapshotTurn> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
-    let StartSnapshot { repo, dir, id, prompt } = move task
-    (try begin_snapshot(move repo, dir, id, prompt)).ok()
+priv fn accept_snapshot(mut jobs: Jobs, move result: Result<SnapshotTurn, std.sys.IoError>) {
+    match move result {
+        .Ok(turn) => { jobs.snapshot_timeouts = 0; jobs.checkpoint = .Some(move turn) }
+        .Err(e) => {
+            if e.kind == .TimedOut || e.kind == .WouldBlock { jobs.snapshot_timeouts += 1 }
+            warn_snapshot(jobs)
+        }
+    }
 }
 
-priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+priv fn prepare_snapshot(move task: StartSnapshot) -> Result<SnapshotTurn, std.sys.IoError> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let StartSnapshot { repo, dir, id, prompt } = move task
+    try begin_snapshot(move repo, dir, id, prompt)
+}
+
+priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str, background: bool = true) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    jobs.snapshot_timeouts = r.snapshot_timeouts
+    if jobs.snapshot_timeouts >= 2 { warn_snapshot(jobs); return }
     let repo = snapshots(r, jobs.env) ?? { warn_snapshot(jobs); return }
     let task = StartSnapshot { repo: move repo, dir: r.dir.clone(), id: r.meta.id.clone(), prompt: prompt.clone() }
+    if !background { accept_snapshot(mut jobs, prepare_snapshot(move task)); return }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, prepare_snapshot) {
         .Ok(t) => {
             let old = std.mem.replace(mut jobs.starting, .Some(move t))
@@ -126,8 +139,7 @@ priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str) needs { std.sys.
         }
         .Err(err) => {
             let std.sys.Thread.SpawnError { arg, .. } = move err
-            jobs.checkpoint = prepare_snapshot(move arg)
-            if jobs.checkpoint is .None { warn_snapshot(jobs) }
+            accept_snapshot(mut jobs, prepare_snapshot(move arg))
         }
     }
 }
@@ -136,8 +148,7 @@ priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str) needs { std.sys.
 /// The first tool must see the finished checkpoint or the snapshot warning.
 priv fn await_snapshot(mut jobs: Jobs) {
     if move jobs.starting.take() is .Some(t) {
-        jobs.checkpoint = std.sys.Thread.join(move t)
-        if jobs.checkpoint is .None { warn_snapshot(jobs) }
+        accept_snapshot(mut jobs, std.sys.Thread.join(move t))
     }
 }
 

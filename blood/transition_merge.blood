@@ -20,7 +20,7 @@ priv fn expected_merge(repo: Snapshots, mut db: git.object.Store, mut project: g
         let blob = project.read_blob(version.0)?
         if db.write_blob(blob.view_of())? != version.0 { fail conflict }
     }
-    let merged = reverse_merge(repo.dir, mut db, ours, ancestor, theirs)? ?? fail conflict
+    let merged = reverse_merge(repo, mut db, ours, ancestor, theirs)? ?? fail conflict
     .Some((merged.0, if a.1 == b.1 { c.1 } else { a.1 }))
 }
 

@@ -76,7 +76,7 @@ priv fn stop_reason(reason: str) -> Result<str, RpcError> {
 }
 
 priv fn return_peer(mut lane: Lane, mut jobs: Jobs) needs { std.sys.Clock, std.sys.Fs } {
-    if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, true) }
+    if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, true) }
     let _ = try publish_session(mut jobs.peering, lane.record.meta, lane.prefix, "idle")
     close_peer(std.mem.replace(mut lane.peering, std.mem.replace(mut jobs.peering, Peering {})))
 }
@@ -91,9 +91,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
     if prompt.direct is .Some(request) {
         jobs.next = lane.books.next_job
-        if snapshots(lane.record, jobs.env) is .Some(repo) {
-            jobs.checkpoint = (try start_checkpoint(move repo, lane.record, "User REPL")).ok()
-        }
+        arm_snapshot(mut jobs, lane.record, "User REPL", false)
+        lane.record.snapshot_timeouts = jobs.snapshot_timeouts
         let result: Option<i32> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
         lane.books.next_job = jobs.next
         finish_notebooks(mut lane.books, defaults.modes)
@@ -111,10 +110,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         let _ = output.send(.Finished { error, stopped, final_text: "", updates: [], patch: InlineDiff {} })
         return lane
     }
-    if console { arm_snapshot(mut jobs, lane.record, prompt.text) }
-    else if snapshots(lane.record, jobs.env) is .Some(repo) {
-        jobs.checkpoint = (try start_checkpoint(move repo, lane.record, prompt.text)).ok()
-    }
+    arm_snapshot(mut jobs, lane.record, prompt.text, console)
     if !console && defaults.notices && jobs.checkpoint is .None {
         notice(output, lane.record.meta.id, "Snapshots unavailable", "File changes cannot be verified for this turn.")
     }
@@ -138,6 +134,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     finish_notebooks(mut lane.books, defaults.modes)
     let stopped = stopping(jobs)
     await_snapshot(mut jobs)
+    lane.record.snapshot_timeouts = jobs.snapshot_timeouts
     let checkpoint = jobs.checkpoint.take()
     return_peer(mut lane, mut jobs)
     close_jobs(move jobs)

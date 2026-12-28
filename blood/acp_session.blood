@@ -35,7 +35,7 @@ priv fn acquire_editor(home: str, selected: Meta) -> std.os.Fd needs { std.sys.F
     loop {
         let result = try {
             if std.os.target() is .Windows {
-                let gate = acquire(std.path.join(home, "sessions.lock"), .SharedNonBlocking)?
+                let gate = acquire(std.path.join(home, "sessions.lock"), .Shared)?
                 defer release(move gate)
                 claim(root, selected)?
             } else { claim(root, selected)? }

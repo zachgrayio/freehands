@@ -63,3 +63,11 @@ test "read-only boundaries have distinct commits; tracked modifications and dele
         assert snapshot_git(p.repo, ["rev-list", "--count", "HEAD"])?.trim() == "4"
     }
 }
+
+test "retry only transient private staging errors" {
+    assert vanished_during_add("add", "fatal: unable to stat 'case1/adapter0.sh.new': No such file or directory")
+    assert vanished_during_add("add", "error: open(\"temp\"): No such file or directory\nfatal: adding files failed")
+    assert !vanished_during_add("commit", "fatal: unable to stat 'temp': No such file or directory")
+    assert !vanished_during_add("add", "fatal: unable to stat 'locked': Permission denied")
+    assert !vanished_during_add("add", "fatal: Unable to create 'index.lock': File exists")
+}

@@ -50,15 +50,20 @@ priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc } {
 
 priv fn write_editor(move task: EditorWriter) needs { std.sys.Stdio } {
     let EditorWriter { lines, progress } = move task
-    defer std.sync.Sink.release(move progress)
+    write_frames(move lines, .Some(move progress))
+}
+
+priv fn write_frames(move lines: std.sync.Channel<TurnEvent>, move progress: Option<std.sync.Sink<()>>) needs { std.sys.Stdio } {
+    defer { if move progress is .Some(s) { std.sync.Sink.release(move s) } }
     defer std.sync.Channel.release(move lines)
     defer lines.close()
     loop {
         let event = lines.recv() ?? break
         if event is .Frame { line } {
-            if progress.send(()) is .Err(_) { break }
+            if progress is .Some(s) && s.send(()) is .Err(_) { break }
             let written = std.sys.Stdio.write_out_or_broken_pipe(line) ?? false
-            if progress.send(()) is .Err(_) || !written { break }
+            if progress is .Some(s) && s.send(()) is .Err(_) { break }
+            if !written { break }
         }
     }
 }

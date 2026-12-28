@@ -15,6 +15,7 @@ priv fn stop_task(move w: ChatTask) {
 }
 
 priv struct Chat {
+    priv git_store: Option<Snapshots> = .None
     priv images: bool = true
     priv theme: str = DEFAULT_THEME
     priv frame: ChatFrame = ChatFrame {}
@@ -226,6 +227,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     cancel_discovery(mut e)
     s.models.clear()
     s.sid = lane.record.meta.id.clone()
+    s.git_store = snapshots(lane.record, std.sys.Env.vars())
     s.outcome = .Idle
     follow_branch(mut e, mut s)
     index_checkout(mut e, mut s)
@@ -612,7 +614,6 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         }
         if select_undo(mut s, action) { return .Redraw }
         if feed_input(mut s.feed, action) {
-            if s.feed.load.take() is .Some(index) { request_git_patch(mut e, mut s, index) }
             return .Redraw
         }
     }

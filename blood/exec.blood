@@ -72,7 +72,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
         .Run { index, cell, seconds } => {
             let p = modes.modes[index]
             let batch = read is .Some(_)
-            errdefer { if !batch && jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, user) } }
+            errdefer { if !batch && jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, user) } }
             if !batch {
                 if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
                 if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell, command_only(modes))? }
@@ -113,7 +113,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             if !batch {
                 let unrestricted = user || jobs.peering.client is .None || !jobs.peering.advertise
                 let capture = verify_interval(mut jobs, before, cell.editing, unrestricted)
-                finish_cell(mut jobs.peering, capture, user)?
+                finish_cell(mut jobs, capture, user)?
                 row.edits = capture.edits
                 patch = capture.patch
             }

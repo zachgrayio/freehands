@@ -75,7 +75,15 @@ priv fn workspace_snapshots(root: str, session: str, vars: Vec<(str, str)>) -> O
     .Some(Snapshots { root: root.clone(), sessions, dir, env, mode: snapshot_case(root) })
 }
 
-priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn vanished_during_add(operation: str, stderr: str) -> bool {
+    if operation != "add" { return false }
+    for line in stderr.split("\n") {
+        if (line.contains("unable to stat '") || line.contains("open(\"")) && line.trim().ends_with(": No such file or directory") { return true }
+    }
+    false
+}
+
+priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = s.root.clone()
     cmd.timeout_ns = 30_000_000_000
@@ -94,8 +102,22 @@ priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str 
         cmd.args.push(s.root.clone())
     }
     for arg in args { cmd.args.push(arg.clone()) }
+    // Only clean a lock absent before this private invocation, after
+    // run_bytes has killed and reaped its child. Never touch project locks.
+    let lock = child_path(s.dir, "index.lock")
+    let staging = private && (args[0] == "add" || args[0] == "commit" || args[0] == "update-index")
+    let fresh = staging && (try std.sys.Fs.lstat(lock)) is .Err(err) && err.kind == .NotFound
     let out = std.sys.run_bytes(cmd, 64 << 20)?
-    if out.timed_out { fail std.sys.io(.TimedOut, "git") }
+    if out.timed_out {
+        if fresh {
+            if std.os.target() is .Windows { std.sys.Fs.remove_exclusive(lock) ?? () }
+            else { std.sys.Fs.remove(lock) ?? () }
+        }
+        fail std.sys.io(.TimedOut, "git")
+    }
+    if private && !out.truncated && out.status != (.Code { code: 0 }) && args[0] == "add" && vanished_during_add(args[0], std.text.from_utf8_lossy(out.stderr.view_of())) {
+        fail std.sys.io(.NotFound, "git add: vanished")
+    }
     if out.truncated || out.status != (.Code { code: 0 }) { fail std.sys.io(.Invalid, "git ${args[0]}") }
     out.stdout.into_str() ?? fail std.sys.io(.Invalid, "Git output")
 }
@@ -174,7 +196,19 @@ priv fn literal_ignore(name: str) -> str {
     literal
 }
 
-priv fn snapshot_commit(s: Snapshots, label: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+priv fn snapshot_commit(s: Snapshots, label: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // A concurrent writer can replace a temp file between enumeration and
+    // staging. Never replay a commit (its success may already be durable).
+    for delay in [10_000_000u64, 30_000_000, 90_000_000] {
+        try { return commit_once(s, label)? } catch {
+            std.sys.IoError { kind: .NotFound, path } if path == "git add: vanished" => std.sys.Clock.sleep(std.time.Duration { ns: delay.to_i64() })
+            _ => ?
+        }
+    }
+    commit_once(s, label)?
+}
+
+priv fn commit_once(s: Snapshots, label: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let others = snapshot_git(s, ["ls-files", "--others", "--exclude-standard", "-z"])?
     let args: Vec<str> = ["add", "-A", "--", "."]
     let big = ""

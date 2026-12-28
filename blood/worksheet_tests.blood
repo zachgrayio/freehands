@@ -214,7 +214,7 @@ test "syntax rows: reflow across wide characters keeps quoted text in one lexica
     assert layout.rows.len() == 2 && layout.runs == runs
     let last = layout.rows[1]
     assert source[last.first..last.last] == "from data"
-    assert layout.runs[last.run].tone == .Type
+    assert layout.runs[last.run].tone == .Keyword
 }
 
 test "chat dock: sort a thousand bindings once, move only visible labels and anchor hit boxes after scrolling" {

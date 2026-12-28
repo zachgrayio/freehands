@@ -113,7 +113,20 @@ priv fn load_document(root: str, name: str) -> Option<Body> needs { std.sys.Fs, 
     let ext = if (try name.rfind(".")).ok() is .Some(i) { name[i+1..name.len()].lower() } else { "" }
     if ext == "md" || ext == "markdown" || ext == "mdx" { return .Some(markdown_body(text)) }
     let source = Body {}
-    let lexer = syntax.start(syntax_label(ext))
+    let filename = std.path.file_name(name) ?? ""
+    let hint = match filename {
+        "Makefile" | "Dockerfile" => "bash"
+        "BUILD" | "WORKSPACE" | "BUILD.bazel" | "MODULE.bazel" => "starlark"
+        _ => ext
+    }
+    if text.starts_with("#!") {
+        let first = text[0..text.floor_char_boundary(std.bytes.find_byte(text,0,std.num.min(text.len(),256u64),'\n'))]
+        if first.contains("python") { hint = "python" }
+        else if first.contains("node") { hint = "javascript" }
+        else if first.contains("sh") { hint = "bash" }
+    }
+    let lexer = syntax.start(syntax_label(hint))
+    let offset = 0u64
     let tokens: Vec<syntax.Span> = []
     let n = 0u64
     let clean = terminal.sanitize(text.replace("\t", "    "))
@@ -122,7 +135,10 @@ priv fn load_document(root: str, name: str) -> Option<Body> needs { std.sys.Fs, 
         if n > 0 { ink_text(mut source, "\n") }
         n += 1
         ink_text(mut source, "$n  ", Ink { tone: .Comment })
+        offset += line.len()+1
+        if offset > 128*1024 || line.len() >= 16384 { ink_text(mut source,line); continue }
         syntax.lex_line(mut lexer, line, mut tokens)
+        if hint == "bash" || hint == "sh" { shell_commands(line,mut tokens) }
         for token in tokens { ink_text(mut source, line[token.start..token.end], Ink { tone: token.tone }) }
     }
     .Some(move source)

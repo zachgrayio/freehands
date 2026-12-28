@@ -96,11 +96,11 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let cols = window_extent(w.width, metrics.width)
     let rows = window_extent(w.height, metrics.height)
     w.rail = if desk.nav.cleanup is .Some(_) { cols } else if w.sidebar.folded && !desk.nav.browsing { 0u16 } else { rail_width(cols, desk.nav.browsing, w.sidebar.width, metrics.width) }
-    let old_rail = desk.nav.menu is .Some(_) || desk.nav.cleanup is .Some(_)
+    let cleanup = desk.nav.cleanup is .Some(_)
     let c = std.mem.replace(mut w.chrome, Chrome {})
     c.hits.clear()
-    c.showing = !old_rail
-    c.rail = if w.rail == 0 { 0.0f32 } else if w.rail == cols { w.width } else if old_rail { w.rail.to_f32()*metrics.width } else { std.num.min(w.sidebar.width,w.width-50.0*metrics.width) }
+    c.showing = !cleanup
+    c.rail = if w.rail == 0 { 0.0f32 } else if w.rail == cols { w.width } else if cleanup { w.rail.to_f32()*metrics.width } else { std.num.min(w.sidebar.width,w.width-50.0*metrics.width) }
     c.pad = if w.width-c.rail > 640.0 { 8.0f32 } else { 0.0f32 }
     c.top = if desk.selected is .Some(_) { 104.0f32 } else { 64.0f32 }
     let right = if w.rail == cols { 0u16 } else { window_extent(w.width-c.rail-c.pad*2.0,metrics.width) }
@@ -129,11 +129,18 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let frame = ChromeFrame {}
     slab(mut frame,0.0,0.0,w.width,w.height,colors[0])
     shell_header(mut c,mut frame,desk,w.width,theme,colors)
-    if !old_rail { shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors) }
-    let popup = if c.add is .Some(_) { add_popover(mut c,w.height,colors) } else { theme_popover(mut c,w.width,w.height,theme,colors) }
+    if !cleanup { shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors) }
+    let popup = if desk.nav.menu.take() is .Some(menu) {
+        let overlay = context_popover(mut menu,w.width,w.height,colors)
+        desk.nav.menu = .Some(move menu)
+        overlay
+    } else if c.add is .Some(_) { add_popover(mut c,w.height,colors) } else { theme_popover(mut c,w.width,w.height,theme,colors) }
     w.chrome = move c
-    if w.rail != 0 && old_rail {
-        rail.paint_with_canvas(now, |mut v| { draw_nav(mut desk.nav, desk.selected, theme, mut v) }, |_, _, mut _| {})
+    if w.rail != 0 && cleanup {
+        if desk.nav.cleanup.take() is .Some(plan) {
+            rail.paint_with_canvas(now, |mut v| { draw_cleanup(mut plan,appearance(theme,.Truecolor),mut v) }, |_, _, mut _| {})
+            desk.nav.cleanup = .Some(move plan)
+        }
     }
     let inline: Vec<TexturePlacement> = []
     let placement: Option<TexturePlacement> = .None
@@ -172,7 +179,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let top = w.chrome.top
     let width = w.width
     let height = w.height
-    let expanded = w.chrome.popup
+    let expanded = w.chrome.popup || desk.nav.menu is .Some(_)
     let icons = w.icons.view_of()
     metrics.underlay = !inline.is_empty()
     scene.invalidate()
@@ -180,7 +187,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
         view.stack("window",ui.Box.fixed(width,height)) { mut view =>
             draw_chrome(mut view,frame)
             view.row("panes",ui.Box.fill()) { mut view =>
-                if old_rail && left > 0.0 { tui.gpu.draw(mut view,"sessions",rail.grid,metrics) }
+                if cleanup && left > 0.0 { tui.gpu.draw(mut view,"sessions",rail.grid,metrics) }
                 else if left > 0.0 { view.spacer("workspaces",.Fixed { pt: left },.Fill) }
                 if right > 0 {
                     if margin > 0.0 { view.spacer("inset",.Fixed { pt: margin },.Fill) }
@@ -226,7 +233,13 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, wake: terminal
             .Request { op, target, value } => {
                 d.nav.error = ""
                 if op == .New || op == .Worktree {
-                    let path = if op == .New { target.cwd.clone() } else { add_checkout(d.defaults.home, target.cwd, value, .None)? }
+                    let path = if op == .New { target.cwd.clone() } else {
+                        let branch = if value.is_empty() {
+                            let uuid = (std.Uuid.v4() ?? fail provider_error("Worktree UUID")).text()
+                            "freehands/${uuid[0..8]}"
+                        } else { value }
+                        add_checkout(d.defaults.home,target.cwd,branch,.None)?
+                    }
                     desk_open(mut d, path, .None, false, false, false, wake, window)?
                 } else if op == .RemoveTree || op == .Clear || op == .Erase {
                     review_window_cleanup(mut d, target.cwd, op)?
@@ -262,11 +275,6 @@ priv fn window_dispatch(sh: ui.Window, wake: terminal.Waker, mut d: WindowDesk, 
         return .Redraw
     }
     if d.nav.menu is .Some(_) {
-        if event is .Mouse { col, kind, .. } && col >= offset.to_u32() {
-            if kind != terminal.MOUSE_PRESS { return .None }
-            d.nav.menu = .None
-            return .Redraw
-        }
         let effect = window_menu_input(mut d.nav, event, rx)
         return desk_action(mut d, move effect, wake, sh.waker())
     }
@@ -357,7 +365,7 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
     if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
-    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None; close_popup(mut w.chrome) }
+    if ev.kind == ui.engine.EV_BLUR { w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
         let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
@@ -368,6 +376,10 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }
         if w.chrome.popup { close_popup(mut w.chrome) }
+        if d.nav.menu.take() is .Some(m) {
+            m.visible = false; m.pressed = .None; m.buttons.clear(); m.bounds = .None
+            d.nav.menu = .Some(move m)
+        }
         w.width = width; w.height = height
         w.advance = 0.0
         let empty = 0u8
@@ -411,6 +423,10 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
         let x = w.pointer.x
         let y = w.pointer.y
         let left = w.chrome.rail
+        if d.nav.menu is .Some(_) {
+            let action = context_pointer(mut d.nav,x,y,kind,button,input is .Cancel)
+            return desk_action(mut d,move action,wake,sh.waker())
+        }
         if !w.chrome.showing && x < left { return window_dispatch(sh, wake, mut d, move event, b"", w.rail) }
         let hover = hit_chrome(w.chrome,x,y)
         if !w.chrome.popup && left < w.width && rail_drag(mut w.sidebar,left,x,kind,button) {
@@ -442,6 +458,11 @@ priv fn window_input(sh: ui.Window, wake: terminal.Waker, mut w: ChatWindow, mut
                 return .Redraw
             }
             let action = chrome_input(mut w.chrome,mut d,move pressed,button == 2)
+            if d.nav.menu.take() is .Some(menu) {
+                menu.anchor = .Some((x,y))
+                d.nav.menu = .Some(move menu)
+                w.chrome.hover = .None
+            }
             return desk_action(mut d,move action,wake,sh.waker())
         }
         if w.chrome.pressed is .Some(_) || w.chrome.popup { return .None }

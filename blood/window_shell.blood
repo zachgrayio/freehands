@@ -124,6 +124,7 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
     }
     while nav.top > 0 && required < available {
         let row = nav.rows[nav.top-1]
+        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.is_empty() { nav.top -= 1; continue }
         let delta = if row.folder { 58.0f32 } else { 32.0f32 }
         if required+delta > available { break }
         required += delta
@@ -138,7 +139,7 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
         let height = if row.folder { 58.0f32 } else { 32.0f32 }
         if y+height > h-56.0 { break }
         count += 1
-        let hover = nav.cursor == i && nav.browsing && !nav.filter.is_empty()
+        let hover = nav.cursor == i && nav.browsing && nav.menu is .None
         if row.folder {
             chrome_button(mut c,mut f,.Folder { cwd: row.entry.cwd.clone() },8.0,y,w-55.0,52.0,colors[4])
             chrome_button(mut c,mut f,.Add { cwd: row.entry.cwd.clone() },w-40.0,y,32.0,30.0,colors[4])
@@ -150,7 +151,9 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
             glyph(mut f,36.0,y+5.0,limit,ui.tokens.fit(single(row.label),std.num.max(1.0,limit/8.0).to_u64(),.Right),colors[3],14.0,ui.FACE_BOLD)
             if n > 0 { glyph(mut f,w-91.0,y+6.0,56.0,"$n active",SESSION_GREEN,12.0,ui.FACE_BOLD) }
             glyph(mut f,w-29.0,y+4.0,16.0,"+",colors[3],16.0,ui.FACE_BOLD)
-            glyph(mut f,32.0,y+33.0,w-48.0,ui.tokens.fit(single(row.detail),((w-55.0)/6.4).to_u64(),.Left),colors[4],11.5)
+            let prefix = if row.removable { "Empty worktree · " } else if row.detail.starts_with("Leftover folder · ") { "Leftover folder · " } else { "" }
+            let room = ((w-55.0)/6.4).to_u64().saturating_sub(std.text.str_width(prefix))
+            glyph(mut f,32.0,y+33.0,w-48.0,"$prefix${ui.tokens.fit(single(row.entry.cwd),room,.Left)}",colors[4],11.5)
         } else {
             let on = selected is .Some(id) && row.entry.live == .Some(id)
             slab(mut f,23.0,y-2.0,1.0,height,colors[2])
@@ -160,7 +163,9 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
             slab(mut f,43.0,y+10.0,8.0,6.0,colors[1],1.0)
             slab(mut f,42.0,y+16.0,1.0,3.0,colors[3])
             let caption = if row.entry.title.is_empty() { "New session" } else { single(row.entry.title) }
-            glyph(mut f,61.0,y+5.0,w-122.0,ui.tokens.fit(caption,digits,.Right),colors[3])
+            let badge = if row.entry.elsewhere { 54.0f32 } else { 0.0f32 }
+            glyph(mut f,61.0,y+5.0,w-122.0-badge,ui.tokens.fit(caption,digits.saturating_sub(7*(if row.entry.elsewhere { 1u64 } else { 0u64 })),.Right),colors[3])
+            if row.entry.elsewhere { glyph(mut f,w-97.0,y+6.0,80.0,"Elsewhere",colors[4],12.0) }
             if row.entry.live is .Some(_) { slab(mut f,w-52.0,y+9.0,10.0,10.0,SESSION_GREEN,5.0) }
         }
         y += height
@@ -312,6 +317,7 @@ priv fn chrome_input(mut c: Chrome,mut d: WindowDesk,move hit: ChromeAction,menu
                 close_popup(mut c)
                 for row in d.nav.rows {
                     if !row.folder || row.entry.cwd != cwd { continue }
+                    if (try c.hidden.index_of(cwd)) is .Ok(i) { let _ = try c.hidden.remove(i) }
                     if !worktree { return .New { cwd } }
                     d.nav.browsing = true
                     d.nav.error = ""

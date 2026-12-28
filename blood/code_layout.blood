@@ -10,11 +10,31 @@ priv struct CodeLayout {
     priv width: u64 = 0
 }
 
+// Preserve the lexer's token classes. In particular a Blood function call
+// must not be collapsed into the same color as its arguments and delimiters.
 priv fn code_tone(tone: syntax.Tone) -> syntax.Tone {
-    match tone {
-        .Keyword => .Type
-        .Number | .Constant | .StringLit | .Comment => tone
-        _ => .Property
+    match tone { .Plain | .Space => .Property, _ => tone }
+}
+
+/// Shell lexers use Variable for both commands and unquoted arguments.
+/// Promote only words in command position; leave quoted text and comments
+/// alone, even when they contain pipelines or control operators.
+priv fn shell_commands(line: str, mut tokens: Vec<syntax.Span>) {
+    let command = true
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.tone == .Space { continue }
+        let word = line[token.start..token.end]
+        if token.tone == .Operator || token.tone == .Punctuation {
+            if word.contains("|") || word.contains(";") || word.contains("&") || word.ends_with("(") { command = true }
+        } else if token.tone == .Keyword {
+            command = word == "then" || word == "do" || word == "if" || word == "else" || word == "while"
+        } else {
+            if command && token.tone == .Variable && (token.end == line.len() || line.byte(token.end) != '=') {
+                tokens[i].tone = .Function
+            }
+            command = false
+        }
     }
 }
 
@@ -27,7 +47,8 @@ priv fn code_run(mut layout: CodeLayout, end: u64, tone: syntax.Tone) {
 /// Use the same source limits as ui/shared/syntax.rs. The remainder is
 /// still navigable and copyable, but does not allocate a token per byte.
 priv fn syntax_runs(mut layout: CodeLayout, text: str, language: str) {
-    let lexer = syntax.start(syntax_label(language))
+    let label = syntax_label(language)
+    let lexer = syntax.start(label)
     let tokens: Vec<syntax.Span> = []
     let offset = 0u64
     while offset < text.len() && offset <= 128*1024 {
@@ -36,6 +57,7 @@ priv fn syntax_runs(mut layout: CodeLayout, text: str, language: str) {
         if stop-offset > 16384 || stop-offset == 16384 && stop < text.len() { break }
         let line = text[offset..stop]
         syntax.lex_line(mut lexer,line,mut tokens)
+        if label == "bash" || label == "sh" || label == "shell" { shell_commands(line,mut tokens) }
         for token in tokens {
             let end = offset+token.end
             let quoted = token.tone == .StringLit || language == "json" && token.tone == .Property

@@ -196,13 +196,12 @@ priv fn report_changes(mut p: Peering, capture: CommandDiff) needs { std.sys.Fs,
     }
 }
 
-priv fn finish_cell(mut p: Peering, capture: CommandDiff, user: bool) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
-    if p.client is .None { return }
-    report_changes(mut p, capture)?
-    if user { skip_user_changes(mut p.box) }
-    else if (try check_outbox(mut p.box)).ok() is .Some(.Some(text)) { p.plan = text.clone() }
-    p.phase = "running"
-    publish_status(p)?
+priv fn finish_cell(mut jobs: Jobs, capture: CommandDiff, user: bool) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
+    if jobs.peering.client is .None { return }
+    report_changes(mut jobs.peering, capture)?
+    if user { skip_user_changes(mut jobs.peering.box) } else { reload_outbox(mut jobs)? }
+    jobs.peering.phase = "running"
+    publish_status(jobs.peering)?
 }
 
 /// peer::restore reserves against a fresh observation, before the Git lock.

@@ -168,6 +168,7 @@ priv struct PatchSlice {
     priv tone: syntax.Tone
 }
 priv struct PatchWindow {
+    priv pending: Vec<(u64,u64)> = []
     priv slices: Vec<PatchSlice> = []
     priv first: u64 = 0
     priv end: u64 = 0
@@ -252,9 +253,12 @@ priv fn patch_body(file: FileFold, preview: bool, hit: FeedHit, width: u64, edge
     }
     if file.expanded || more {
         let b = patch_rail(edge,inline)
-        let label = if file.expanded { "   ▴ Collapse" } else { "   ▸ Show more" }
-        ink_text(mut b,ui.tokens.fit(label,width-8,.Right),Ink { tone: .Type, button: true })
-        hits.push(FeedHit { row: rows.len(), index: hit.index, action: hit.action.clone() })
+        let label = ui.tokens.fit(if file.expanded { "▴ Collapse" } else { "▸ Show more" }, width-11,.Right)
+        ink_text(mut b,"   ")
+        ink_text(mut b,label,Ink { tone: .Type, button: true })
+        if hit.action is .File { file: k } {
+            hits.push(FeedHit { row: rows.len(), index: hit.index, action: .FileButton { file: k, length: std.text.str_width(label) } })
+        }
         patch_row(move b,width,edge,inline,mut rows,mut styles)
     }
 }
@@ -275,7 +279,8 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
     let files = n-notices
     let extra = (if files > 0 { files } else { notices }).saturating_sub(3)
     let grouped = diff.git || (!diff.inline && n > 3)
-    let toggle = extra > 0 || diff.git
+    let toggle = extra > 0
+    if diff.update is .Some(_) { window.pending.push((rows.len(),index)) }
     let count = if diff.inline { files } else { files.saturating_sub(rejected) }
     let number = "${file_count(count)} · "
     let totals = "+${diff.plus} −${diff.minus}"
@@ -326,7 +331,6 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
     patch_row(move gap,width,edge,diff.inline,mut rows,mut styles)
     let seen = 0u64
     for i in 0..n {
-        if diff.git && !diff.expanded { break }
         let file = diff.files[i]
         let edge = patch_edge(diff.peer,file.rejected)
         let b = patch_rail(edge,diff.inline)
@@ -352,7 +356,7 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
             let cells = std.text.str_width("+$plus −$minus ")
             if room >= cells+std.num.min(name.len(),20u64)+5 { size = cells }
         }
-        ink_text(mut b,grid_fit(name,room-3-size,false))
+        ink_text(mut b,grid_fit(name,room-3-size,false),if diff.git { Ink { tone: .Addition,tinted: true } } else { Ink {} })
         if size > 0 && counts is .Some((plus,minus)) { patch_counts(mut b,plus,minus); ink_text(mut b," ") }
         if !label.is_empty() && inner >= 18 {
             let col = width-1-label.len()
@@ -372,7 +376,8 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
         let length = std.text.str_width(label)
         if length < inner {
             hits.push(FeedHit { row: rows.len(),index,action: .DiffButton { length,collapse: extra == 0 } })
-            ink_text(mut foot," $label",Ink { tone: .Type,button: true })
+            ink_text(mut foot," ")
+            ink_text(mut foot,label,Ink { tone: .Type,button: true })
         }
     }
     patch_row(move foot,width,edge,diff.inline,mut rows,mut styles)

@@ -185,11 +185,11 @@ priv fn batch(mut host: Host, args: Vec<Vec<str>>, formatted: bool) -> str needs
             if result is .Ok(r) {
                 record_launch(mut host, cmds[i], r.pid)
                 total += r.out.len
+                if total > text_limit { fail gap("Parallel commands exceed 16 MiB combined output") }
                 if formatted {
                     let nl = if r.out.is_empty() || r.out.ends_with("\n") { "" } else { "\n" }
                     results.push("[${at+i+1}: exit ${r.code}]\n${r.out}$nl")
                 } else {
-                    if total > text_limit { fail gap("parallel_capture exceeds 16 MiB combined output") }
                     results.push("[${r.code},${std.json.encode(r.out)}]")
                 }
             }

@@ -4,7 +4,6 @@ priv struct WindowNav {
     priv preferences: Option<Preferences> = .None
     priv processes: ProcessPage = ProcessPage {}
     priv columns: u64 = 0
-    priv links: Vec<NavButton> = []
     priv active: ChatPage = .Chat
     priv cleanup: Option<Cleanup> = .None
     priv menu: Option<WindowMenu> = .None
@@ -23,61 +22,6 @@ priv fn nav_reveal(mut nav: WindowNav) {
     // Row 0 is the heading; the last rows always contain status and keys.
     let first = nav.cursor.saturating_sub(nav.page - 1)
     nav.top = std.num.min(nav.cursor, std.num.max(first, std.num.min(nav.top, nav.rows.len().saturating_sub(nav.page))))
-}
-
-priv fn draw_nav(mut nav: WindowNav, selected: Option<u64>, theme: str, mut v: tui.View<TurnEvent>) {
-    let t = appearance(theme, v.color_depth())
-    if nav.cleanup.take() is .Some(p) {
-        draw_cleanup(mut p, t, mut v)
-        nav.cleanup = .Some(p)
-        return
-    }
-    if nav.menu.take() is .Some(m) {
-        draw_window_menu(mut m, t, mut v)
-        nav.menu = .Some(m)
-        return
-    }
-    let width = v.width().to_u64()
-    let height = v.height().to_u64()
-    nav.links = if selected is .Some(id) { nav_buttons(width, height, id) } else { [] }
-    let bottom = if nav.links.is_empty() { height } else { nav.links[0].y }
-    nav.page = std.num.max(1u64, bottom.saturating_sub(5))
-    nav_reveal(mut nav)
-    v.col(width: .Fill, height: .Fill, background: t.raised) { mut v =>
-        v.text("  WORKSPACES", foreground: t.accent.foreground, bold: true)
-        let filter = if nav.filter.is_empty() { "Filter sessions" } else { nav.filter.text() }
-        let prompt = ui.tokens.fit(filter, width.saturating_sub(5), .Left)
-        v.text_untrusted("  / $prompt", foreground: if nav.browsing { t.text.foreground } else { t.quiet.foreground })
-        for i in nav.top..std.num.min(nav.rows.len(), nav.top + nav.page) {
-            let row = nav.rows[i]
-            let active = row.action is .Focus { id } && selected == .Some(id)
-            let focused = if nav.browsing { i == nav.cursor } else { active }
-            let mark = if focused { "›" } else { " " }
-            let prefix = if row.folder { "$mark + " } else { "$mark   " }
-            let label = ui.tokens.fit(row.label, width.saturating_sub(5), .Right)
-            if !focused && (row.folder || row.working) {
-                v.text_untrusted("$prefix$label", foreground: if row.working { t.accent.foreground } else { t.title.foreground }, bold: true)
-            } else { v.text_untrusted("$prefix$label", selection(t, focused)) }
-        }
-        v.spacer(.Fill, .Fill)
-        if !nav.error.is_empty() { v.text_untrusted(ui.tokens.fit(nav.error, width.saturating_sub(1), .Right), foreground: t.warn.foreground) }
-        else if nav.cursor < nav.rows.len() { v.text_untrusted(ui.tokens.fit(nav.rows[nav.cursor].detail, width.saturating_sub(1), .Left), foreground: t.quiet.foreground) }
-        let keys = if nav.browsing && !nav.catalog.leftovers.is_empty() {
-            if nav.leftovers { "  F7 Hide leftover folders" } else { "  F7 Show leftover folders" }
-        } else { "  F8 Workspaces · F9 Refresh" }
-        v.text(keys, foreground: t.quiet.foreground)
-        v.text("  F10 Actions · Ctrl+N New", foreground: t.quiet.foreground)
-        for y in bottom..height {
-            v.row(width: .Fill) { mut v =>
-                for b in nav.links {
-                    if b.y != y { continue }
-                    let style = selection(t, b.page == nav.active)
-                    style.width = .Fixed { cells: b.title.len().to_u16() }
-                    v.text(b.title, style)
-                }
-            }
-        }
-    }
 }
 
 priv fn draw_welcome(error: str, theme: str, mut v: tui.View<TurnEvent>) {
@@ -101,13 +45,6 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
             return .Stay
         }
         if kind != terminal.MOUSE_PRESS || button != 0 && button != 2 { return .Stay }
-        if button == 0 && ev is .Mouse { col, .. } {
-            for b in nav.links {
-                if row.to_u64() == b.y && col.to_u64() >= b.x && col.to_u64() < b.x + b.title.len() && selected == .Some(b.id) {
-                    return .View { id: b.id, page: b.page }
-                }
-            }
-        }
         if row == 1 { nav.browsing = true; return .Stay }
         let index = row.to_u64().saturating_sub(2) + nav.top
         if row < 2 || index >= nav.rows.len() || index >= nav.top + nav.page { return .Stay }
@@ -142,32 +79,4 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
         nav_reveal(mut nav)
     }
     .Stay
-}
-
-priv struct NavButton {
-    priv x: u64
-    priv y: u64
-    priv title: str
-    priv id: u64
-    priv page: ChatPage
-}
-
-/// Keep view buttons separate from the scrollable list. Record their session
-/// with the rendered bounds, not whichever tab happens to own the next event.
-priv fn nav_buttons(width: u64, height: u64, id: u64) -> Vec<NavButton> {
-    if height < 14 || width < 15 { return [] }
-    let buttons: Vec<NavButton> = []
-    let pages: Vec<(ChatPage,str)> = [(.Chat,"Chat"), (.Peers,"Peers"), (.Context,"Context"), (.Edits,"Edits"), (.Trace,"Trace"),
-        (.Notebook,"Notebook"), (.Processes,"Processes"), (.Settings,"Settings"), (.Theme,"Theme")]
-    let x = 0u64
-    let line = 0u64
-    for (page, label) in pages {
-        let title = " $label "
-        if x + title.len() > width { x = 0; line += 1 }
-        buttons.push(NavButton { x, y: line, title: title.clone(), id, page })
-        x += title.len()
-    }
-    if line + 9 > height { return [] }
-    for i in 0..buttons.len() { buttons[i].y += height - line - 1 }
-    buttons
 }

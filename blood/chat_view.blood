@@ -337,6 +337,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
         else { feed_viewport(mut s.feed, rows.len(), height) }
     if !searching && s.notebook { live_headers(mut s.feed, width, first, last, v.now(), screen, mut rows) }
+    if !searching { request_git_preview(mut e,mut s,first,last) }
     show_patch_rows(mut s.feed,width,first,last,mut rows)
     let range = s.feed.highlight ?? (first,last)
     let before = std.num.min(height,range.0.saturating_sub(first))

@@ -28,7 +28,7 @@ priv struct FeedCell {
     priv source_all: bool = false
     priv result_all: bool = false
 }
-priv enum Disclosure { Processes, Grid(GridHit), Patch, DiffButton { length: u64, collapse: bool }, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, Tasks, Cell, Classic, Source, Result }
+priv enum Disclosure { Processes, Grid(GridHit), Patch, DiffButton { length: u64, collapse: bool }, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, FileButton { file: u64, length: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
     priv stream: MarkdownStream = MarkdownStream {}
@@ -38,7 +38,6 @@ priv struct ChatFeed {
     priv diffs: Vec<FeedDiff> = []
     priv patches: PatchWindow = PatchWindow {}
     priv reveal_patch: Option<(u64,u64)> = .None
-    priv load: Option<u64> = .None
     priv styles: Vec<StyledRow> = []
     priv project: ProjectLinks = ProjectLinks {}
     priv dirty_messages: Vec<u64> = []
@@ -611,11 +610,9 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                         for k in 0..f.diffs[i].files.len() { f.diffs[i].files[k].expanded = false }
                     } else { f.diffs[i].expanded = !f.diffs[i].expanded }
                 }
-                .Patch => {
-                    f.diffs[i].expanded = !f.diffs[i].expanded
-                    if f.diffs[i].expanded && f.diffs[i].update is .Some(_) && f.diffs[i].loading is .None { f.load = .Some(i) }
-                }
-                .File { file } => {
+                .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
+                .File { file } | .FileButton { file, .. } => {
+                    if hit.action is .FileButton { length, .. } && (col < 9 || col.to_u64() >= 9+length) { continue }
                     f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
                     if f.diffs[i].files[file].expanded { f.reveal_patch = .Some((i,file)) }
                 }

@@ -128,3 +128,14 @@ test "a dialog does not authorize a replacement folder with the same name" {
         assert (try verify_pinned(pin, path)) is .Err
     }
 }
+
+test "cwd preserves significant spaces and trash retains the session ID" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        update_property("/home/sessions/$FIRST", "cwd", "/repo ")?
+        let selected = inventory("/home", .None)?[0].clone()
+        assert selected.cwd == "/repo "
+        remove_session("/home", selected, std.Uuid.parse(SECOND)?, false)?
+        assert std.sys.Fs.exists("/home/trash/$FIRST/session.json")?
+    }
+}

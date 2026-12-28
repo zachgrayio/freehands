@@ -83,6 +83,19 @@ priv fn cancel_reads(move running: Vec<RunningRead>) {
     for run in move running { let _ = join_read(move run) }
 }
 
+/// The shared boundary proves a change, not who made it. Show names, never
+/// contents or a speculative per-command undo action for unclaimed writes.
+priv fn read_wave_notice(paths: Vec<str>) -> str {
+    let text = "Workspace changed during a parallel read batch"
+    for i in 0..std.num.min(3u64, paths.len()) {
+        text.push(if i == 0 { ": " } else { ", " })
+        text.push(preview_chars(single(paths[i]), 96))
+    }
+    if paths.len() > 3 { text.push(" and ${paths.len()-3} more") }
+    text.push(" · authorship unverified")
+    text
+}
+
 /// One grant covers all adjacent inspections. Even on cancellation, join
 /// every worker before capturing the final tree. Changes belong to the
 /// interval, never to an individual tool, and grant no restore actions.
@@ -91,17 +104,17 @@ priv fn run_inspections(pending: Vec<Dispatch>, first: u64, end: u64, commands: 
     rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, CensusSys, std.sys.Random, std.sys.Threads,
     std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    errdefer { if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs.peering, CommandDiff {}, false) } }
+    errdefer { if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, false) } }
     if pending[first] is .Run { cell, .. } {
         if reserve_cell(mut jobs, r, cell, false, commands)? is .Some(text) { return (.Some(text), InlineDiff {}) }
     } else { fail ModelError.Worker }
     let before: Option<Boundary> = before_interval(mut jobs, [])
     let outcome = try inspect_wave(pending, first, end, limit, modes, r, turn, jobs, mut results)
     let capture = verify_interval(mut jobs, before, [])
-    finish_cell(mut jobs.peering, capture, false)?
+    finish_cell(mut jobs, capture, false)?
     if outcome is .Err(e) { fail e }
     if !capture.observed.is_empty() && jobs.editor is .Some(u) && u.console {
-        emit_live(u, .Line { text: "Workspace changed during a parallel read batch" })?
+        emit_live(u, .Line { text: read_wave_notice(capture.observed) })?
     }
     (.None, capture.patch)
 }

@@ -91,8 +91,7 @@ test "sidebar trash targets reviewed session across a resort and needs visible a
             let _ = nav_choose(mut nav, down, b"", .None)
             assert nav_choose(mut nav, enter, b"", .None) is .Request { op: .Delete, target, .. } && target.sid == FIRST
         } else if attempt == 1 {
-            let again = terminal.Event.Mouse { row: 6, col: 4, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 }
-            assert nav_choose(mut nav, again, b"", .None) is .Stay
+            assert context_pointer(mut nav,4.0,6.0,terminal.MOUSE_PRESS,0,false) is .Stay
         } else { assert nav_choose(mut nav, enter, b"", .None) is .Stay }
         assert nav.menu is .None
     }

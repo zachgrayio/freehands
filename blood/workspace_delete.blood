@@ -93,7 +93,7 @@ priv fn inspect_cleanup(home: str, mut deletion: Option<std.os.Fd>, root: str, f
 }
 
 priv fn clear_workspace_trust(home: str, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    let lock = acquire(child_path(home, "config.lock"), .Exclusive)?
     defer release(move lock)
     let cfg = config(home)?
     if cfg.get_view("projects") is .Some(projects) && projects is .Object { keys, values } {
@@ -119,7 +119,7 @@ priv fn claim_batch(home: str, p: Cleanup) -> TrashBatch needs { std.sys.Fs, std
     errdefer release_batch(move batch)
     let root = child_path(home, "sessions")
     let trash = child_path(home, "trash")
-    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .SharedNonBlocking)?) } else { .None }
+    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .Shared)?) } else { .None }
     defer { if move gate is .Some(fd) { release(move fd) } }
     for row in inventory(home, .None)? {
         if !in_cleanup(p, row.cwd) { continue }
@@ -138,7 +138,7 @@ priv fn claim_batch(home: str, p: Cleanup) -> TrashBatch needs { std.sys.Fs, std
 
 priv fn trash_batch(home: str, move batch: TrashBatch) needs { std.sys.Fs } fails { std.sys.IoError } {
     defer release_batch(move batch)
-    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .ExclusiveNonBlocking)?) } else { .None }
+    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .Exclusive)?) } else { .None }
     defer { if move gate is .Some(fd) { release(move fd) } }
     for i in 0..batch.paths.len() {
         let j = batch.paths.len() - 1 - i
@@ -166,13 +166,16 @@ priv fn execute_cleanup(home: str, p: Cleanup, move pin: Option<std.os.Fd>) need
                 fail provider_error("Worktree changed; confirm again")
             }
             if pin is .Some(fd) { verify_pinned(fd, p.root)? } else { fail provider_error("Missing directory identity") }
+            // A trust update must not fail after irreversible deletion.
+            // If deletion subsequently fails, the surviving folder is untrusted.
+            clear_workspace_trust(home, p.root)?
+            if pin is .Some(fd) { verify_pinned(fd, p.root)? }
             close_pin(pin.take())
             if p.linked is .Some(main) {
                 let runner = ProjectGit { writers: freehands.peer.grants(leases) ?? fail provider_error("Missing worktree reservation") }
                 remove_checkout(mut runner, home, main, p.root, false)?
             } else { std.sys.Fs.remove_tree(p.root)? }
             if std.sys.Fs.exists(p.root)? { fail provider_error("Folder still exists; histories were kept") }
-            clear_workspace_trust(home, p.root) ?? fail provider_error("Folder deleted but could not clear trust")
         }
         trash_batch(home, move batch)?
     }

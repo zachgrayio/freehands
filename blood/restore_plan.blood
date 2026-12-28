@@ -61,13 +61,13 @@ priv fn reverse_paths(mut db: git.object.Store, range: [PeerCheckpoint], only: V
 
 /// Use the same isolated git merge-file as the reference host. A conflict,
 /// binary blob, or type change never permits an automatic overwrite.
-priv fn reverse_merge(parent: str, mut db: git.object.Store, ours: Option<(git.Oid, u32)>, base: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
+priv fn reverse_merge(repo: Snapshots, mut db: git.object.Store, ours: Option<(git.Oid, u32)>, base: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
     std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError, git.Error } {
     let (_, mode) = ours ?? return .None
     if base is .None || theirs is .None { return .None }
     let id = std.Uuid.v4() ?? fail provider_error("Cannot stage merge")
-    let dir = child_path(parent, "merge-$id")
+    let dir = child_path(repo.dir, "merge-$id")
     std.sys.Fs.create_dir(dir)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
     for (name, version) in [("current", ours), ("turn-end", base), ("turn-start", theirs)] {
@@ -79,6 +79,8 @@ priv fn reverse_merge(parent: str, mut db: git.object.Store, ours: Option<(git.O
     }
     let cmd = std.sys.command("git")
     cmd.cwd = dir.clone()
+    cmd.env = .Some(repo.env.clone())
+    cmd.timeout_ns = 30_000_000_000
     cmd.args = ["merge-file", "-p", "current", "turn-end", "turn-start"]
     let out = std.sys.run_bytes(cmd, 64 << 20)?
     if out.truncated || out.timed_out { fail provider_error("Incomplete Git merge") }
@@ -100,11 +102,12 @@ priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerC
         if before == after { continue }
         if row.evidence is .Some(e) && !eligible(e, name) { fail provider_error("Cannot undo across a peer or unverified change to $name") }
         if result == after { result = before; continue }
-        if reverse_merge(repo.dir, mut db, result, after, before)? is .Some(merged) {
+        if reverse_merge(repo, mut db, result, after, before)? is .Some(merged) {
             result = .Some(merged)
             kept = true
             continue
         }
+        kept = false
         result = version_at(mut db, baseline(range[0]), name)?
         if result != current { plan.conflicts.push(name.clone()) }
         break

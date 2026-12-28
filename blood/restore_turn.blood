@@ -34,7 +34,7 @@ priv fn apply_inverse(repo: Snapshots, plan: UndoPlan, force: bool, mut db: git.
 }
 
 priv fn commit_undo(repo: Snapshots, plan: UndoPlan, path: str, at: u64, bytes: [u8], mut db: git.object.Store) -> Option<UndoRecovery> needs {
-    std.sys.Fs, std.sys.Process,
+    std.sys.Fs, std.sys.Process, std.sys.Clock,
 } fails { std.sys.IoError } {
     let recovery: Option<UndoRecovery> = .None
     if !plan.conflicts.is_empty() {

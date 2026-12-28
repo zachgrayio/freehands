@@ -93,8 +93,7 @@ priv fn desk_stop(mut d: WindowDesk, id: u64) needs { std.os.Libc, rustls.Native
     close_panel(move panel)
     if d.selected == .Some(id) {
         d.selected = .None
-        for t in d.tabs.view_linear() { d.selected = .Some(std.num.max(d.selected ?? 0, t.id)) }
-        d.nav.browsing = d.selected is .None || d.nav.menu is .Some(_) || d.nav.cleanup is .Some(_)
+        d.nav.browsing = true
     }
     desk_rebuild(mut d, true)
 }

@@ -59,7 +59,11 @@ priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers:
         let ev = row.evidence
         let owner = ev.ownership.get_cloned_str(path) ?? .Null
         let local = eligible(ev, path)
+        // An unfinished checkpoint makes ownership unfit for restore, not
+        // for attribution in the review. Never persist this display hint.
         let peer = field(owner, "Peer")
+        if peers.uncertain && ev.version == 1 && owner.as_str() == .Some("Unknown") &&
+            competing_owner(ev, mut db, start, end, path, peers) is .Peer { id } { peer = id.clone() }
         if !peer.is_empty() { diff.text.push("Peer $peer edited $path\n"); continue }
         let review = !peers.uncertain && ev.version == 1 && ev.git_base is .None && !competitor_claim(peers, path) &&
             (owner.as_str() == .Some("External") || claimed_path(ev, path))
@@ -72,7 +76,7 @@ priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers:
         }
         diff.text.push(part.text)
         if !restore || !valid_edit_path(path) { continue }
-        let partial = !local && review && part.status == "M" && (try inverse_edits(repo.dir, mut db, ev, end, path)).ok() is .Some(_)
+        let partial = !local && review && part.status == "M" && (try inverse_edits(repo, mut db, ev, end, path)).ok() is .Some(_)
         if partial { row.evidence.partial.push(path.clone()) }
         if local || partial {
             diff.actions.put("${part.status} $path", Restore { local_only: partial, turn: row.commit.clone(), before: start.clone(),

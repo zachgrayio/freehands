@@ -85,7 +85,7 @@ priv fn mcp(home: str, command: Mcp) -> u8 needs { std.sys.Env, std.sys.Stdio, s
         return 0
     }
     std.sys.Fs.make_dir_all(home)?
-    let lock = acquire(std.path.join(home, "config.lock"), .ExclusiveNonBlocking)?
+    let lock = acquire(std.path.join(home, "config.lock"), if std.os.target() is .Windows { .Exclusive } else { .ExclusiveNonBlocking })?
     defer release(move lock)
     let data = config(home)?
     let servers = data.get("mcp_servers") ?? std.json.object().finish()

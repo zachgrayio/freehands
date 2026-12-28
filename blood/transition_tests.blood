@@ -2,7 +2,7 @@
 /// staged merges, conflicts and working files. Undo runs against saved rows.
 namespace freehands
 
-priv fn project_command(p: UndoFixture, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn project_command(p: UndoFixture, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let _ = snapshot_git(p.repo, args, false)?
 }
 

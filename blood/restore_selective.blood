@@ -47,7 +47,7 @@ priv fn revised_file(repo: Snapshots, mut db: git.object.Store, a: Restore, end:
     let recorded = version_at(mut db, end, a.path)?
     let after = version_at(mut db, a.after, a.path)?
     if recorded == after { return before }
-    let merged = reverse_merge(repo.dir, mut db, recorded, after, before)? ?? fail provider_error("Cannot separate this edit from later changes in the turn")
+    let merged = reverse_merge(repo, mut db, recorded, after, before)? ?? fail provider_error("Cannot separate this edit from later changes in the turn")
     .Some(merged)
 }
 

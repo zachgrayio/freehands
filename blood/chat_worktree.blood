@@ -106,6 +106,7 @@ priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) ne
     s.relocate_failed = true
     s.recovery = .None
     s.cwd = lane.record.meta.cwd.clone()
+    s.git_store = snapshots(lane.record, std.sys.Env.vars())
     s.drawer = Drawer {}
     s.deferred.clear()
     s.sheets.clear()

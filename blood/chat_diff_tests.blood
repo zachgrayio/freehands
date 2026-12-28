@@ -43,6 +43,8 @@ test "inline patch clips at three edits and its painted link expands then collap
     assert preview.contains("1 file · +3 −1") && preview.contains("-old") && preview.contains("+two")
     assert !preview.contains("@@") && !preview.contains("+three") && rows[6].contains("▸ Show more")
     assert !feed_input(mut f,drawer_mouse(9,4,terminal.MOUSE_PRESS))
+    assert !feed_input(mut f,drawer_mouse(8,6,terminal.MOUSE_PRESS))
+    assert !feed_input(mut f,drawer_mouse(33,6,terminal.MOUSE_PRESS))
     assert feed_input(mut f,drawer_mouse(9,6,terminal.MOUSE_PRESS))
     rows.clear()
     feed_layout(mut f,true,48,mut rows)
@@ -111,4 +113,39 @@ test "long patch expands at the header and paints only newly visible rows" {
     assert feed_input(mut f,drawer_mouse(11,(hi-lo-3).to_u32(),terminal.MOUSE_PRESS))
     let closed = take_flow(mut f,true,80,20,[])
     assert closed.len() == n && f.patches.slices.is_empty()
+}
+
+test "visible Git change lists show three green files, counts and a narrowly underlined disclosure" {
+    let f = ChatFeed {}
+    feed_git(mut f, GitUpdate { title: "Git changes", before: "start", after: "end" })
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,80,mut rows)
+    assert f.patches.pending == [(0u64,0u64)]
+    let patch = ""
+    for i in 0..62 { patch.push("M src/file-$i.rs +2 -1\n-old\n+new\n+more\n") }
+    f.diffs[0].loading = .Some(42)
+    complete_git_patch(mut f,41,0,patch)
+    assert f.diffs[0].loading == .Some(42)
+    complete_git_patch(mut f,42,0,patch)
+    rows.clear()
+    feed_layout(mut f,true,80,mut rows)
+    assert rows[1].contains("62 files") && rows[5].contains("file-2.rs") && rows[6].contains("Show 59 more")
+    assert !std.text.join(rows,"\n").contains("file-3.rs") && f.patches.pending.is_empty()
+    let green = false
+    let button = false
+    for style in f.styles {
+        let start = 0u64
+        for span in style.spans {
+            if style.row == 3 && span.ink.tinted {
+                let ink = ink_style(span.ink,appearance(DEFAULT_THEME,.Truecolor))
+                green = ink.foreground == tui.Color.hex(0x74e5b1) && ink.background != tui.Color.hex(0x090204)
+            }
+            if span.ink.button { assert rows[style.row][start..span.end] == "▸ Show 59 more"; button = true }
+            start = span.end
+        }
+    }
+    assert green && button && feed_input(mut f,drawer_mouse(9,6,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,80,mut rows)
+    assert rows[64].contains("file-61.rs") && rows[65].contains("Show fewer files")
 }
