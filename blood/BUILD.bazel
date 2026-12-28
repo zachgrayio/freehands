@@ -209,14 +209,16 @@ alias(
 )
 
 # Upstream deliberately compiles a no-window stub when headers are missing.
-# Check the actual application on agents without a display.
+# Release strips the static symbol table. Check the dynamic text and X11
+# imports and the glyph shader embedded only by the real WebGPU backend.
 genrule(
     name = "desktop_link_check",
     srcs = [":host"],
     outs = ["desktop_symbols.txt"],
     cmd = """
-        $(location @llvm//tools:llvm-nm) $< >$@
-        for symbol in wgpuCreateInstance hb_shape xcb_create_window_aux_checked; do
+        LC_ALL=C grep -aFq 'fn glyph_vs(@builtin(vertex_index)' $< || { echo "Missing Linux WebGPU glyph shader" >&2; exit 1; }
+        $(location @llvm//tools:llvm-nm) --dynamic $< >$@
+        for symbol in hb_shape xcb_create_window_aux_checked; do
             grep -w "$$symbol" $@ >/dev/null || { echo "Missing Linux desktop symbol: $$symbol" >&2; exit 1; }
         done
     """,
