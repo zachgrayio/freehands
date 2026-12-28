@@ -4,13 +4,13 @@ Put the same frontier reasoning model inside two different agent harnesses and y
 
 Freehands is a **native Rust coding agent harness** built around three ideas that push against conventional JSON-tool harnesses:
 
-1. **Multi-runtime persistent code modes** instead of dozens of single-purpose JSON tools—shipping six embedded, zero-toolchain runtimes (OCaml 5.3, Starlark, V8 JavaScript, C++20 Clang ORC JIT, DuckDB SQL, and Bash) behind one framed wire protocol.
+1. **[Code modes](code-modes.md)** let the agent run code in seven bundled runtimes (Blood, C++, JavaScript, OCaml, SQL, Starlark and Bash) and optional providers such as Python. All use the same framed protocol.
 2. **Self-managed, collaborative context (SELF)** where `transcript.json` is editable on disk by both the model and you—protected by atomic crash recovery, automatic HTTP 400/422 rollback, and private bare-Git undo snapshots.
 3. **Lock-free shared-memory peering (`iceoryx2` + `rkyv`)** so concurrent sessions coordinate overlapping edits in one working tree without spawning Git worktrees.
 
-![Meet Freehands: 55.9K non-test lines across Rust core, six zero-toolchain workers, and a native wgpu desktop GUI](images/visual-guide/01-overview-card.png)
+![Four frontends share a Rust harness with seven bundled code modes, optional Python, SELF context and shared-memory peering](images/visual-guide/01-overview-card.png)
 
-Everything fits in roughly **55.9K non-test source lines** (`src/` 45.8K, `code_modes/` 6.0K, `gui/` 2.3K)—no external daemon, no Node.js or Python installation, no host C++ or OCaml SDK, and first-class support for Linux, macOS, and Windows.
+The bundled workers run without a separate Node.js or Python installation, a host C++ compiler or an OCaml SDK. [Optional modes](optional-code-modes-mise.md) install their own locked runtimes through mise on approval.
 
 Let's walk through the entire architecture from the top-level loop all the way down to OS job objects, LLVM ORC JIT memory mappers, and shared-memory blackboards.
 
@@ -128,14 +128,18 @@ The three operating systems require three very different containment designs:
 
 ---
 
-## Part 5: Inside the Six Code Mode Backends & Prelude Calls
+## Part 5: Inside the Code Mode Backends & Prelude Calls
 
-Every Freehands release bundles all seven workers (including [Blood](../code_modes/blood/README.md)) alongside `freehands` (packaged by [`tools/distribution/BUILD.bazel`](../tools/distribution/BUILD.bazel) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
+Every Freehands release bundles seven workers, including [Blood](../code_modes/blood/README.md), alongside `freehands` (packaged by [`tools/distribution/BUILD.bazel`](../tools/distribution/BUILD.bazel) and discovered via `current_exe()` in [`src/shell/plugin.rs`](../src/shell/plugin.rs)). None of them require installing OCaml, Node.js, DuckDB, or a C++ compiler.
 
-![Side-by-side matrix of the bundled Freehands code mode workers: embedded runtimes, prelude execution mechanisms, checkpoint models, capabilities, and measured -c opt warm latencies](images/visual-guide/10-six-backends-matrix.png)
+![Seven bundled workers and optional Python: runtime, prelude, notebook state and Linux startup and warm evaluation latency](images/visual-guide/10-code-modes.png)
+
+[Protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) detail the Linux measurements above. Earlier Windows timings appear in the individual runtime diagrams.
 
 A key architectural pattern across the modes is **how prelude helpers execute**:
 - **Starlark, JavaScript, and C++** share one Rust library (`freehands_code_mode::worker` in [`code_modes/protocol/src/worker.rs`](../code_modes/protocol/src/worker.rs) and [`batch.rs`](../code_modes/protocol/src/worker/batch.rs)) implementing UTF-8 file I/O (16 MiB text limit), exact single-match replacement, 4 MiB pipe capture, `freehands rg` fallback resolution, `parallel`/`parallel_capture` (waves of 8), and the `JobClient` RPC driver—all running **in-process in native Rust**.
+- **[Blood](../code_modes/blood/README.md)** runs typed bytecode. `count_matches` and `replace_once` run in [native Blood](native-blood.md), while file I/O and command execution use a Rust bridge.
+- **[Python](../code_modes/optional/python/README.md)** uses a PyO3 extension for shared Rust helpers. NumPy and Polars load on first use, and the notebook can display DataFrames and two-dimensional arrays as tables.
 - **OCaml** runs its prelude directly in OCaml bytecode (`Base` + `Shexp_process`) with `notebook_rpc` injected into the toplevel table for managed jobs.
 - **SQL** uses DuckDB's native file/table readers (`glob`, `read_csv`, `read_parquet`, `read_json`, `read_text`), and **Bash** prepends [`rg.bash`](../code_modes/protocol/rg.bash) before each fresh shell.
 
