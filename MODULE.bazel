@@ -344,22 +344,22 @@ crate.annotation(
 )
 
 # One pinned fork and release seed for the host compiler and notebook VM.
-blood_revision = "f63f336bbce64508438e7e1329617eeccfc69b79"
+blood_revision = "a5a0dd7f2169bea07bd4516a73da67325fa8ea48"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "cc5c6fc5e08445f8158cbcd8a68d7e06d8ef4662bf97228945cbabdceec415a5",
+    sha256 = "3eff3740bf58bb5521cc12bb9d99fba1fb2ca2d12fea9c060477b213a8877120",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(
     name = "blood_seed_" + platform,
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-" + asset],
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-" + asset],
     sha256 = digest,
     downloaded_file_path = asset,
 ) for platform, (asset, digest) in {
-    "linux": ("linux-x86_64.tar.gz", "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"),
-    "macos": ("macos-arm64.tar.gz", "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"),
-    "windows": ("windows-x86_64.zip", "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc"),
+    "linux": ("linux-x86_64.tar.gz", "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"),
+    "macos": ("macos-arm64.tar.gz", "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"),
+    "windows": ("windows-x86_64.zip", "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"),
 }.items()]
 
 # Only the Blood host consumes the upstream C ABI. Never put the sibling

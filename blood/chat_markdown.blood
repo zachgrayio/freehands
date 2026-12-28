@@ -346,12 +346,12 @@ priv fn wrap_media(b: Body, width: u64, mut rows: Vec<str>, mut styles: Vec<Styl
 }
 
 /// Ratatui floors each channel after blending exactly one eighth of the
-/// foreground. Color.tint rounds to nearest, visibly changing whole rows.
-priv fn patch_tint(base: tui.Color,fg: tui.Color) -> tui.Color {
-    if base.raw >> 24 != ui.tokens.COLOR_TAG_RGB || fg.raw >> 24 != ui.tokens.COLOR_TAG_RGB { return base }
-    let a = base.raw
-    let b = fg.raw
-    tui.Color.rgb((((a >> 16 & 255)*7+(b >> 16 & 255))/8).to_u8(),
+/// foreground. PackedColor.tint rounds to nearest, visibly changing whole rows.
+priv fn patch_tint(base: ui.tokens.PackedColor,fg: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
+    if base.tag() != ui.tokens.COLOR_TAG_RGB || fg.tag() != ui.tokens.COLOR_TAG_RGB { return base }
+    let a = base.raw()
+    let b = fg.raw()
+    ui.tokens.PackedColor.rgb((((a >> 16 & 255)*7+(b >> 16 & 255))/8).to_u8(),
         (((a >> 8 & 255)*7+(b >> 8 & 255))/8).to_u8(),(((a & 255)*7+(b & 255))/8).to_u8())
 }
 
@@ -370,13 +370,13 @@ priv fn ink_style(ink: Ink, t: tui.Theme) -> tui.Style {
         _ => t.text.foreground
     }
     let color = if ink.gutter { t.border } else if ink.found { t.base } else if ink.link > 0 { t.link.foreground } else { fg }
-    if ink.frozen && color.raw >> 24 == ui.tokens.COLOR_TAG_RGB {
-        let level = (((color.raw >> 16 & 255) + (color.raw >> 8 & 255) + (color.raw & 255))/3).to_u8()
-        color = tui.Color.rgb(level,level,level)
+    if ink.frozen && color.tag() == ui.tokens.COLOR_TAG_RGB {
+        let level = (((color.raw() >> 16 & 255) + (color.raw() >> 8 & 255) + (color.raw() & 255))/3).to_u8()
+        color = ui.tokens.PackedColor.rgb(level,level,level)
     }
     tui.Style {
         foreground: color,
-        background: if ink.found { t.warn.foreground } else if ink.tinted { patch_tint(t.base,fg) } else { tui.Color {} },
+        background: if ink.found { t.warn.foreground } else if ink.tinted { patch_tint(t.base,fg) } else { ui.tokens.PackedColor.default() },
         bold: ink.bold || ink.tone == .Keyword, italic: ink.italic, underline: ink.button || ink.link > 0, strike: ink.strike,
     }
 }

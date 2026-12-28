@@ -1,9 +1,9 @@
 namespace freehands
 
 test "image viewer fills viewport zooms and pans" {
-    let red = tui.Color.rgb(255,0,0)
-    let blue = tui.Color.rgb(0,0,255)
-    let bg = tui.Color.default()
+    let red = ui.tokens.PackedColor.rgb(255,0,0)
+    let blue = ui.tokens.PackedColor.rgb(0,0,255)
+    let bg = ui.tokens.PackedColor.default()
     let pixels: Vec<u8> = []
     for i in 0..20000 {
         if i%200 < 100 { pixels.push_bytes([255u8,0,0,255]) }

@@ -138,7 +138,7 @@ test "visible Git change lists show three green files, counts and a narrowly und
         for span in style.spans {
             if style.row == 3 && span.ink.tinted {
                 let ink = ink_style(span.ink,appearance(DEFAULT_THEME,.Truecolor))
-                green = ink.foreground == tui.Color.hex(0x74e5b1) && ink.background != tui.Color.hex(0x090204)
+                green = ink.foreground == ui.tokens.PackedColor.hex(0x74e5b1) && ink.background != ui.tokens.PackedColor.hex(0x090204)
             }
             if span.ink.button { assert rows[style.row][start..span.end] == "▸ Show 59 more"; button = true }
             start = span.end

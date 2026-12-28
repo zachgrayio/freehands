@@ -9,10 +9,10 @@ test "Blood defaults to phosphor red but respects existing reference theme names
         let t = appearance(name, .Truecolor)
         assert t.base != t.text.foreground && t.base != t.selected && t.base != t.quiet.foreground
         let indexed = appearance(name, .C256)
-        assert indexed.base.to_term() is .Palette && indexed.base != indexed.text.foreground
+        assert terminal.unpack_color(indexed.base.raw()) is .Palette && indexed.base != indexed.text.foreground
         assert selection(appearance(name, .Mono), true).reverse
     }
-    assert appearance("phosphor", .Truecolor).text.foreground == tui.Color.hex(0x5cff8a)
+    assert appearance("phosphor", .Truecolor).text.foreground == ui.tokens.PackedColor.hex(0x5cff8a)
 }
 
 test "changing theme preserves unrelated settings and refuses unknown colors" {

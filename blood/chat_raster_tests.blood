@@ -23,7 +23,7 @@ test "terminal: Kitty chunks end on base64 boundaries and use the caller's image
 test "terminal: Sixel RLE and clipped last band; iTerm uses a bounded PNG" {
     let img = red_image(16,7)
     let out = std.bytes.Bytes.new()
-    sixel_upload(mut out, img, tui.Color.default())
+    sixel_upload(mut out, img, ui.tokens.PackedColor.default())
     assert out.into_str()? == "\u{1b}P0;1;0q\"1;1;16;7$$#180;2;100;0;0!16~-$$#180!16@\u{1b}\\"
     let file = std.bytes.Bytes.new()
     assert iterm_upload(mut file, img, 2, 1)
@@ -42,7 +42,7 @@ priv fn raster_chat() -> Chat {
 
 priv fn raster_grid(s: Chat) -> terminal.Grid {
     let grid = terminal.new_grid(s.width,s.height)
-    let style = terminal.style_fg_bg(.Default,appearance(s.theme,.Truecolor).base.to_term())
+    let style = tui.to_term_style(ui.tokens.PackedColor.default(), appearance(s.theme,.Truecolor).base, 0)
     let _ = terminal.put_str(mut grid,4,1,"  ",style)
     grid
 }

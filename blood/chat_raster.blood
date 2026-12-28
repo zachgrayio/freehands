@@ -38,7 +38,7 @@ priv fn sixel_run(mut out: std.bytes.Bytes, count: u64, bits: u8) {
 
 /// Paint one six-row band at a time. Sparse column lists bound scratch to
 /// one entry per pixel or less, even with every palette entry in every band.
-priv fn sixel_upload(mut out: std.bytes.Bytes, img: image.Image, base: tui.Color) {
+priv fn sixel_upload(mut out: std.bytes.Bytes, img: image.Image, base: ui.tokens.PackedColor) {
     let w = img.w.to_u64()
     let h = img.h.to_u64()
     out.push_str("\u{1b}P0;1;0q\"1;1;$w;$h")

@@ -24,7 +24,7 @@ priv struct Graphics {
     priv placements: Vec<RasterArea> = []
     priv uploads: Vec<u32> = []
     priv counter: u32 = 0
-    priv base: tui.Color = tui.Color.default()
+    priv base: ui.tokens.PackedColor = ui.tokens.PackedColor.default()
     priv size: (u64,u64) = preview_cell()
 }
 
@@ -49,7 +49,7 @@ priv fn raster_mode(c: terminal.Caps) -> Raster {
     }
 }
 
-priv fn unobscured(grid: terminal.Grid, a: RasterArea, base: tui.Color) -> bool {
+priv fn unobscured(grid: terminal.Grid, a: RasterArea, base: ui.tokens.PackedColor) -> bool {
     if a.cols == 0 || a.rows == 0 || a.col+a.cols > grid.cols || a.row+a.rows > grid.rows { return false }
     for y in a.row..a.row+a.rows {
         for x in a.col..a.col+a.cols {
@@ -60,7 +60,7 @@ priv fn unobscured(grid: terminal.Grid, a: RasterArea, base: tui.Color) -> bool 
     true
 }
 
-priv fn gallery_regions(g: Gallery, grid: terminal.Grid, base: tui.Color) -> Vec<RasterArea> {
+priv fn gallery_regions(g: Gallery, grid: terminal.Grid, base: ui.tokens.PackedColor) -> Vec<RasterArea> {
     let found: Vec<RasterArea> = []
     if !g.visible_frame || !g.gpu { return found }
     for a in g.visible {
@@ -76,7 +76,7 @@ priv fn gallery_regions(g: Gallery, grid: terminal.Grid, base: tui.Color) -> Vec
     found
 }
 
-priv fn raster_regions(s: Chat, grid: terminal.Grid, base: tui.Color) -> Vec<RasterArea> {
+priv fn raster_regions(s: Chat, grid: terminal.Grid, base: ui.tokens.PackedColor) -> Vec<RasterArea> {
     if !s.images || s.folder.trusted != .Some(true) { return [] }
     if s.viewer is .Some(doc) {
         if doc.picture is .Some(p) {
@@ -112,7 +112,7 @@ priv fn clip_gallery(g: Gallery, a: RasterArea) -> Option<image.Image> {
 
 /// Only sample the visible rectangle. Zooming to 400% never allocates a
 /// 400% bitmap. Project directly into rows between the heading and footer.
-priv fn raster_pixels(s: Chat, a: RasterArea, base: tui.Color) -> Option<image.Image> {
+priv fn raster_pixels(s: Chat, a: RasterArea, base: ui.tokens.PackedColor) -> Option<image.Image> {
     if s.viewer is .Some(doc) {
         if doc.picture is .Some(p) {
             let pixels = Vec.with_capacity_u8(p.width*p.height*4)

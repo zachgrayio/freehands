@@ -43,7 +43,7 @@ priv fn drag_event(mut s: Chat, ev: terminal.Event) -> bool {
 
 /// Called exactly once after layout and all overlays, before encoding or GPU
 /// upload. Skip the trailing cells of a wide glyph even on backward drags.
-priv fn paint_drag(mut s: Chat, mut g: terminal.Grid, depth: terminal.ColorDepth) {
+priv fn paint_drag(mut s: Chat, mut g: terminal.Grid, depth: std.sys.ColorDepth) {
     let d = s.drag.take() ?? return
     let width = std.num.min(g.cols, d.right)
     if width == 0 || g.rows == 0 || g.cols != s.width || g.rows != s.height { return }
@@ -55,7 +55,7 @@ priv fn paint_drag(mut s: Chat, mut g: terminal.Grid, depth: terminal.ColorDepth
     let last = std.num.max(a, b)
     let t = appearance(s.theme, depth)
     let style = if depth == .Mono || depth == .C16 { terminal.style_full(.Default, .Default, terminal.ATTR_REVERSE) }
-        else { terminal.style_fg_bg(t.base.to_term(), t.accent.foreground.to_term()) }
+        else { tui.to_term_style(t.base, t.accent.foreground, 0) }
     let out = std.bytes.Bytes.new()
     for y in first/width..last/width+1 {
         let x = if y == first/width { first % width } else { 0u64 }

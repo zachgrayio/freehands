@@ -150,10 +150,10 @@ priv fn cell_outcome(p: Plugin, inspect: bool, fresh: bool, path: str, move resu
     std.sys.Fs,
 } fails { ModelError } {
     match move result {
-        .Ok(done) => {
+        .Ok(CellResult { completed, output }) => {
             let label = if inspect { "inspect" } else if !p.capabilities.persistent { "eval" } else if fresh { "new notebook" } else { "cell" }
-            let status = done.completed.status
-            Outcome { output: "${done.output}\n[$label $status]", status, completed: .Some(done.completed) }
+            let status = completed.status
+            Outcome { output: "$output\n[$label $status]", status, completed: .Some(move completed) }
         }
         .Err(.Interrupted) => fail ModelError.Interrupted
         .Err(e) => {

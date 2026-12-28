@@ -37,7 +37,7 @@ priv fn top_mentions(files: Vec<Candidate>, query: str) -> Vec<str> {
 }
 
 priv fn scan_names(root: str, stopped: std.sync.Channel<()>, global: Option<str>) -> Vec<str> needs { std.sys.Fs } {
-    let opts = walk.Options.new([root.clone()])
+    let opts = walk.Options.new([std.path.OsPath.from_str(root)])
     opts.hidden = true
     opts.gitignore = .Always
     opts.global_ignore = global.clone()
@@ -49,7 +49,7 @@ priv fn scan_names(root: str, stopped: std.sync.Channel<()>, global: Option<str>
     let walker = walk.Walk.new(opts)
     while paths.len() < 30_000 && !stopped.is_closed() {
         let file = walker.next() ?? break
-        if file.kind == .File { paths.push(file.rel) }
+        if file.kind == .File { paths.push(file.rel.to_str() ?? continue) }
     }
     paths.sort_by(|a,b| a.cmp(b))
     paths

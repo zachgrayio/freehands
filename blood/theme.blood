@@ -24,14 +24,14 @@ priv fn save_theme(home: str, name: str) -> str needs { std.sys.Fs } fails { std
     key
 }
 
-priv fn swatch(depth: terminal.ColorDepth, hex: u32) -> tui.Color {
+priv fn swatch(depth: std.sys.ColorDepth, hex: u32) -> ui.tokens.PackedColor {
     if depth == .C256 {
-        return tui.Color.palette(terminal.rgb_to_ansi256_euclidean((hex >> 16).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8()))
+        return ui.tokens.PackedColor.palette(terminal.rgb_to_ansi256_euclidean((hex >> 16).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8()))
     }
-    tui.Color.hex(hex)
+    ui.tokens.PackedColor.hex(hex)
 }
 
-priv fn appearance(name: str, depth: terminal.ColorDepth) -> tui.Theme {
+priv fn appearance(name: str, depth: std.sys.ColorDepth) -> tui.Theme {
     let mode: ui.tokens.Theme = if name == "light" || name == "paper" { .Light } else { .Dark }
     let t = tui.Theme.from(mode, depth)
     // The terminal owns the low-color palette. Keep reverse video for selection

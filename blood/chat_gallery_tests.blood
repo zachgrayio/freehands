@@ -56,10 +56,10 @@ test "streamed SVG needs a closing fence and preserves copy, zoom and scroll" {
     finish_thumbnail(mut f.gallery,1,decode_picture(svg,true))
     assert preview_frame(mut f, 22,5,mut rows) is .None
     assert f.first == 2 && rows.len() == 7
-    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,115,tui.Color.default()) == tui.Color.rgb(0,0,255)
+    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,115,ui.tokens.PackedColor.default()) == ui.tokens.PackedColor.rgb(0,0,255)
     f.scroll = 20
     assert preview_frame(mut f, 22,5,mut rows) is .None && f.first == 0
-    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,15,tui.Color.default()) == tui.Color.rgb(255,0,0)
+    assert f.gallery.items[0].image is .Some(pic) && thumbnail_pixel(pic,25,15,ui.tokens.PackedColor.default()) == ui.tokens.PackedColor.rgb(255,0,0)
     assert preview_frame(mut f, 16,12,mut rows) == .Some(0u64)
     assert message_text(f.lines[0]) == .Some("$open```\n")
 }

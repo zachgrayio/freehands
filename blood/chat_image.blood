@@ -152,15 +152,15 @@ priv fn picture_key(mut p: Picture, code: u32) {
     project_picture(mut p, p.width, p.height)
 }
 
-priv fn picture_sample(p: Picture, x: u64, y: u64, bg: tui.Color) -> tui.Color {
+priv fn picture_sample(p: Picture, x: u64, y: u64, bg: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
     if x < p.x.start || x >= p.x.start+p.x.size || y < p.y.start || y >= p.y.start+p.y.size { return bg }
     let w = p.source.w.to_u64()
     let sx = (x-p.x.start+p.x.offset)*w/p.x.extent
     let sy = (y-p.y.start+p.y.offset)*p.source.h.to_u64()/p.y.extent
     let at = (sy*w+sx)*4
     let rgba = p.source.pixels.view_of()
-    let rgb = tui.Color.rgb(rgba[at], rgba[at+1], rgba[at+2])
-    if rgba[at+3] == 255 { rgb } else { tui.Color.tint(bg, rgb, rgba[at+3]) }
+    let rgb = ui.tokens.PackedColor.rgb(rgba[at], rgba[at+1], rgba[at+2])
+    if rgba[at+3] == 255 { rgb } else { ui.tokens.PackedColor.tint(bg, rgb, rgba[at+3]) }
 }
 
 priv fn picture_input(mut p: Picture, ev: terminal.Event) {

@@ -175,12 +175,12 @@ priv fn request_images(mut e: Dispatcher, mut g: Gallery, first: u64, last: u64,
     if (try request_page(mut e, move read)).ok() is .Some(id) { g.pending = .Some((id,i)) }
 }
 
-priv fn thumbnail_pixel(pic: image.Image, x: u64, y: u64, bg: tui.Color) -> tui.Color {
+priv fn thumbnail_pixel(pic: image.Image, x: u64, y: u64, bg: ui.tokens.PackedColor) -> ui.tokens.PackedColor {
     let w = pic.w.to_u64()
     if x >= w || y >= pic.h.to_u64() { return bg }
     let at = 4*(y*w+x)
     let p = pic.pixels.view_of()
-    tui.Color.tint(bg, tui.Color.rgb(p[at],p[at+1],p[at+2]),p[at+3])
+    ui.tokens.PackedColor.tint(bg, ui.tokens.PackedColor.rgb(p[at],p[at+1],p[at+2]),p[at+3])
 }
 
 priv fn paint_thumbnail(g: Gallery, i: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) -> bool {
