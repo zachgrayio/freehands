@@ -4,11 +4,11 @@ namespace freehands.peer
 
 pub enum Command { List, Context(str), Diff(str), Say { to: Option<str>, message: str } }
 
-priv fn discover(node: Node, scope: str, strict: bool = false) -> Vec<Member> needs { Iox } fails { Invalid, IpcError } {
+priv fn discover(node: iceoryx2.Node, scope: str, strict: bool = false) -> Vec<Member> needs { Iox } fails { Invalid, iceoryx2.Error } {
     let scan = Scan { inventory: true, discover: true, strict }
     expect_owner(mut scan, scope, std.Uuid.nil(), node.id)?
-    let rc = Iox.list(IPC, Iox.node_config(node.handle), Iox.visitor(), mut scan)
-    if rc != 0 || scan.uncertain { fail IpcError.Scan(rc) }
+    scan_nodes(node, mut scan)?
+    if scan.uncertain { fail iceoryx2.Error.Unavailable }
     let members: Vec<Member> = []
     for i in 1..scan.count {
         let probe = scan.probes[i]
@@ -51,7 +51,7 @@ priv struct PublicRow {
 
 priv fn query(home: str, root: str, command: Command) -> str needs {
     Iox, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Clock,
-} fails { IpcError, WireError, Invalid, std.sys.IoError } {
+} fails { iceoryx2.Error, WireError, Invalid, std.sys.IoError } {
     let digest = std.crypto.sha256(root)
     let scope = "fh/${std.enc.hex_32(digest)[0..16]}"
     let workspace = get_id(digest, 0)
@@ -59,7 +59,7 @@ priv fn query(home: str, root: str, command: Command) -> str needs {
     std.sys.Fs.make_dir_all(ipc)?
     let hash = std.enc.hex_32(std.crypto.sha256(ipc))
     let node = open_node(state_root(ipc, hash)?, "fh${hash[0..12]}_", "fh-cli/${std.sys.Process.pid()}")?
-    defer close_node(move node)
+    defer iceoryx2.close_node(move node)
     clean_observers(node)
     let members = discover(node, scope)?
     let recipient: Option<std.Uuid> = .None
@@ -80,7 +80,7 @@ priv fn query(home: str, root: str, command: Command) -> str needs {
         let kind = if command is .Say { message, .. } { Message.Relay { request, target: m.instance, to: recipient, text: message.clone() } }
             else { Message.ContextReq { request, target: m.instance, include_recent: command is .Context(_) } }
         let pending = submit(node, scope, m.session, Envelope { workspace, session: std.Uuid.nil(), instance: node.id, seq: 0, kind })?
-        defer drop_pending(move pending)
+        defer iceoryx2.drop_pending(move pending)
         wake_request(home, scope, m.instance)?
         let start = std.sys.Clock.now()
         loop {
@@ -116,10 +116,10 @@ pub fn cli(path: str, command: Command) -> str needs {
     let root = std.os.physical_path(".") ?? fail std.sys.io(.Invalid, "workspace")
     try { query(home, root, command)? } catch {
         std.sys.IoError { kind, path: label } => fail std.sys.io(kind, label)
-        IpcError.Open(n) => fail std.sys.io(.Invalid, "Peer IPC open: $n")
-        IpcError.Send(n) => fail std.sys.io(.Invalid, "Peer IPC send: $n")
-        IpcError.Create(n) => fail std.sys.io(.Invalid, "Peer IPC create: $n")
-        IpcError.Receive(n) => fail std.sys.io(.Invalid, "Peer IPC receive: $n")
+        iceoryx2.Error.Open(n) => fail std.sys.io(.Invalid, "Peer IPC open: $n")
+        iceoryx2.Error.Send(n) => fail std.sys.io(.Invalid, "Peer IPC send: $n")
+        iceoryx2.Error.Create(n) => fail std.sys.io(.Invalid, "Peer IPC create: $n")
+        iceoryx2.Error.Receive(n) => fail std.sys.io(.Invalid, "Peer IPC receive: $n")
         WireError.Size => fail std.sys.io(.Invalid, "Invalid peer sample size or alignment")
         _ => fail std.sys.io(.Invalid, "Invalid peer service or reply")
     }

@@ -3,8 +3,6 @@
 /// iceoryx2 aborts (rather than returning an error) on path overflow.
 namespace freehands.peer
 
-priv const CONNECTION_BYTES: u64 = 1 + 15 + 40 + 2 + 2 * 39 + 11
-
 priv fn short_root() -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let uid = std.os.current_euid() ?? fail std.sys.io(.Invalid, "effective uid")
     let dir = "/tmp/fh-wake-$uid"
@@ -20,7 +18,7 @@ priv fn short_root() -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.Io
 }
 
 priv fn state_root(root: str, hash: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if std.os.target() is .Windows || root.len() + CONNECTION_BYTES <= 255 { return root.clone() }
+    if std.os.target() is .Windows || root.len() + iceoryx2.CONNECTION_BYTES <= 255 { return root.clone() }
     let alias = "${short_root()?}/state-${hash[0..32]}"
     let target = std.sys.Fs.resolve(root)?
     std.sys.Fs.symlink(target, alias) catch {

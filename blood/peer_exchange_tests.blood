@@ -67,7 +67,7 @@ priv fn exchange_home() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc, std
     path
 }
 
-priv fn pair_drain(mut a: Endpoint, mut b: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { WireError, IpcError, Invalid } {
+priv fn pair_drain(mut a: Endpoint, mut b: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { WireError, iceoryx2.Error, Invalid } {
     drain(mut a)?
     drain(mut b)?
     drain(mut a)?
@@ -75,7 +75,6 @@ priv fn pair_drain(mut a: Endpoint, mut b: Endpoint) needs { Iox, std.sys.Random
 
 test "native broadcast joins, directed messages, lossy overflow repair and retirement" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live, WriterSys, Iox } {
-        assert std.mem.size_of<BusInfo>() == 896
         let home = exchange_home()?
         defer { let _ = try std.sys.Fs.remove_tree(home) }
         let a = endpoint(home, home, repeated(1), std.sys.Env.vars())?
@@ -115,7 +114,7 @@ test "native broadcast joins, directed messages, lossy overflow repair and retir
 
 /// Drive the real Rust client while this thread owns the Blood endpoint.
 /// Poll only the actual wake hints: the RPC cannot succeed via periodic repair.
-priv fn reference_query(mut ep: Endpoint, args: Vec<str>) -> str needs { Iox, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, WireError, IpcError, Invalid } {
+priv fn reference_query(mut ep: Endpoint, args: Vec<str>) -> str needs { Iox, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, WireError, iceoryx2.Error, Invalid } {
     let exe = std.sys.Env.var_non_empty("FH_TEST_REFERENCE") ?? fail std.sys.io(.NotFound, "reference")
     let cmd = std.sys.command(exe)
     cmd.cwd = ep.peer.root.clone()

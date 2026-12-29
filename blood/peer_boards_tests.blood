@@ -58,37 +58,37 @@ test "two distinct native iceoryx nodes share a single writer and pin views afte
         let root = state_root(home, hash)?
         defer { if root != home { let _ = try std.sys.Fs.remove(root) } }
         let a = open_node(root, prefix, "owner")?
-        defer close_node(move a)
+        defer iceoryx2.close_node(move a)
         let b = open_node(root, prefix, "reader")?
-        defer close_node(move b)
+        defer iceoryx2.close_node(move b)
         assert a.id != b.id
         let r = race_fixture()
         let other = {
             let first = create_board(a, "test/roster", .Roster, write_directory(r)?)?
-            defer close_board(move first)
-            let out = board_writer(first)?
-            defer close_writer(move out)
+            defer iceoryx2.close_board(move first)
+            let out = iceoryx2.board_writer(first)?
+            defer iceoryx2.close_writer(move out)
             let second = open_board(b, "test/roster", .Roster)?
-            errdefer close_board(move second)
-            let view = board_view(second)?
-            defer close_view(move view)
-            assert read_directory(read_board(view).view_of(), r.workspace)? == r
-            if move (try board_writer(second)) is .Ok(w) { close_writer(move w); assert false }
+            errdefer iceoryx2.close_board(move second)
+            let view = iceoryx2.board_view(second)?
+            defer iceoryx2.close_view(move view)
+            assert read_directory(iceoryx2.read_board(view).view_of(), r.workspace)? == r
+            if move (try iceoryx2.board_writer(second)) is .Ok(w) { iceoryx2.close_writer(move w); assert false }
             r.revision += 1
-            publish_board(out, write_directory(r)?)?
-            assert read_directory(read_board(view).view_of(), r.workspace)? == r
+            iceoryx2.publish_board(out, write_directory(r)?)?
+            assert read_directory(iceoryx2.read_board(view).view_of(), r.workspace)? == r
             move second
         }
-        defer close_board(move other)
-        let out = board_writer(other)?
-        defer close_writer(move out)
-        let view = board_view(other)?
-        defer close_view(move view)
-        assert read_directory(read_board(view).view_of(), r.workspace)? == r
-        assert (try publish_board(out, std.bytes.Bytes.zeroed(599))) is .Err(IpcError.Layout)
+        defer iceoryx2.close_board(move other)
+        let out = iceoryx2.board_writer(other)?
+        defer iceoryx2.close_writer(move out)
+        let view = iceoryx2.board_view(other)?
+        defer iceoryx2.close_view(move view)
+        assert read_directory(iceoryx2.read_board(view).view_of(), r.workspace)? == r
+        assert (try iceoryx2.publish_board(out, std.bytes.Bytes.zeroed(599))) is .Err(iceoryx2.Error.Layout)
         r.revision += 1
-        publish_board(out, write_directory(r)?)?
-        assert read_directory(read_board(view).view_of(), r.workspace)? == r
+        iceoryx2.publish_board(out, write_directory(r)?)?
+        assert read_directory(iceoryx2.read_board(view).view_of(), r.workspace)? == r
     }
 }
 
@@ -313,8 +313,8 @@ test "death of idle peer invalidates observations; legacy writer remains fenced"
             let _ = std.sys.IoChild.wait(move killed)?
             let removed = directory(p)?.members[1]
             {
-                let slot = board_writer(p.board)?
-                defer close_writer(move slot)
+                let slot = iceoryx2.board_writer(p.board)?
+                defer iceoryx2.close_writer(move slot)
                 let first = sweep(mut p)?
                 if mode == "idle" { assert first == .Retry }
                 else { assert first == .Interrupted(removed.instance) }
@@ -451,10 +451,10 @@ test "orphaned roster preserves possible survivor then recovers once without acc
         for _ in 0..3 {
             let descriptor = {
                 let owner = open_node(alias, "fh${hash[0..12]}_", "$scope/${repeated(1).text()}")?
-                defer close_node(move owner)
+                defer iceoryx2.close_node(move owner)
                 let saved = {
                     let board = create_board(owner, name, .Roster, initial)?
-                    defer close_board(move board)
+                    defer iceoryx2.close_board(move board)
                     assert backing(owner, name)? == .Live
                     preserve_descriptor(home, name)?
                 }
@@ -466,7 +466,7 @@ test "orphaned roster preserves possible survivor then recovers once without acc
                     let p = open_ports(home, home, repeated(2), std.sys.Env.vars())?
                     drop_ports(move p)
                     false
-                } catch { IpcError.Unavailable => true, _ => ? }
+                } catch { iceoryx2.Error.Unavailable => true, _ => ? }
                 assert blocked && std.sys.Fs.read_text(saved)? == before
                 saved
             }
@@ -555,7 +555,7 @@ test "same-session restart waits for Rust orphan even without roster and state m
                 let scope = "fh/${digest[0..16]}"
                 {
                     let observer = open_node(alias, "fh${hash[0..12]}_", "test")?
-                    defer close_node(move observer)
+                    defer iceoryx2.close_node(move observer)
                     let owners = discover(observer, scope)?
                     assert owners.len() == 1 && owners[0].session == sid
                 }
@@ -566,20 +566,16 @@ test "same-session restart waits for Rust orphan even without roster and state m
                     // Only this isolated test had access, and its sole owner
                     // was reaped above. The shell has no Iceoryx ports.
                     let n = open_node(alias, "fh${hash[0..12]}_", "test")?
-                    defer close_node(move n)
+                    defer iceoryx2.close_node(move n)
                     for service in ["$scope/roster", "$scope/s/${sid.text()}"] {
-                        let name = Handle {}
-                        assert Iox.name(0, service, mut name) == 0
-                        defer Iox.drop_service_name(name.raw)
-                        let removed = false
-                        assert Iox.remove_service(n.handle, Iox.name_ptr(name.raw), BLACKBOARD, mut removed) == 0 && removed
+                        assert iceoryx2.force_remove(n, service, .Blackboard)?
                     }
                     std.sys.Fs.rename(std.path.join(home, "saved-descriptor"), saved)?
                     let blocked = try {
                         let p = open_ports(home, work, sid, std.sys.Env.vars())?
                         drop_ports(move p)
                         false
-                    } catch { IpcError.Interrupted => true, _ => ? }
+                    } catch { iceoryx2.Error.Interrupted => true, _ => ? }
                     assert blocked && std.sys.Fs.exists(saved)?
                 }
                 if !(std.os.target() is .Windows) {
@@ -630,13 +626,13 @@ test "an orphaned wake service must not strand an editor reopening its session" 
         {
             let hash = std.enc.hex_32(std.crypto.sha256(ipc_root(home)))
             let other = open_node(ipc_root(home), "fh${hash[0..12]}_", "$scope/${repeated(2).text()}")?
-            defer close_node(move other)
+            defer iceoryx2.close_node(move other)
             assert backing(other, "$scope/wake", EVENT)? == .StaticOnly
             let blocked = try {
                 let attempt = endpoint(home, home, sid, vars)?
                 drop_endpoint(move attempt)
                 false
-            } catch { IpcError.Unavailable => true, _ => ? }
+            } catch { iceoryx2.Error.Unavailable => true, _ => ? }
             assert blocked && backing(other, "$scope/wake", EVENT)? == .StaticOnly
         }
         let ep = endpoint(home, home, sid, vars)?
@@ -659,12 +655,14 @@ test "auxiliary cleanup never accepts roster names or cleans a live observer" {
         let root = state_root(home,hash)?
         defer { if root != home { let _ = try std.sys.Fs.remove(root) } }
         let node = open_node(root,"fh${hash[0..12]}_","fh-cli/1234")?
-        defer close_node(move node)
+        defer iceoryx2.close_node(move node)
         clean_observers(node)
-        let confirm = Scan { count: 1, confirm: true }
+        assert !iceoryx2.confirm_dead(node, node.id, "fh-cli/1234", true)?
+        let scan = Scan { count: 1 }
         let label = "fh-cli/1234"
-        confirm.probes[0] = Probe { high: node.id.hi, low: node.id.lo, length: label.len() }
-        for i in 0..label.len() { confirm.probes[0].name[i] = label.byte(i) }
-        assert !recheck_node(node,mut confirm,true)? && confirm.probes[0].found
+        scan.probes[0] = Probe { high: node.id.hi, low: node.id.lo, length: label.len() }
+        for i in 0..label.len() { scan.probes[0].name[i] = label.byte(i) }
+        scan_nodes(node, mut scan)?
+        assert !scan.uncertain && scan.probes[0].found
     }
 }

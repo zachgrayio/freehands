@@ -21,7 +21,7 @@ priv linear struct Endpoint {
 
 priv fn endpoint(home: str, root: str, sid: std.Uuid, vars: Vec<(str, str)>) -> Endpoint needs {
     WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads,
-} fails { Invalid, std.sys.IoError, IpcError, WireError } {
+} fails { Invalid, std.sys.IoError, iceoryx2.Error, WireError } {
     let join_id = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "join UUID")
     let peer = open_ports(home, root, sid, vars, true)?
     errdefer drop_ports(move peer, true)
@@ -47,20 +47,20 @@ priv fn outgoing(ep: Endpoint, move kind: Message) -> Envelope {
     Envelope { workspace: ep.peer.workspace, instance: ep.peer.state.instance, session: ep.peer.state.session, seq: ep.seq, kind }
 }
 
-priv fn broadcast(mut ep: Endpoint, move kind: Message) needs { Iox } fails { IpcError, Invalid, WireError } {
+priv fn broadcast(mut ep: Endpoint, move kind: Message) needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
     ep.seq = add(ep.seq, 1)?
     send_sample(ep.box, outgoing(ep, move kind))?
     signal(ep.wake, ep.peer, BUS)?
 }
 
-priv fn hello(mut ep: Endpoint, reply_to: Option<std.Uuid>) needs { Iox } fails { IpcError, Invalid, WireError } {
+priv fn hello(mut ep: Endpoint, reply_to: Option<std.Uuid>) needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
     let epoch = directory(ep.peer)?.epoch
     if reply_to is .None { ep.joined_at = epoch }
     let msg = Message.Hello { join: ep.join_id, reply_to, epoch, generation: ep.peer.state.generation, snapshot: ep.info.clone() }
     broadcast(mut ep, move msg)?
 }
 
-priv fn register_endpoint(mut ep: Endpoint) needs { Iox, std.sys.Clock } fails { IpcError, Invalid, WireError } {
+priv fn register_endpoint(mut ep: Endpoint) needs { Iox, std.sys.Clock } fails { iceoryx2.Error, Invalid, WireError } {
     let start = std.sys.Clock.now()
     while !join(mut ep.peer)? { retry_open(start, false)? }
     refresh_local(mut ep)
@@ -68,7 +68,7 @@ priv fn register_endpoint(mut ep: Endpoint) needs { Iox, std.sys.Clock } fails {
     hello(mut ep, .None)?
 }
 
-priv fn leave_endpoint(mut ep: Endpoint) needs { Iox } fails { IpcError, Invalid, WireError } {
+priv fn leave_endpoint(mut ep: Endpoint) needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
     depart(ep.peer)?
     let _: Option<()> = try broadcast(mut ep, .Bye { reason: .None })
     let _: Option<()> = try signal(ep.wake, ep.peer, LEFT)
@@ -86,7 +86,7 @@ priv enum Update {
     Say { to: Option<std.Uuid>, text: str }
 }
 
-priv fn update(mut ep: Endpoint, change: Update) needs { Iox, std.sys.Clock } fails { IpcError, Invalid, WireError } {
+priv fn update(mut ep: Endpoint, change: Update) needs { Iox, std.sys.Clock } fails { iceoryx2.Error, Invalid, WireError } {
     let msg = match change {
         .Activity(phase) => {
             if ep.info.phase == phase { return }
@@ -123,17 +123,12 @@ priv fn active_paths(state: State) -> Vec<str> {
     names
 }
 
-priv fn serve(mut ep: Endpoint, epoch: u64) needs { Iox, std.sys.Clock } fails { IpcError, WireError, Invalid } {
+priv fn serve(mut ep: Endpoint, epoch: u64) needs { Iox, std.sys.Clock } fails { iceoryx2.Error, WireError, Invalid } {
     loop {
-        let req = Handle {}
-        let rc = Iox.receive_request(ep.box.server, 0, mut req)
-        if rc != 0 { fail IpcError.Receive(rc) }
-        if req.raw == 0 { return }
-        defer Iox.drop_request(req.raw)
-        let ptr = 0u64
-        let len = 0u64
-        Iox.request_data(req, mut ptr, mut len)
-        let e = frame(ptr, len, ep.peer.workspace, ep.peer.state.instance, true) ?? continue
+        let .Some(req) = move iceoryx2.accept(ep.box.server)? else { return }
+        defer iceoryx2.drop_request(move req)
+        let bytes = iceoryx2.request_data(req) ?? continue
+        let e = receive(bytes.view_of(), ep.peer.workspace, ep.peer.state.instance, true) ?? continue
         let (request, recent) = match e.kind {
             .ContextReq { request, include_recent, .. } => (request, include_recent)
             .Relay { request, to, text, .. } if !text.is_empty() && text.len() <= 1024 => {
@@ -146,7 +141,7 @@ priv fn serve(mut ep: Endpoint, epoch: u64) needs { Iox, std.sys.Clock } fails {
         let kind = Message.ContextRes { request, target: e.instance, epoch, generation: ep.peer.state.generation, latest_seq: ep.seq,
             snapshot: ep.info.clone(), active_paths: active_paths(ep.peer.state), notes: ep.edits.clone(), excerpts }
         let data = encode(outgoing(ep, move kind))?
-        if data.len() <= 32768 && Iox.reply(req, data.view_of(), 1, data.len()) == 0 {
+        if data.len() <= 32768 && (try iceoryx2.reply(req, data)) is .Ok {
             let _: Option<()> = try signal(ep.wake, ep.peer, RESPONSE)
         }
     }

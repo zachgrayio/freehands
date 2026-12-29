@@ -18,12 +18,12 @@ priv linear struct Refresh {
     priv target: std.Uuid
     priv request: std.Uuid
     priv deadline: u64
-    priv pending: Pending
+    priv pending: iceoryx2.Pending
 }
 
 priv fn drop_refresh(move item: Refresh) needs { Iox } {
     let Refresh { pending, .. } = move item
-    drop_pending(move pending)
+    iceoryx2.drop_pending(move pending)
 }
 
 priv fn clear_refresh(mut pending: Vec<Refresh>, target: std.Uuid) needs { Iox } {
@@ -97,11 +97,11 @@ priv fn refreshed(mut remote: Published, expected: std.Uuid, m: Member, e: Envel
     false
 }
 
-priv fn repair(mut ep: Endpoint, m: Member, i: u64) needs { Iox, std.sys.Random, std.sys.Clock } fails { IpcError, WireError } {
+priv fn repair(mut ep: Endpoint, m: Member, i: u64) needs { Iox, std.sys.Random, std.sys.Clock } fails { iceoryx2.Error, WireError } {
     let now = std.sys.Clock.now()
     for j in 0..ep.pending.len_linear() {
         if ep.pending.view_linear()[j].target != m.instance { continue }
-        let old = ep.pending.swap_remove(j) ?? fail IpcError.Layout
+        let old = ep.pending.swap_remove(j) ?? fail iceoryx2.Error.Layout
         let reply = { errdefer drop_refresh(move old); response(old.pending, ep.peer.workspace, ep.peer.state.instance)? }
         if reply is .None && now < old.deadline { ep.pending.push_linear(move old); return }
         let id = old.request
@@ -112,14 +112,14 @@ priv fn repair(mut ep: Endpoint, m: Member, i: u64) needs { Iox, std.sys.Random,
         }
         break
     }
-    let request = std.Uuid.v4() ?? fail IpcError.Unavailable
+    let request = std.Uuid.v4() ?? fail iceoryx2.Error.Unavailable
     let msg = outgoing(ep, .ContextReq { request, target: m.instance, include_recent: false })
     let pending = submit(ep.peer.node, ep.peer.scope, m.session, msg)?
     ep.pending.push_linear(Refresh { target: m.instance, request, deadline: now.saturating_add(2_000_000_000), pending: move pending })
     signal(ep.wake, ep.peer, REQUEST)?
 }
 
-priv fn drain(mut ep: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { Invalid, WireError, IpcError } {
+priv fn drain(mut ep: Endpoint) needs { Iox, std.sys.Random, std.sys.Clock } fails { Invalid, WireError, iceoryx2.Error } {
     let r = directory(ep.peer)?
     let me = ep.peer.state.instance
     loop {

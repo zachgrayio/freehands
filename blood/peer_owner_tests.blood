@@ -84,7 +84,7 @@ test "Windows recovery checks both the writer job and the persistent session umb
     }
 }
 
-priv fn refused_join(mut pending: Participant) -> bool needs { Iox } fails { IpcError, Invalid, WireError } {
+priv fn refused_join(mut pending: Participant) -> bool needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
     try { let _ = join(mut pending)?; false } catch { Invalid.Membership => true, _ => ? }
 }
 
@@ -212,7 +212,7 @@ test "a blocking peer listener wakes the local poller, coalesces hints and joins
             defer { let _ = try std.sys.Poll.close(mut poll) }
             let local = poll.waker(std.sys.Token { raw: 2 })?
             defer std.sys.Waker.release(move local)
-            let state = peer_wait(ep.wake,mut poll) ?? fail IpcError.Unavailable
+            let state = peer_wait(ep.wake,mut poll) ?? fail iceoryx2.Error.Unavailable
             defer stop_peer_wait(.Some(move state),ep.wake)
             let events: Vec<std.sys.PollEvent> = []
             signal(ep.wake,ep.peer,CLAIMED)?

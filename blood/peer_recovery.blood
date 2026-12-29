@@ -60,46 +60,30 @@ priv fn was_cleaned(p: Participant, owner: std.Uuid) -> bool {
 /// A Windows owner probe can look dead to another observer. The C interface
 /// offers list rather than state_of: recheck the exact physical ID, copy it
 /// while borrowed, and only attempt cleanup after the iterator is gone.
-priv fn confirmed_dead(node: Node, scope: str, m: Member, clean: bool) -> bool needs { Iox } fails { Invalid, IpcError } {
-    let confirm = Scan { confirm: true }
-    expect_owner(mut confirm, scope, m.session, m.instance)?
-    recheck_node(node, mut confirm, clean)?
+priv fn confirmed_dead(node: iceoryx2.Node, scope: str, m: Member, clean: bool) -> bool needs { Iox } fails { Invalid, iceoryx2.Error } {
+    let label = "$scope/${m.session.text()}"
+    if label.len() != 56 { fail Invalid.Membership }
+    iceoryx2.confirm_dead(node, m.instance, label, clean)?
 }
 
 /// Sweep abandoned observers before opening services: enough orphaned CLI
 /// readers can otherwise exhaust max_nodes before a roster sweep can run.
 /// Process a bounded inventory, outside the callback, and recheck both the
 /// physical ID and the full name before attempting middleware cleanup.
-priv fn clean_observers(node: Node) needs { Iox } {
+priv fn clean_observers(node: iceoryx2.Node) needs { Iox } {
     let scan = Scan { auxiliary: true }
-    if Iox.list(IPC,Iox.node_config(node.handle),Iox.visitor(),mut scan) != 0 { return }
+    if (try scan_nodes(node, mut scan)) is .Err { return }
     for i in 0..scan.count {
-        let confirm = Scan { count: 1, confirm: true }
-        confirm.probes[0] = scan.probes[i]
-        let _ = try recheck_node(node,mut confirm,true)
+        let probe = scan.probes[i]
+        let name = std.text.from_utf8_slice(probe.name[0..probe.length]) ?? continue
+        let id = std.Uuid { hi: probe.high, lo: probe.low }
+        let _ = try iceoryx2.confirm_dead(node, id, name, true)
     }
 }
 
-priv fn recheck_node(node: Node, mut confirm: Scan, clean: bool) -> bool needs { Iox } fails { IpcError } {
-    let config = Iox.node_config(node.handle)
-    let rc = Iox.list(IPC, config, Iox.visitor(), mut confirm)
-    defer { if confirm.captured != 0 { Iox.drop_id(confirm.captured) } }
-    if rc != 0 { fail IpcError.Scan(rc) }
-    if confirm.uncertain || confirm.captured == 0 { return false }
-    if !clean { return true }
-    let cfg = Handle {}
-    Iox.config_from_ptr(config, 0, mut cfg)
-    defer Iox.drop_config(cfg.raw)
-    match Iox.clean(IPC, Handle { raw: confirm.captured }, cfg) {
-        0 => true
-        6 => false // AnotherInstanceIsCleaningUpTheNode, even for unrelated workspaces
-        code => fail IpcError.Cleanup(code)
-    }
-}
-
-priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { WriterSys, Iox } fails { WireError, Invalid, IpcError } {
-    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return Sweep.Retry, _ => ? }
-    defer close_writer(move gate)
+priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { WriterSys, Iox } fails { WireError, Invalid, iceoryx2.Error } {
+    let gate = try { iceoryx2.board_writer(p.board)? } catch { iceoryx2.Error.Busy => return Sweep.Retry, _ => ? }
+    defer iceoryx2.close_writer(move gate)
     let r = directory(p)?
     if r.revision != snapshot.revision { return .Retry }
     if p.output is .Some(_) { let _ = position(r, p.state.instance)? }
@@ -125,14 +109,13 @@ priv fn finish_sweep(mut p: Participant, snapshot: Directory) -> Sweep needs { W
     .Retired
 }
 
-priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, IpcError, Invalid, WireError } {
+priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, iceoryx2.Error, Invalid, WireError } {
     p.uncertain = true
     let r = directory(p)?
     collect_checks(mut p, r)?
     let scan = Scan {}
     for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
-    let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
-    if rc != 0 { fail IpcError.Scan(rc) }
+    scan_nodes(p.node, mut scan)?
     if scan.uncertain || directory(p)?.revision != r.revision { return .Retry }
     let stale = p.cleaned.len()
     while stale > 0 {
@@ -170,15 +153,14 @@ priv fn sweep(mut p: Participant) -> Sweep needs { WriterSys, Iox, std.sys.Fs, s
 /// Before creating our session's state board, pin the last owner's reader
 /// until cleanup completes. If there are survivors, let their existing
 /// readers handle the sweep rather than competing for reader capacity.
-priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads } fails { Invalid, IpcError, WireError, std.sys.IoError } {
+priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads } fails { Invalid, iceoryx2.Error, WireError, std.sys.IoError } {
     let start = std.sys.Clock.now()
     loop {
         let r = directory(p)?
         if r.members.is_empty() { p.uncertain = false; return }
         let scan = Scan {}
         for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
-        let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
-        if rc != 0 { fail IpcError.Scan(rc) }
+        scan_nodes(p.node, mut scan)?
         if !scan.uncertain {
             for i in 0..scan.count { if scan.probes[i].found { return } }
         }
@@ -189,7 +171,7 @@ priv fn before_join(mut p: Participant) needs { WriterSys, Iox, std.sys.Fs, std.
                 for item in move stale { drop_remote(move item) }
             }
             .Retry | .Interrupted(_) => {
-                if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 { fail IpcError.Interrupted }
+                if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 { fail iceoryx2.Error.Interrupted }
                 std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
             }
         }

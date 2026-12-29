@@ -6,7 +6,7 @@ namespace freehands.peer
 
 priv struct PendingHints { priv stop: bool = false, priv hints: Hints = Hints {} }
 priv linear struct WaitTask {
-    priv listener: Handle
+    priv listener: std.sync.Shared<std.sync.Mutex<iceoryx2.Listener>>
     priv wake: std.sys.Waker
     priv pending: std.sync.Shared<std.sync.Mutex<PendingHints>>
 }
@@ -15,8 +15,9 @@ priv linear struct PeerWait {
     priv thread: std.sys.Thread<()>
 }
 
-priv fn release_wait(move task: WaitTask) {
-    let WaitTask { wake, pending, .. } = move task
+priv fn release_wait(move task: WaitTask) needs { Iox } {
+    let WaitTask { wake, pending, listener } = move task
+    release_listener(move listener)
     std.sys.Waker.release(move wake)
     std.sync.Shared.release_mutex(move pending)
 }
@@ -24,12 +25,12 @@ priv fn release_wait(move task: WaitTask) {
 priv fn listen_events(move task: WaitTask) needs { Iox } {
     defer release_wait(move task)
     while !task.pending.with_mutex(|mut p: PendingHints| p.stop) {
-        let count = 0u64
-        let h = Hints {}
         // Same bound as the owner's maintenance sweep in case the final
         // wake is lost during teardown. No timer wake is sent to the owner.
-        if Iox.wait_events(task.listener,mut count,Iox.observer(),mut h,2,0) != 0 { task.wake.wake(); return }
-        if count == 0 { continue }
+        let events = task.listener.with_mutex(|mut rx| try iceoryx2.wait(rx, 2_000_000_000))
+        let .Ok(batch) = events else { task.wake.wake(); return }
+        if batch.is_empty() { continue }
+        let h = event_hints(batch)
         task.pending.with_mutex(|mut p: PendingHints| {
             p.hints.incoming = h.incoming || p.hints.incoming
             p.hints.changed = h.changed || p.hints.changed
@@ -40,10 +41,10 @@ priv fn listen_events(move task: WaitTask) needs { Iox } {
 }
 
 priv fn peer_wait(wake: Wake,mut poll: std.sys.Poller) -> Option<PeerWait> needs { Iox, std.sys.Threads } {
-    let listener = match wake { .Events { listener, .. } => listener.clone(), _ => return .None }
+    let .Events { listener, .. } = wake else { return .None }
     let w = poll.waker(std.sys.Token { raw: 2 }) ?? return .None
     let pending = std.sync.Shared.new_mutex<PendingHints>(PendingHints {})
-    let task = WaitTask { listener, wake: move w, pending: pending.share() }
+    let task = WaitTask { listener: listener.share(), wake: move w, pending: pending.share() }
     match std.sys.Thread.spawn(move task,std.sys.Thread.Options {},listen_events) {
         .Ok(thread) => .Some(PeerWait { pending: move pending, thread: move thread })
         .Err(error) => {

@@ -48,7 +48,7 @@ pub linear struct Client {
     priv owner: std.sys.Thread<()>
 }
 
-priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads } fails { IpcError, Invalid, WireError, std.sys.IoError } {
+priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads } fails { iceoryx2.Error, Invalid, WireError, std.sys.IoError } {
     match r {
         .View => {
             drain(mut ep)?
@@ -67,7 +67,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             match ep.writers {
                 .Some(.Unix(map)) => .Writers(map.handle())
                 .Some(.Windows { .. }) => .Writers(std.SharedRwHandle.empty())
-                .None => fail IpcError.Layout
+                .None => fail iceoryx2.Error.Layout
             }
         }
         .Publish(change) => { update(mut ep, change)?; .Done }
@@ -93,7 +93,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
             .Decision(result)
         }
         .Complete { id, changed } => {
-            try { finish_claim(mut ep.peer, id, changed)? } catch { IpcError.Busy => return Reply.Pending, _ => ? }
+            try { finish_claim(mut ep.peer, id, changed)? } catch { iceoryx2.Error.Busy => return Reply.Pending, _ => ? }
             release_writers(ep.writers.take(), id)
             refresh_local(mut ep)
             let _: Option<()> = try signal(ep.wake, ep.peer, RELEASED)
@@ -104,7 +104,7 @@ priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, 
 
 priv fn service_endpoint(mut ep: Endpoint, mut next: u64, relay: Option<PeerWait>) needs {
     WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random,
-} fails { Invalid, IpcError, WireError, std.sys.IoError } {
+} fails { Invalid, iceoryx2.Error, WireError, std.sys.IoError } {
     let hints = if relay is .Some(r) { take_hints(r) } else { poll_hints(ep.wake)? }
     let now = std.sys.Clock.now()
     let due = now >= next
@@ -135,14 +135,14 @@ priv fn start_endpoint(t: OwnerTask) -> Endpoint needs {
     let start = std.sys.Clock.now()
     loop {
         let ep = try { endpoint(t.home, t.root, t.session, t.vars)? } catch {
-            IpcError.Create(1) => { retry_open(start, false) ?? fail Failure.Unsettled; continue }
-            IpcError.Interrupted => fail Failure.Interrupted
-            IpcError.Unavailable => fail Failure.Unavailable
+            iceoryx2.Error.Create(1) => { retry_open(start, false) ?? fail Failure.Unsettled; continue }
+            iceoryx2.Error.Interrupted => fail Failure.Interrupted
+            iceoryx2.Error.Unavailable => fail Failure.Unavailable
             // The three Iceoryx builders use unrelated numeric error enums.
-            IpcError.Open(code) => fail Failure.Board(code)
-            IpcError.Wake(code) => fail Failure.Wake(code)
-            IpcError.Bus(code) => fail Failure.Bus(code)
-            IpcError.Cleanup(code) => fail Failure.Cleanup(code)
+            iceoryx2.Error.Open(code) => fail Failure.Board(code)
+            iceoryx2.Error.Wake(code) => fail Failure.Wake(code)
+            iceoryx2.Error.Bus(code) => fail Failure.Bus(code)
+            iceoryx2.Error.Cleanup(code) => fail Failure.Cleanup(code)
             std.sys.IoError { .. } => fail Failure.Storage
             _ => fail Failure.Invalid
         }
@@ -167,13 +167,13 @@ priv fn retire(mut ep: Endpoint) needs { Iox, WriterSys, std.os.Libc, std.sys.Fs
                 continue
             }
             try { finish_claim(mut ep.peer, id, .Some(workspace()))? } catch {
-                IpcError.Busy => { std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 }); continue }
+                iceoryx2.Error.Busy => { std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 }); continue }
                 _ => return
             }
             release_writers(ep.writers.take(), id)
         }
         try { leave_endpoint(mut ep)?; return } catch {
-            IpcError.Busy => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+            iceoryx2.Error.Busy => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
             _ => return
         }
     }
@@ -195,9 +195,7 @@ priv fn watch_peer(wake: Wake, mut poll: std.sys.Poller) -> bool needs { Iox, st
     let fd = match wake {
         .Darwin { socket, .. } => socket.borrow().raw_fd()
         .Events { listener, .. } => {
-            let descriptor = Iox.listener_fd(listener)
-            if descriptor == 0 { return false }
-            Iox.native_fd(descriptor)
+            listener.with_mutex(|mut rx| iceoryx2.descriptor(rx)) ?? return false
         }
     }
     (try std.sys.Poll.register(mut poll,fd,std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))) is .Ok(_)

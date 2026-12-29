@@ -3,7 +3,6 @@
 /// No borrowed pointers to middleware details survive the callback.
 namespace freehands.peer
 
-@repr(C)
 @derive(Copy)
 priv struct Probe {
     priv high: u64 = 0
@@ -14,7 +13,6 @@ priv struct Probe {
     priv dead: bool = false
 }
 
-@repr(C)
 priv struct Scan {
     priv probes: [Probe; 17] = [Probe {}; 17]
     priv count: u64 = 0
@@ -22,8 +20,6 @@ priv struct Scan {
     priv discover: bool = false
     priv inventory: bool = false
     priv strict: bool = false
-    priv confirm: bool = false
-    priv captured: u64 = 0
     priv auxiliary: bool = false
 }
 
@@ -35,51 +31,42 @@ priv fn transient_name(text: [u8]) -> bool {
     text.len() > 8 && std.bytes.eq(text[0..8],b"fh-wake/")
 }
 
-@c_fn("fh_iox_visit")
-priv fn visit(state: i32, ptr: u64, _exe: u64, name: u64, _config: u64, mut scan: Scan) -> i32 {
-    if scan.discover && (state == 1 || !scan.strict && (state != 0 || name == 0)) { return 1 }
-    if scan.auxiliary && (state != 1 || name == 0 || scan.count == 17) { return 1 }
-    provide { Iox } {
-        let id = instance(ptr)
-        // node_list supplies a physical ID even for Inaccessible/Undefined.
-        // Emulate Rust state_of only on the second, single-ID check. Initial
-        // roster and last-owner inventories still fail closed on uncertainty.
-        if scan.confirm && scan.count == 1 && (id.hi != scan.probes[0].high || id.lo != scan.probes[0].low) { return 1 }
-        if state != 0 && state != 1 || state == 0 && name == 0 { scan.uncertain = true; return 0 }
+priv fn scan_nodes(node: iceoryx2.Node, mut scan: Scan) needs { Iox } fails { iceoryx2.Error } {
+    for entry in iceoryx2.nodes(node)? {
+        let id = entry.id
+        let dead = entry.state == .Dead
+        if scan.discover && (dead || !scan.strict && (entry.state != .Alive || entry.name is .None)) { continue }
+        if scan.auxiliary && (!dead || entry.name is .None || scan.count == 17) { continue }
+        if !dead && (entry.state != .Alive || entry.name is .None) { scan.uncertain = true; return }
+        let name = entry.name ?? ""
+        let len = name.len()
+        let text = [0u8; 56]
+        for j in 0..std.num.min(len, 56) { text[j] = name.byte(j) }
         if scan.auxiliary {
-            let len = 0u64
-            let data = Iox.node_text(name, mut len)
-            if len > 56 { return 1 }
-            let text = [0u8; 56]
-            let _ = Iox.copy(mut text,data,len)
-            if transient_name(text[0..len]) {
-                scan.probes[scan.count] = Probe { high: id.hi,low: id.lo,name: text,length: len }
+            if len <= 56 && transient_name(text[0..len]) {
+                scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, length: len }
                 scan.count += 1
             }
-            return 1
+            continue
         }
-        if scan.inventory { return inventory_visit(state, id, name, mut scan) }
+        if scan.inventory {
+            if id.hi == scan.probes[0].high && id.lo == scan.probes[0].low { continue }
+            if entry.name is .None { scan.uncertain = true; return }
+            if len < 20 || !std.bytes.eq(text[0..20], scan.probes[0].name[0..20]) { continue }
+            if scan.discover && !scan.strict && len != 56 { continue }
+            if !scan.discover && !dead || len != 56 || scan.count == 17 { scan.uncertain = true; return }
+            scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, dead, found: !dead }
+            scan.count += 1
+            continue
+        }
         for i in 0..scan.count {
             if scan.probes[i].high != id.hi || scan.probes[i].low != id.lo { continue }
-            if name == 0 || scan.probes[i].found || scan.probes[i].dead { scan.uncertain = true; return 0 }
-            let len = 0u64
-            let data = Iox.node_text(name, mut len)
-            if len != scan.probes[i].length || len > 56 { scan.uncertain = true; return 0 }
-            let text = [0u8; 56]
-            let _ = Iox.copy(mut text, data, len)
-            if !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return 0 }
-            if state == 0 { scan.probes[i].found = true }
-            else {
-                scan.probes[i].dead = true
-                if scan.confirm && scan.count == 1 {
-                    let copy = Handle {}
-                    Iox.copy_id(0, ptr, mut copy)
-                    scan.captured = copy.raw
-                }
-            }
+            if entry.name is .None || scan.probes[i].found || scan.probes[i].dead || len != scan.probes[i].length ||
+                len > 56 || !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return }
+            scan.probes[i].found = !dead
+            scan.probes[i].dead = dead
         }
     }
-    1
 }
 
 priv fn expect_owner(mut scan: Scan, scope: str, session: std.Uuid, owner: std.Uuid) fails { Invalid } {
@@ -92,26 +79,25 @@ priv fn expect_owner(mut scan: Scan, scope: str, session: std.Uuid, owner: std.U
     scan.count += 1
 }
 
-priv fn live(p: Participant, r: Directory) -> bool needs { Iox } fails { IpcError, Invalid } {
+priv fn live(p: Participant, r: Directory) -> bool needs { Iox } fails { iceoryx2.Error, Invalid } {
     let scan = Scan {}
     for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
     expect_owner(mut scan, p.scope, p.state.session, p.state.instance)?
-    let rc = Iox.list(IPC, Iox.node_config(p.node.handle), Iox.visitor(), mut scan)
-    if rc != 0 { fail IpcError.Scan(rc) }
+    scan_nodes(p.node, mut scan)?
     if scan.uncertain { return false }
     for i in 0..scan.count { if !scan.probes[i].found { return false } }
     true
 }
 
-priv fn join(mut p: Participant) -> bool needs { Iox } fails { WireError, IpcError, Invalid } {
+priv fn join(mut p: Participant) -> bool needs { Iox } fails { WireError, iceoryx2.Error, Invalid } {
     let r = directory(p)?
     if r.members.len() >= 16 { fail Invalid.Membership }
     for m in r.members {
         if m.instance == p.state.instance || m.session == p.state.session || m.membership == .Fenced { fail Invalid.Membership }
     }
     if !live(p, r)? { return false }
-    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return false, _ => ? }
-    defer close_writer(move gate)
+    let gate = try { iceoryx2.board_writer(p.board)? } catch { iceoryx2.Error.Busy => return false, _ => ? }
+    defer iceoryx2.close_writer(move gate)
     if directory(p)?.revision != r.revision { return false }
     let i = r.members.len()
     r.members.push(Member { session: p.state.session, instance: p.state.instance, membership: .Joining })

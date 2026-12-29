@@ -183,14 +183,13 @@ use_repo(crate, "crates")
 # The same source archive as Cargo.lock (also cached by rules_rs). Only expose
 # upstream FFI sources: its native Bazel workspace would register a second Rust
 # toolchain and generate C headers that Blood doesn't use.
-iox_rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7"
+iox_rev = "0db91497576c27c48a27bf29db31e1eb4d695762"
 http_archive(
     name = "iceoryx2_src",
     build_file = "//blood/iox2:iox2.BUILD.bazel",
-    patches = ["//blood/iox2:availability.patch"],
     urls = ["https://codeload.github.com/zachgrayio/iceoryx2/tar.gz/" + iox_rev],
     type = "tar.gz",
-    integrity = "sha256-tlDjV4SqaEIlVrXPtyQjOvCF1sBasGt7+BVK/psNCCs=",
+    integrity = "sha256-0Tz7pDY9vEbHBa5NMN1kPmrWcDGHMxq0yVcTSCY+p2U=",
     strip_prefix = "iceoryx2-" + iox_rev + "/iceoryx2-ffi",
     files = {part + "/BUILD.bazel": "//blood/iox2:srcs.BUILD.bazel" for part in ["c", "ffi-macros", "service-types"]},
 )
@@ -361,11 +360,11 @@ crate.annotation(
 )
 
 # One pinned fork and release seed for the host compiler and notebook VM.
-blood_revision = "ec2cc126eb11e92ff6e0dde0c3fea90e1b652a6f"
+blood_revision = "c8ff2c0318f129dce210560e6fcae20482b2014f"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "13160ed15191c5b8b35c8f13da6347a79b8f741a8530a92099e0d37fe5ddc464",
+    sha256 = "4bb8cb226bcf3ca0ee3b719dcc80ef0c9dbcb43a0a2f7a9716a62deaf65dd0b6",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(

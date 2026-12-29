@@ -3,116 +3,32 @@
 /// bus, including an 8-entry legacy bus without publisher history.
 namespace freehands.peer
 
-@repr(C)
-@derive(Copy)
-priv struct TypeDetail {
-    priv variant: i32 = 0
-    priv name: [u8; 256] = [0u8; 256]
-    priv size: u64 = 0
-    priv alignment: u64 = 0
-}
-
-@repr(C)
-priv struct BusInfo {
-    priv subscribers: u64 = 0
-    priv publishers: u64 = 0
-    priv nodes: u64 = 0
-    priv history: u64 = 0
-    priv capacity: u64 = 0
-    priv borrowed: u64 = 0
-    priv overflow: bool = false
-    priv types: [TypeDetail; 3] = [TypeDetail {}; 3]
-}
-
-priv linear struct Mailbox {
-    priv tx: Handle
-    priv rx: Handle
-    priv server: Handle
-}
+priv linear struct Mailbox { priv bus: iceoryx2.Bus, priv server: iceoryx2.Server }
 
 priv fn drop_mailbox(move box: Mailbox) needs { Iox } {
-    let Mailbox { tx, rx, server } = move box
-    Iox.drop_server(server.raw)
-    Iox.drop_publisher(tx.raw)
-    Iox.drop_subscriber(rx.raw)
+    let Mailbox { bus, server } = move box
+    iceoryx2.close_server(move server)
+    iceoryx2.close_bus(move bus)
 }
 
-priv fn server_port(p: Participant) -> Handle needs { Iox } fails { IpcError } {
-    let b = rpc_builder(p.node, "${p.scope}/p/${p.state.session.text()}")?
-    Iox.rpc_nodes(b, 24)
-    Iox.rpc_clients(b, 20)
-    Iox.rpc_servers(b, 1)
-    Iox.rpc_buffer(b, 1)
-    Iox.rpc_active(b, 1)
-    Iox.rpc_borrowed(b, 1)
-    Iox.rpc_overflow(b, true)
-    let factory = Handle {}
-    let rc = Iox.create_rpc(b.raw, 0, mut factory)
-    if rc != 0 { fail IpcError.Create(rc) }
-    defer Iox.drop_rpc(factory.raw)
-    let sb = Handle { raw: Iox.server(factory, 0) }
-    Iox.response_len(sb, 32768)
-    Iox.response_loans(sb, 1)
-    let server = Handle {}
-    let code = Iox.new_server(sb.raw, 0, mut server)
-    if code != 0 { fail IpcError.Create(code) }
-    server
+priv fn mailbox(p: Participant) -> Mailbox needs { Iox } fails { iceoryx2.Error } {
+    let bus = iceoryx2.open_bus(p.node, "${p.scope}/bus", iceoryx2.BusConfig { max_bytes: 16384, min_capacity: 8 })?
+    errdefer iceoryx2.close_bus(move bus)
+    let server = iceoryx2.server(p.node, "${p.scope}/p/${p.state.session.text()}", 2048, 32768)?
+    Mailbox { bus: move bus, server: move server }
 }
 
-priv fn mailbox(p: Participant) -> Mailbox needs { Iox } fails { IpcError } {
-    let b = Handle { raw: Iox.pub_sub(service(p.node, "${p.scope}/bus")?) }
-    if Iox.bus_header(b, 0, b"()", 0, 1) != 0 || Iox.bus_type(b, DYNAMIC, b"u8", 1, 16) != 0 {
-        Iox.drop_bus_builder(b.raw)
-        fail IpcError.Layout
-    }
-    Iox.bus_nodes(b, 24)
-    Iox.bus_subscribers(b, 16)
-    Iox.bus_publishers(b, 24)
-    Iox.bus_loans(b, 1)
-    Iox.bus_overflow(b, true)
-    let factory = Handle {}
-    let rc = Iox.open_bus(b.raw, 0, mut factory)
-    if rc != 0 { fail IpcError.Bus(rc) }
-    defer Iox.drop_bus(factory.raw)
-    let info = BusInfo {}
-    Iox.bus_info(factory, mut info)
-    if info.capacity < 8 { fail IpcError.Layout }
-    let rb = Handle { raw: Iox.subscriber(factory, 0) }
-    Iox.buffer_size(rb, info.capacity)
-    let rx = Handle {}
-    let read = Iox.new_subscriber(rb.raw, 0, mut rx)
-    if read != 0 { fail IpcError.Reader(read) }
-    errdefer Iox.drop_subscriber(rx.raw)
-    let wb = Handle { raw: Iox.publisher(factory, 0) }
-    Iox.sample_len(wb, 16384)
-    Iox.sample_loans(wb, 1)
-    let tx = Handle {}
-    let write = Iox.new_publisher(wb.raw, 0, mut tx)
-    if write != 0 { fail IpcError.Writer(write) }
-    errdefer Iox.drop_publisher(tx.raw)
-    Mailbox { tx, rx, server: server_port(p)? }
-}
-
-priv fn send_sample(box: Mailbox, message: Envelope) needs { Iox } fails { IpcError, WireError } {
+priv fn send_sample(box: Mailbox, message: Envelope) needs { Iox } fails { iceoryx2.Error, WireError } {
     let data = encode(message)?
     if data.len() > 16384 { fail WireError.Size }
-    let count = 0u64
-    let rc = Iox.send_sample(box.tx, data.view_of(), 1, data.len(), mut count)
-    if rc != 0 { fail IpcError.Send(rc) }
+    iceoryx2.publish(box.bus, data)?
 }
 
-/// Release before handling: the subscriber can borrow at most one sample.
-priv fn next_sample(box: Mailbox, p: Participant) -> Option<Envelope> needs { Iox } fails { IpcError } {
+priv fn next_sample(box: Mailbox, p: Participant) -> Option<Envelope> needs { Iox } fails { iceoryx2.Error } {
     loop {
-        let sample = Handle {}
-        let rc = Iox.receive_sample(box.rx, 0, mut sample)
-        if rc != 0 { fail IpcError.Receive(rc) }
-        if sample.raw == 0 { return .None }
-        defer Iox.drop_sample(sample.raw)
-        let ptr = 0u64
-        let len = 0u64
-        Iox.sample_data(sample, mut ptr, mut len)
-        let value = frame(ptr, len, p.workspace, p.state.instance, false) ?? continue
+        let sample = try { iceoryx2.receive(box.bus)? } catch { iceoryx2.Error.Layout => continue, _ => ? }
+        let data = sample ?? return .None
+        let value = receive(data.view_of(), p.workspace, p.state.instance, false) ?? continue
         return .Some(value)
     }
 }

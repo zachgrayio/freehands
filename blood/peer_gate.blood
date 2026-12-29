@@ -2,7 +2,7 @@
 /// admission only read already-open views and publish a single whole state.
 namespace freehands.peer
 
-priv linear struct Remote { priv instance: std.Uuid, priv view: View }
+priv linear struct Remote { priv instance: std.Uuid, priv view: iceoryx2.View }
 priv linear struct Participant {
     priv ports_lock: std.os.Fd
     priv roster_lock: std.os.Fd
@@ -12,10 +12,10 @@ priv linear struct Participant {
     priv owner: std.SharedReadWriteMap
     priv scope: str
     priv workspace: std.Uuid
-    priv node: Node
-    priv board: Board
-    priv view: View
-    priv output: Option<Producer> = .None
+    priv node: iceoryx2.Node
+    priv board: iceoryx2.Board
+    priv view: iceoryx2.View
+    priv output: Option<iceoryx2.Producer> = .None
     priv state: State
     priv readers: Vec<Remote> = []
     priv uncertain: bool = false
@@ -26,7 +26,7 @@ priv linear struct Participant {
 
 priv fn drop_remote(move remote: Remote) needs { Iox } {
     let Remote { view, .. } = move remote
-    close_view(move view)
+    iceoryx2.close_view(move view)
 }
 
 priv fn drop_ports(move p: Participant, opening: bool = false) needs { WriterSys, Iox, std.sys.Fs, std.sys.Clock } {
@@ -37,22 +37,22 @@ priv fn drop_ports(move p: Participant, opening: bool = false) needs { WriterSys
     if !opening { closing(ports_lock) }
     defer release_lock(move ports_lock)
     for remote in move readers { drop_remote(move remote) }
-    if move output is .Some(w) { close_writer(move w) }
-    close_view(move view)
+    if move output is .Some(w) { iceoryx2.close_writer(move w) }
+    iceoryx2.close_view(move view)
     closing(roster_lock)
-    close_board(move board)
+    iceoryx2.close_board(move board)
     release_lock(move roster_lock)
-    close_node(move node)
+    iceoryx2.close_node(move node)
 }
 
-priv fn bind_ports(home: str, root: str, move node: Node, move board: Board, move ports_lock: std.os.Fd, move roster_lock: std.os.Fd, workspace: std.Uuid, scope: str, session: std.Uuid) -> Participant needs { WriterSys, std.os.Libc, Iox, std.sys.Fs } fails { IpcError, WireError, std.sys.IoError } {
+priv fn bind_ports(home: str, root: str, move node: iceoryx2.Node, move board: iceoryx2.Board, move ports_lock: std.os.Fd, move roster_lock: std.os.Fd, workspace: std.Uuid, scope: str, session: std.Uuid) -> Participant needs { WriterSys, std.os.Libc, Iox, std.sys.Fs } fails { iceoryx2.Error, WireError, std.sys.IoError } {
     errdefer release_lock(move ports_lock)
-    errdefer close_node(move node)
+    errdefer iceoryx2.close_node(move node)
     errdefer release_lock(move roster_lock)
-    errdefer close_board(move board)
-    let view = board_view(board)?
-    errdefer close_view(move view)
-    let _ = read_directory(read_board(view).view_of(), workspace)?
+    errdefer iceoryx2.close_board(move board)
+    let view = iceoryx2.board_view(board)?
+    errdefer iceoryx2.close_view(move view)
+    let _ = read_directory(iceoryx2.read_board(view).view_of(), workspace)?
     let state = State { session, instance: node.id }
     let owner = if std.os.target() is .Windows { std.SharedReadWriteMap.empty() } else { new_mapping(owner_name(node.id))? }
     errdefer close_owner(move owner, node.id)
@@ -61,7 +61,7 @@ priv fn bind_ports(home: str, root: str, move node: Node, move board: Board, mov
 }
 
 priv fn directory(p: Participant) -> Directory needs { Iox } fails { WireError } {
-    read_directory(read_board(p.view).view_of(), p.workspace)?
+    read_directory(iceoryx2.read_board(p.view).view_of(), p.workspace)?
 }
 
 priv fn position(r: Directory, owner: std.Uuid) -> u64 fails { Invalid } {
@@ -69,19 +69,19 @@ priv fn position(r: Directory, owner: std.Uuid) -> u64 fails { Invalid } {
     fail .Membership
 }
 
-priv fn publish_directory(writer: Producer, mut r: Directory) needs { Iox } fails { Invalid, WireError, IpcError } {
+priv fn publish_directory(writer: iceoryx2.Producer, mut r: Directory) needs { Iox } fails { Invalid, WireError, iceoryx2.Error } {
     r.revision = add(r.revision, 1)?
-    publish_board(writer, write_directory(r)?)?
+    iceoryx2.publish_board(writer, write_directory(r)?)?
 }
 
-priv fn publish_state(mut p: Participant, epoch: u64, move next: State) needs { Iox } fails { WireError, IpcError } {
+priv fn publish_state(mut p: Participant, epoch: u64, move next: State) needs { Iox } fails { WireError, iceoryx2.Error } {
     let data = write_state(p.workspace, epoch, next)?
     if p.owner.is_live() {
-        let pin = p.owner.handle().try_pin() ?? fail IpcError.Layout
+        let pin = p.owner.handle().try_pin() ?? fail iceoryx2.Error.Layout
         defer std.SharedRwPin.release(move pin)
-        if !pin.store_u64_le(0, next.command) { fail IpcError.Layout }
+        if !pin.store_u64_le(0, next.command) { fail iceoryx2.Error.Layout }
     }
-    if p.output is .Some(output) { publish_board(output, data)? } else { fail IpcError.Layout }
+    if p.output is .Some(output) { iceoryx2.publish_board(output, data)? } else { fail iceoryx2.Error.Layout }
     p.state = move next
 }
 
@@ -93,7 +93,7 @@ priv fn advance_directory(mut r: Directory) fails { Invalid } {
 }
 
 /// An ack must make the state visible before unblocking other participants.
-priv fn ack(mut p: Participant, writer: Producer, mut r: Directory, i: u64) needs { Iox } fails { Invalid, WireError, IpcError } {
+priv fn ack(mut p: Participant, writer: iceoryx2.Producer, mut r: Directory, i: u64) needs { Iox } fails { Invalid, WireError, iceoryx2.Error } {
     if r.revision == std.u64.MAX { fail Invalid.Overflow }
     let s = p.state.clone()
     s.membership = .Active
@@ -103,7 +103,7 @@ priv fn ack(mut p: Participant, writer: Producer, mut r: Directory, i: u64) need
     publish_directory(writer, mut r)?
 }
 
-priv fn rebuild_views(mut p: Participant, r: Directory) needs { Iox } fails { IpcError, Invalid } {
+priv fn rebuild_views(mut p: Participant, r: Directory) needs { Iox } fails { iceoryx2.Error, Invalid } {
     let i = 0u64
     while i < p.readers.len() {
         if (try position(r, p.readers[i].instance)) is .Ok { i += 1; continue }
@@ -115,8 +115,8 @@ priv fn rebuild_views(mut p: Participant, r: Directory) needs { Iox } fails { Ip
         for item in p.readers { if item.instance == m.instance { found = true; break } }
         if found { continue }
         let board = open_board(p.node, "${p.scope}/s/${m.session.text()}", .State)?
-        defer close_board(move board)
-        let view = board_view(board)?
+        defer iceoryx2.close_board(move board)
+        let view = iceoryx2.board_view(board)?
         p.readers.push_linear(Remote { instance: m.instance, view: move view })
     }
 }
@@ -128,7 +128,7 @@ priv fn settled(r: Directory) -> bool {
 
 /// Opening ports runs outside the gate. A failed open after a departure
 /// invalidates the snapshot, not the owner. Never grant on stale evidence.
-priv fn current_views(mut p: Participant, r: Directory) -> bool needs { Iox } fails { IpcError, WireError, Invalid } {
+priv fn current_views(mut p: Participant, r: Directory) -> bool needs { Iox } fails { iceoryx2.Error, WireError, Invalid } {
     try { rebuild_views(mut p, r)? } catch {
         e => {
             if directory(p)?.epoch != r.epoch { return false }
@@ -138,13 +138,13 @@ priv fn current_views(mut p: Participant, r: Directory) -> bool needs { Iox } fa
     true
 }
 
-priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { IpcError, WireError, Invalid } {
+priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { iceoryx2.Error, WireError, Invalid } {
     let r = directory(p)?
     let i = position(r, p.state.instance)?
     if !current_views(mut p, r)? { return false }
     if r.members[i].membership == .Joining {
-        let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return false, _ => ? }
-        defer close_writer(move gate)
+        let gate = try { iceoryx2.board_writer(p.board)? } catch { iceoryx2.Error.Busy => return false, _ => ? }
+        defer iceoryx2.close_writer(move gate)
         if directory(p)?.revision != r.revision { return false }
         ack(mut p, gate, mut r, i)?
     }
@@ -154,7 +154,7 @@ priv fn reconcile(mut p: Participant) -> bool needs { Iox } fails { IpcError, Wi
 
 priv fn remote_state(p: Participant, r: Directory, m: Member, recovery: bool = false) -> State needs { Iox } fails { Invalid, WireError } {
     for remote in p.readers {
-        if remote.instance == m.instance { return read_state(read_board(remote.view).view_of(), r, m, recovery)? }
+        if remote.instance == m.instance { return read_state(iceoryx2.read_board(remote.view).view_of(), r, m, recovery)? }
     }
     fail Invalid.Pending
 }
@@ -177,10 +177,10 @@ priv fn watermark(p: Participant, policy: Policy) -> Observation needs { Iox } f
     seen
 }
 
-priv fn try_claim(mut p: Participant, seen: Observation, command: u64, paths: Paths) -> Decision needs { Iox } fails { IpcError, WireError, Invalid } {
+priv fn try_claim(mut p: Participant, seen: Observation, command: u64, paths: Paths) -> Decision needs { Iox } fails { iceoryx2.Error, WireError, Invalid } {
     if p.uncertain { return .Wait }
-    let gate = try { board_writer(p.board)? } catch { IpcError.Busy => return Decision.Wait, _ => ? }
-    defer close_writer(move gate)
+    let gate = try { iceoryx2.board_writer(p.board)? } catch { iceoryx2.Error.Busy => return Decision.Wait, _ => ? }
+    defer iceoryx2.close_writer(move gate)
     let r = directory(p)?
     if !settled(r) { return .Wait }
     let live = hydrate(p, r)?
@@ -192,19 +192,19 @@ priv fn try_claim(mut p: Participant, seen: Observation, command: u64, paths: Pa
     answer
 }
 
-priv fn finish_claim(mut p: Participant, command: u64, changed: Option<Paths>) needs { Iox } fails { IpcError, WireError, Invalid } {
+priv fn finish_claim(mut p: Participant, command: u64, changed: Option<Paths>) needs { Iox } fails { iceoryx2.Error, WireError, Invalid } {
     let next = complete(p.state, command, changed)?
-    let gate = board_writer(p.board)?
-    defer close_writer(move gate)
+    let gate = iceoryx2.board_writer(p.board)?
+    defer iceoryx2.close_writer(move gate)
     let r = directory(p)?
     let _ = position(r, p.state.instance)?
     publish_state(mut p, r.epoch, move next)?
 }
 
-priv fn depart(p: Participant) needs { Iox } fails { IpcError, WireError, Invalid } {
+priv fn depart(p: Participant) needs { Iox } fails { iceoryx2.Error, WireError, Invalid } {
     if p.state.command != 0 { fail Invalid.Busy }
-    let gate = board_writer(p.board)?
-    defer close_writer(move gate)
+    let gate = iceoryx2.board_writer(p.board)?
+    defer iceoryx2.close_writer(move gate)
     let r = directory(p)?
     let i = position(r, p.state.instance)?
     r.retired = add(r.retired, p.state.generation)?
@@ -217,13 +217,13 @@ priv fn depart(p: Participant) needs { Iox } fails { IpcError, WireError, Invali
 /// owns the fence until it departs, including after the last editor leaves.
 /// A pending join has a node before it has a roster entry: check both. A
 /// join racing the scan must take this same writer and recheck the revision.
-priv fn fence(p: Participant, own: Option<std.Uuid>) needs { Iox } fails { Invalid, IpcError, WireError } {
+priv fn fence(p: Participant, own: Option<std.Uuid>) needs { Iox } fails { Invalid, iceoryx2.Error, WireError } {
     if p.state.command == 0 || p.state.active != workspace() || p.uncertain { fail Invalid.Command }
     for m in discover(p.node, p.scope, true)? {
         if m.session != p.state.session && own != .Some(m.session) { fail Invalid.Busy }
     }
-    let gate = board_writer(p.board)?
-    defer close_writer(move gate)
+    let gate = iceoryx2.board_writer(p.board)?
+    defer iceoryx2.close_writer(move gate)
     let r = directory(p)?
     for m in r.members {
         if m.instance != p.state.instance && own != .Some(m.session) { fail Invalid.Busy }
