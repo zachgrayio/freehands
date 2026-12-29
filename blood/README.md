@@ -17,7 +17,7 @@ Use `--home DIR` for an isolated profile when comparing against the Rust referen
 
 ## Architecture & ergonomics
 
-- **Single-language host + stdlib packages:** `MODULE.bazel` pins a Blood compiler fork and release seed. The host, TUI, desktop shell, session storage, Git object reader/writer, `bgrep` search engine and Blood code-mode REPL all build from one toolchain without Cargo crate sprawl (~35.5k physical lines vs ~72.6k in Rust `src/` + `gui/`).
+- **Single-language host + stdlib packages:** `MODULE.bazel` pins a Blood compiler fork and release seed. The host, TUI, desktop shell, session storage, Git object reader/writer, `bgrep` search engine and Blood code-mode REPL all build from one toolchain without Cargo crate sprawl (~43.1k physical lines vs ~72.7k in Rust `src/` + `gui/`).
 - **Minimal native FFI boundary:** TLS uses `rustls-ffi` (`pkg/rustls`), cross-process peering uses the same `iceoryx2` revision directly over its C ABI (interoperable with Rust peers), and Linux GPU rendering links static `wgpu-native`.
 - **Shared TUI / GPU UI:** Terminal and desktop share one `tui.View` cell grid, session dispatcher, worksheets and keyboard handlers; the desktop wraps that grid in a native Blood `ui` scene for the workspace sidebar, tabs, theme menu and settings rather than spawning a PTY.
 - **0.2.0 notebooks:** Use `/code python` to approve the optional CPython notebook with locked NumPy and Polars wheels. The built-in Blood prelude accepts literal arrays with `read_many`, `fh.run` and `fh.parallel_capture`. See the [code mode guide](../docs/code-modes.md).

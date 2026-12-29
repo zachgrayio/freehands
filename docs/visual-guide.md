@@ -1,6 +1,6 @@
 # A Visual Guide to Freehands
 
-> This walkthrough illustrates the original Rust host. The [Blood host](../blood/README.md) now builds by default with the same session and worker protocols plus a seventh bundled provider (Blood). See [evals/host-benchmarks.md](../evals/host-benchmarks.md) and [tools/viewport-probe/README.md](../tools/viewport-probe/README.md) for host comparisons.
+> This walkthrough illustrates the original Rust host. The [Blood host](../blood/README.md) now builds by default with the same session and worker protocols, seven bundled workers and three optional providers. See [evals/host-benchmarks.md](../evals/host-benchmarks.md) and [tools/viewport-probe/README.md](../tools/viewport-probe/README.md) for host comparisons.
 
 Put the same frontier reasoning model inside two different agent harnesses and you get two completely different agents. The model weights stay stateless—it is the harness around the model that decides how context is shaped, how tools execute, how processes are cleaned up, and whether multiple agents can work in the same checkout without stepping on each other.
 
@@ -140,7 +140,7 @@ Every Freehands release bundles seven workers, including [Blood](../code_modes/b
 
 A key architectural pattern across the modes is **how prelude helpers execute**:
 - **Starlark, JavaScript, and C++** share one Rust library (`freehands_code_mode::worker` in [`code_modes/protocol/src/worker.rs`](../code_modes/protocol/src/worker.rs) and [`batch.rs`](../code_modes/protocol/src/worker/batch.rs)) implementing UTF-8 file I/O (16 MiB text limit), exact single-match replacement, 4 MiB pipe capture, `freehands rg` fallback resolution, `parallel`/`parallel_capture` (waves of 8), and the `JobClient` RPC driver—all running **in-process in native Rust**.
-- **[Blood](../code_modes/blood/README.md)** runs typed bytecode. `count_matches` and `replace_once` run in [native Blood](native-blood.md), while file I/O and command execution use a Rust bridge.
+- **[Blood](../code_modes/blood/README.md)** runs typed bytecode. The [native Blood worker](native-blood.md) implements text helpers, file I/O and command execution. `read_many` and `fh.parallel_capture` accept native arrays.
 - **[Python](../code_modes/optional/python/README.md)** uses a PyO3 extension for shared Rust helpers. NumPy and Polars load on first use, and the notebook can display DataFrames and two-dimensional arrays as tables.
 - **OCaml** runs its prelude directly in OCaml bytecode (`Base` + `Shexp_process`) with `notebook_rpc` injected into the toplevel table for managed jobs.
 - **SQL** uses DuckDB's native file/table readers (`glob`, `read_csv`, `read_parquet`, `read_json`, `read_text`), and **Bash** prepends [`rg.bash`](../code_modes/protocol/rg.bash) before each fresh shell.
@@ -204,6 +204,12 @@ Peering coordinates edits **before** a tool touches the filesystem:
 ---
 
 ## Part 7: Four Frontends, One Native Rust Engine
+
+In the default [Blood desktop](../blood/README.md), click **Filter sessions** to focus the sidebar editor. A steady caret appears even before the first keystroke. Click or drag within the text to move the caret or select a range. Escape clears the query first.
+
+![Filter sessions before clicking, focused while empty, with a caret in the middle of a query, and with the query selected](images/blood/filter-focus.png)
+
+The diagrams below describe the Rust reference implementation.
 
 Unlike client-server harnesses that require a background HTTP server or webview, Freehands compiles **all four frontends into one binary** driving the exact same `Agent<R>` + `Session` + `Peering` + `shell::Local` core:
 

@@ -30,61 +30,60 @@ python3 tools/viewport-probe/memory.py \
 
 To include the pre-fix column, pass `--baseline /path/to/old/freehands` with the matching Bash worker next to it. This manual benchmark is not a test with a timing or resident-size threshold. CI checks the hash allocation budget, rollback, both chat expansion modes and keyboard handling directly.
 
-## Summary findings (`5cc38fc`)
+## Merged Freehands 0.2.0 (`750de00`)
 
-- **Binary & source footprint:** The stripped Blood host is **66.4% smaller** (30.2 MB vs 89.9 MB) and **51.1% fewer physical lines** (35.5k vs 72.6k across `src/**/*.rs` + `gui/src/**/*.rs` vs `blood/*.blood`).
-- **Cold `-c opt` build:** Blood used **58.6% less CPU time** (1,432 s vs 3,461 s, including the compiler bootstrap), took **4.7% longer wall time** (259 s vs 248 s), and peaked at **2.96× individual process RSS** (8.26 GiB vs 2.79 GiB).
-- **Runtime (27 workloads, 540 paired samples):** Blood had lower median wall time in **23 of 27 workloads** and lower median peak cgroup memory in **all 27**. Rust was faster on Markdown export, Git worktree status/creation, and the compiler-dominated C++ case.
-- **Terminal startup vs idle:** Blood reached the first interactive frame faster (**33.5 ms** vs **52.9 ms**) with lower memory (4.07 vs 5.00 MiB), but used **~10.8× more CPU over a 2 s idle window** (**8.78 ms** vs **0.81 ms**) due to periodic polling in background peer/branch threads.
+[Raw samples](results/host-linux-750de00.csv) · [Historical pre-merge data](results/host-linux-5cc38fc.csv) · [Reproduction](#reproduce)
+
+- Blood had lower median wall time in **17/27** workloads, lower CPU time in **19/27** and lower median peak cgroup memory in **19/27**. The smallest differences can fall within run-to-run noise. This is not a universal speedup.
+- **Tool turns:** Rust was faster for every standalone worker and `js-10`, and used less peak memory for those eight cases. The same workers ran under both hosts. Blood takes a recoverable snapshot before the first executable tool in solo `exec`; Rust skips it without `--peer`. The `snapshot` fixture explicitly requires a persisted checkpoint on both. Pure text turns need no snapshot.
+- **Terminal:** The median from launch to a visible Send control was **51.10 ms Rust / 44.96 ms Blood**. During the separate two-second idle sample, Rust used **0.93 ms** CPU and emitted 25 bytes vs **3.96 ms** and 0 bytes for Blood. These are not key-to-glyph timings. The older probe used the trust banner rather than the interactive composer as its readiness signal.
 
 ## Cold `-c opt` build (Linux x86-64)
 
-Bazel 9.4.0, Intel i9-12900H, `--jobs=12`, fresh output bases, no local/remote action cache, excluding worker builds.
+One cold build per host, Bazel 9.4.0, Intel i9-12900H, `--jobs=12`, fresh source and output bases, no local/remote action cache. Includes compiler bootstrap for Blood. Downloads may be cached; worker builds are excluded. Physical lines count `src/**/*.rs` and `gui/src/**/*.rs` vs top-level `blood/*.blood`, including in-tree tests. This does not include the Blood fork, external dependencies or workers.
 
 | Metric | Rust | Blood |
 | --- | ---: | ---: |
-| Host bytes | 89,857,032 | 30,176,928 |
-| Stripped host bytes | 89,857,024 | 30,176,920 |
-| Wall seconds | 247.70 | 259.28 |
-| User + system CPU seconds | 3,460.71 | 1,431.80 |
-| Max individual RSS (KiB) | 2,792,912 | 8,260,924 |
-| Physical lines | 72,569 | 35,521 |
+| Host bytes | 89,928,200 | 30,799,984 |
+| Stripped host bytes | 89,928,192 | 30,799,976 |
+| Wall seconds | 256.54 | 261.13 |
+| User + system CPU seconds | 3,624.94 | 1,458.58 |
+| Max individual RSS (KiB) | 2,753,120 | 9,357,036 |
+| Physical lines | 72,730 | 43,108 |
 
 ## 27-workload comparison
 
-[Raw samples (540 trials)](results/host-linux-5cc38fc.csv). Ten alternating pairs per case after one warm-up pair, each inside a fresh systemd cgroup v2 (`memory.peak` includes kernel/page charges, not RSS). Identical worker binaries and loopback model fixtures; excludes WAN, live auth, inference, and hardware GPU latency.
+Ten alternating pairs per case after one warm-up pair, each inside a fresh systemd cgroup v2. Identical optimized workers and loopback model fixtures; excludes WAN, live auth, inference, optional downloads and hardware GPU latency. Each cell is **Rust / Blood**. Median peak means the median of per-invocation `memory.peak` (including children, kernel and page charges), **not host RSS**. p90 is interpolated over ten observations.
 
-Each cell is **Rust / Blood** (medians except p90):
-
-| Workload | Wall ms | p90 ms | CPU ms | Peak charged MiB |
+| Workload | Wall ms | p90 wall ms | CPU ms | Peak MiB |
 | --- | ---: | ---: | ---: | ---: |
-| empty-list | 3.26 / 2.66 | 3.71 / 2.88 | 5.88 / 2.40 | 3.82 / 1.60 |
-| list-256 | 4.95 / 3.70 | 5.54 / 4.78 | 7.80 / 3.54 | 3.79 / 1.79 |
-| export-md | 5.05 / 5.61 | 5.36 / 6.63 | 7.25 / 5.35 | 4.74 / 3.79 |
-| export-html | 5.45 / 5.42 | 6.55 / 5.93 | 7.78 / 5.25 | 4.59 / 3.84 |
-| mcp-100 | 31.63 / 23.99 | 38.35 / 35.81 | 21.59 / 11.79 | 7.57 / 5.28 |
-| discovery | 3.64 / 3.08 | 3.86 / 3.41 | 5.75 / 2.97 | 3.42 / 1.62 |
-| search | 5.69 / 3.86 | 6.58 / 4.45 | 7.57 / 5.15 | 4.61 / 2.79 |
-| worktree | 4.62 / 5.90 | 4.85 / 6.26 | 6.83 / 5.83 | 3.48 / 1.57 |
-| tui | 58.05 / 37.89 | 66.25 / 40.70 | 36.20 / 12.48 | 7.69 / 4.74 |
-| idle | 2072.76 / 2056.18 | 2081.27 / 2064.90 | 37.75 / 23.23 | 7.90 / 4.60 |
-| undo | 199.60 / 141.85 | 227.56 / 159.85 | 182.13 / 122.15 | 13.34 / 11.86 |
-| worktree-add | 72.17 / 73.98 | 77.93 / 85.71 | 44.88 / 43.90 | 13.51 / 11.84 |
-| acp-list | 26.01 / 11.00 | 36.17 / 19.87 | 27.49 / 5.23 | 6.68 / 1.99 |
-| acp-load | 57.85 / 37.60 | 65.74 / 46.30 | 45.89 / 13.74 | 6.92 / 3.81 |
-| acp-1 | 56.11 / 33.49 | 61.45 / 38.94 | 32.98 / 10.47 | 6.96 / 3.68 |
-| acp-4 | 141.78 / 116.68 | 154.26 / 125.32 | 96.79 / 50.41 | 12.61 / 12.57 |
-| snapshot | 154.94 / 126.76 | 170.81 / 130.06 | 116.95 / 98.33 | 12.05 / 10.80 |
-| text | 33.93 / 9.13 | 42.52 / 19.62 | 26.00 / 3.77 | 6.38 / 1.79 |
-| large | 34.36 / 9.83 | 48.89 / 19.08 | 25.01 / 4.94 | 6.88 / 2.68 |
-| bash | 62.13 / 35.77 | 65.55 / 40.35 | 39.81 / 21.87 | 7.77 / 6.57 |
-| starlark | 85.46 / 58.61 | 100.23 / 63.04 | 65.12 / 41.49 | 6.80 / 4.77 |
-| javascript | 64.24 / 32.55 | 72.12 / 36.99 | 39.81 / 15.52 | 7.05 / 5.74 |
-| ocaml | 249.55 / 226.13 | 256.63 / 231.29 | 220.09 / 195.27 | 29.91 / 29.10 |
-| sql | 138.07 / 125.29 | 149.13 / 134.21 | 122.21 / 97.09 | 11.32 / 10.39 |
-| cpp | 6312.02 / 6344.20 | 6652.99 / 6512.72 | 6291.08 / 6331.63 | 46.67 / 45.61 |
-| blood | 67.47 / 37.89 | 75.93 / 43.48 | 48.49 / 25.53 | 6.97 / 4.64 |
-| js-10 | 116.37 / 35.06 | 134.14 / 40.91 | 69.62 / 20.29 | 7.61 / 6.29 |
+| `empty-list` | 3.52 / 2.96 | 3.93 / 3.12 | 5.91 / 2.62 | 3.49 / 1.55 |
+| `list-256` | 5.61 / 4.56 | 6.58 / 5.05 | 7.99 / 4.42 | 3.58 / 1.65 |
+| `export-md` | 5.09 / 5.80 | 5.99 / 6.62 | 7.44 / 5.66 | 4.60 / 3.10 |
+| `export-html` | 6.49 / 6.20 | 7.07 / 7.34 | 9.04 / 6.05 | 4.81 / 3.39 |
+| `mcp-100` | 31.55 / 27.85 | 33.98 / 33.49 | 24.12 / 14.94 | 7.50 / 5.18 |
+| `discovery` | 3.74 / 3.20 | 4.08 / 3.45 | 5.62 / 2.84 | 3.54 / 1.43 |
+| `search` | 5.46 / 4.43 | 6.52 / 4.67 | 7.96 / 6.09 | 4.43 / 2.56 |
+| `worktree` | 4.78 / 3.48 | 5.05 / 3.85 | 7.14 / 3.27 | 3.55 / 1.57 |
+| `tui` | 57.15 / 47.69 | 62.56 / 55.25 | 37.64 / 27.26 | 7.72 / 5.15 |
+| `idle` | 2080.28 / 2059.61 | 2087.52 / 2073.54 | 39.06 / 31.27 | 7.54 / 5.08 |
+| `undo` | 203.92 / 145.26 | 210.08 / 153.43 | 185.51 / 122.54 | 13.70 / 12.62 |
+| `worktree-add` | 79.47 / 81.67 | 88.09 / 87.35 | 51.85 / 48.74 | 13.81 / 12.11 |
+| `acp-list` | 41.24 / 35.61 | 46.21 / 40.94 | 29.09 / 18.38 | 6.96 / 4.87 |
+| `acp-load` | 59.44 / 49.89 | 64.42 / 58.25 | 44.27 / 38.48 | 6.96 / 5.47 |
+| `acp-1` | 55.83 / 47.77 | 62.72 / 53.15 | 34.18 / 23.93 | 6.93 / 5.15 |
+| `acp-4` | 129.02 / 115.86 | 138.74 / 120.89 | 86.58 / 74.45 | 13.05 / 11.60 |
+| `snapshot` | 152.14 / 129.70 | 159.79 / 134.33 | 121.71 / 101.20 | 12.12 / 11.06 |
+| `text` | 45.64 / 32.88 | 49.90 / 41.06 | 27.32 / 18.24 | 6.83 / 4.93 |
+| `large` | 45.06 / 28.05 | 51.44 / 35.79 | 28.14 / 17.29 | 6.77 / 5.12 |
+| `bash` | 61.61 / 92.15 | 66.26 / 97.85 | 42.09 / 78.75 | 7.83 / 8.92 |
+| `starlark` | 61.67 / 89.60 | 67.40 / 97.22 | 40.48 / 72.42 | 6.79 / 7.39 |
+| `javascript` | 58.50 / 86.77 | 66.19 / 90.06 | 39.89 / 69.30 | 7.24 / 8.73 |
+| `ocaml` | 248.77 / 281.07 | 258.56 / 289.12 | 218.12 / 254.44 | 29.86 / 31.65 |
+| `sql` | 70.05 / 97.02 | 75.52 / 98.83 | 55.28 / 83.57 | 11.23 / 13.01 |
+| `cpp` | 381.78 / 407.44 | 389.75 / 417.44 | 353.53 / 383.56 | 46.16 / 48.12 |
+| `blood` | 60.73 / 92.21 | 67.71 / 95.62 | 44.11 / 77.13 | 6.80 / 7.59 |
+| `js-10` | 118.20 / 162.06 | 128.07 / 167.75 | 73.89 / 138.59 | 7.25 / 9.69 |
 
 ## Reproduce
 
@@ -93,7 +92,7 @@ Requires Linux x86-64 with systemd user cgroup v2 delegation (`memory.peak`), Py
 ```sh
 out="$HOME/fh-compare-$(git rev-parse --short HEAD)"
 evals/host_build.sh "$out"
-bazel build //src/bin:providers //src/bin:optional_code_modes //src/bin:clang_headers
+bazel build -c opt //src/bin:providers //src/bin:optional_code_modes //src/bin:clang_headers
 uv venv --python 3.10 "$out/venv"
 uv pip install --python "$out/venv/bin/python" websockets==12.0
 systemd-run --user --wait --pipe --collect -p Delegate=yes -p RuntimeMaxSec=900 \
