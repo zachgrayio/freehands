@@ -117,7 +117,11 @@ priv fn create_recording(home: str, source: NewSession, question: str) -> Record
 
 priv fn doc_bytes(items: Vec<std.json.Value>) -> str fails { std.sys.IoError } {
     if !paired(items) { fail std.sys.io(.Invalid, "unpaired transcript") }
-    let bytes = std.json.format_pretty("{\"items\":${std.json.encode(items)}}") ?? fail std.sys.io(.Invalid, "invalid transcript")
+    let doc = std.json.Writer.new()
+    doc.begin_object()
+    doc.field("items", items)
+    doc.end_object()
+    let bytes = std.json.format_pretty(doc.finish()) ?? fail std.sys.io(.Invalid, "invalid transcript")
     if bytes.len() > 32 << 20 { fail std.sys.io(.Invalid, "transcript exceeds 32 MiB") }
     bytes
 }
@@ -139,8 +143,31 @@ priv struct SavedPrefix {
 }
 
 priv fn fingerprint(dir: str, name: str) -> Option<[u8; 32]> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let raw = checkpoint(dir, name) ?? fail std.sys.io(.Invalid, name)
-    if raw is .Some(bytes) { .Some(std.crypto.sha256(bytes.view_of())) } else { .None }
+    // The unchanged path runs several times per tool. Hash a bounded window
+    // from one verified descriptor, including an EOF probe for growing files.
+    let path = std.path.join(dir, name)
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch {
+        e => {
+            if e.kind == .NotFound { return .None }
+            fail std.sys.io(.Invalid, name)
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != .File || st.len > 32 << 20 { fail std.sys.io(.Invalid, name) }
+    let hash = std.crypto.Sha256.new()
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(65536u64, st.len + 1))
+    let at = 0u64
+    loop {
+        bytes.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(65536u64, st.len + 1 - at), mut bytes)?
+        if n == 0 { break }
+        at += n
+        if at > st.len { fail std.sys.io(.Invalid, name) }
+        hash.update(bytes.view_of())
+    }
+    if at != st.len { fail std.sys.io(.Invalid, name) }
+    .Some(hash.finish())
 }
 
 priv fn verify_checkpoint(dir: str, name: str, expected: Option<[u8; 32]>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -150,17 +177,19 @@ priv fn verify_checkpoint(dir: str, name: str, expected: Option<[u8; 32]>) needs
 /// Publish last_good first. Never clear a pending batch before both renames.
 priv fn publish_history(dir: str, mut prefix: SavedPrefix) needs { std.sys.Fs } fails { std.sys.IoError } {
     let live = doc_bytes(prefix.items)?
-    let good = if prefix.fallback is .Some(old) {
+    let rollback: Option<str> = if prefix.fallback is .Some(old) {
         let recovery = old.items.clone()
         append_from(mut recovery, prefix.items, old.tail)
-        doc_bytes(recovery)?
-    } else { live.clone() }
+        .Some(doc_bytes(recovery)?)
+    } else { .None }
     verify_checkpoint(dir, "last_good.json", prefix.good)?
     verify_checkpoint(dir, "transcript.json", prefix.live)?
-    std.sys.Fs.write_atomic(std.path.join(dir, "last_good.json"), good)?
+    let good = std.path.join(dir, "last_good.json")
+    if rollback is .Some(bytes) { std.sys.Fs.write_atomic(good, bytes)? }
+    else { std.sys.Fs.write_atomic(good, live)? }
     std.sys.Fs.write_atomic(std.path.join(dir, "transcript.json"), live)?
     prefix.live = .Some(std.crypto.sha256(live))
-    prefix.good = if prefix.fallback is .None { prefix.live } else { .Some(std.crypto.sha256(good)) }
+    prefix.good = if rollback is .Some(bytes) { .Some(std.crypto.sha256(bytes)) } else { prefix.live }
     prefix.saved = prefix.items.len()
     let pending = std.path.join(dir, "pending.json")
     if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }

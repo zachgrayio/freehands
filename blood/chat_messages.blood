@@ -63,7 +63,14 @@ priv fn clipboard_done(mut s: Chat, error: Option<str>) {
     s.notice = "Copied to clipboard"
 }
 
-priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs { std.sys.Env, std.sys.Stdio } {
+priv fn history_key(offset: u64, code: u32, height: u64) -> u64 {
+    let page = std.num.max(1u64,height.saturating_sub(1))
+    if code == terminal.KEY_HOME { return HISTORY_FIRST }
+    if code == terminal.KEY_END { return 0 }
+    if code == terminal.KEY_PAGE_UP { offset.saturating_add(page) } else { offset.saturating_sub(page) }
+}
+
+priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool {
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         let ctrl = mods & terminal.MOD_CTRL != 0
         if ctrl && (code == 99 || code == 67 || code == 113 || code == 3) {
@@ -80,13 +87,10 @@ priv fn message_input(mut s: Chat, ev: terminal.Event, rx: [u8]) -> bool needs {
             return true
         }
         if code == terminal.KEY_PAGE_UP || code == terminal.KEY_PAGE_DOWN || ctrl && (code == terminal.KEY_HOME || code == terminal.KEY_END) {
-            let amount = if code == terminal.KEY_HOME || code == terminal.KEY_END { 0xffff_ffffu64 } else { std.num.max(1u64, s.feed.visible.saturating_sub(1)) }
-            let up = code == terminal.KEY_PAGE_UP || code == terminal.KEY_HOME
             if s.feed.search.take() is .Some(filter) {
-                let next = filter
-                next.scroll = if up { next.scroll.saturating_add(amount) } else { next.scroll.saturating_sub(amount) }
-                s.feed.search = .Some(next)
-            } else { s.feed.scroll = if up { s.feed.scroll.saturating_add(amount) } else { s.feed.scroll.saturating_sub(amount) } }
+                filter.scroll = history_key(filter.scroll,code,filter.viewport.height.to_u64())
+                s.feed.search = .Some(move filter)
+            } else { s.feed.scroll = history_key(s.feed.scroll,code,s.feed.visible) }
             return true
         }
         if s.feed.selected is .Some(index) {
@@ -166,7 +170,7 @@ priv fn search_layout(mut f: ChatFeed, width: u64, page: u64, mut rows: Vec<str>
     f.cache.measured = 0
     let vp = std.mem.replace(mut q.viewport,tui.Viewport.new())
     let win = vp.window
-    if q.scroll == 0xffff_ffff { win.scroll(.First,page.to_u16()) }
+    if q.scroll == HISTORY_FIRST { win.scroll(.First,page.to_u16()) }
     else if q.scroll == 0 { win.reset() }
     else { win.scroll(.Lines { delta: q.offset.to_i64()-q.scroll.to_i64() },page.to_u16()) }
     let old: Option<(u64,u64)> = if vp.visible.is_empty() { .None } else { .Some((vp.visible[0].index,vp.visible[vp.visible.len()-1].index)) }

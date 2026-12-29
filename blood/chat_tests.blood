@@ -251,6 +251,33 @@ test "settings select all, replace and undo retain original JSON, not a cleared 
     assert p.json.text().ends_with("\n")
 }
 
+test "collapsed results retain compact exact output and expand only on disclosure" {
+    let f = ChatFeed {}
+    let text = "résumé 🧠
+".repeat(800)
+    feed_start(mut f, "a", "Bash", "Read", "cat file")
+    feed_complete(mut f, "a", "Read", "${text}END
+[eval 0]", .None)
+    let rows: Vec<str> = []
+    feed_layout(mut f, true, 80, mut rows)
+    assert f.cells[0].body.is_empty()
+    assert f.cells[0].packed is .Some(block) && block.data.len() < text.len()/4
+    f.cells[0].expanded = true
+    rows.clear()
+    feed_layout(mut f, true, 80, mut rows)
+    assert f.cells[0].packed is .None && f.cells[0].body == "${text}END"
+    f.cells[0].expanded = false
+    pack_output(mut f.cells[0], mut f.compressor)
+    assert f.cells[0].body.is_empty() && f.cells[0].packed is .Some(_)
+    f.cells[0].classic = true
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert f.cells[0].body == "${text}END"
+    feed_start(mut f, "b", "Bash", "Read", "echo ok")
+    feed_complete(mut f, "b", "Read", "ok", .None)
+    assert f.cells[1].body == "ok" && f.cells[1].packed is .None
+}
+
 test "notebook source keeps syntax across reflow; success is muted and errors are red" {
     let f = ChatFeed {}
     for i in 0..2 {

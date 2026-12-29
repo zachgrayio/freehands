@@ -17,6 +17,7 @@ priv struct FeedCell {
     priv description: str = ""
     priv code: str
     priv body: str = ""
+    priv packed: Option<PackedOutput> = .None
     priv status: str = ""
     priv isolated: bool = false
     priv number: Option<u64> = .None
@@ -31,6 +32,7 @@ priv struct FeedCell {
 priv enum Disclosure { Processes, Grid(GridHit), Patch, DiffButton { length: u64, collapse: bool }, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, FileButton { file: u64, length: u64 }, Tasks, Cell, Classic, Source, Result }
 priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
 priv struct ChatFeed {
+    priv compressor: lz4.CompressScratch = lz4.CompressScratch.new()
     priv stream: MarkdownStream = MarkdownStream {}
     priv reflow: bool = true
     priv cache: FeedCache = FeedCache {}
@@ -222,6 +224,33 @@ priv fn cell_body(text: str) -> (str, bool) {
     (terminal.sanitize(text), false)
 }
 
+/// Cold tool output dominates long journals. Pack only the sanitized display
+/// copy, never the worker result, transcript or journal. Reuse the hash table;
+/// compress_block() would reserve the whole source length for every result.
+priv struct PackedOutput { priv size: u64, priv data: Vec<u8> }
+
+priv fn pack_output(mut cell: FeedCell, mut scratch: lz4.CompressScratch) {
+    let size = cell.body.len()
+    if cell.expanded || cell.classic || size < 1024 { return }
+    let data: Vec<u8> = []
+    let n = lz4.compress_block_into(cell.body, mut scratch, mut data) ?? return
+    if n > size - size/8 { return }
+    cell.packed = .Some(PackedOutput { size, data })
+    cell.body = ""
+}
+
+/// Expand once on disclosure, not per frame. No I/O or dependence on a
+/// journal file that might have changed since this cell was displayed.
+priv fn unpack_output(mut cell: FeedCell) {
+    if cell.packed.take() is .Some(packed) {
+        let bytes = lz4.decompress_block(packed.data.view_of(), packed.size) ?? {
+            cell.body = "Output unavailable"
+            return
+        }
+        cell.body = std.text.from_utf8(bytes) ?? "Output unavailable"
+    }
+}
+
 priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done: Option<Completed>) {
     for j in 0..f.running.len() {
         let (key, index) = f.running[j]
@@ -229,7 +258,8 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
         f.reflow = true
         let _ = (try f.running.swap_remove(j)).ok()
         let (body, isolated) = cell_body(output)
-        f.cells[index].body = body.trim_end().clone()
+        f.cells[index].body = body.trim_end()
+        pack_output(mut f.cells[index], mut f.compressor)
         freeze_cell(mut f.cells[index])
         f.cells[index].isolated = isolated
         f.cells[index].title = single(summary)
@@ -417,6 +447,7 @@ priv fn cell_lines(mut c: FeedCell, index: u64, notebook: bool, width: u64, mut 
         for h in move controls { hits.push(FeedHit { row: h.line, index, action: .Grid(move h) }) }
     }
     else {
+        unpack_output(mut c)
         if !notebook && !c.body.is_empty() { cell_plain(mut rows,mut styles,owner,"  │  Output",.Comment) }
         cell_preview(c, inner, index, false, mut rows, mut hits, mut styles, owner)
     }
@@ -575,6 +606,7 @@ priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
     if f.cache.pinned {
         let first = std.num.min(f.cache.cut,tail)
         f.scroll = PINNED_SCROLL
+        f.reveal_patch = .None
         f.first = first
         f.visible = std.num.min(total,page)
         f.reveal = .None
@@ -660,8 +692,11 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                     if f.diffs[i].files[file].expanded { f.reveal_patch = .Some((i,file)) }
                 }
                 .Tasks => f.groups[i].open = !f.groups[i].open
-                .Cell => { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
-                .Classic => f.cells[i].classic = !f.cells[i].classic
+                .Cell | .Classic => {
+                    if hit.action is .Cell { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
+                    else { f.cells[i].classic = !f.cells[i].classic }
+                    pack_output(mut f.cells[i], mut f.compressor)
+                }
                 .Source => { f.cells[i].source_all = !f.cells[i].source_all; f.reveal = .Some(i) }
                 .Result => { f.cells[i].result_all = !f.cells[i].result_all; f.reveal = .Some(i) }
             }

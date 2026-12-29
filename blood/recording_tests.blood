@@ -1,5 +1,30 @@
 namespace freehands
 
+test "streamed checkpoint fingerprint covers the tail and detects same-length edits" {
+    provide { std.sys.MemFs } {
+        let name = "transcript.json"
+        assert fingerprint("/", name)? is .None
+        for n in [0u64, 1, 65535, 65536, 65537, 131072] {
+            let text = "x".repeat(n)
+            std.sys.write_text("/transcript.json", text)?
+            let before = std.perf.heap_bytes()
+            let digest = fingerprint("/", name)?
+            assert std.perf.heap_bytes() - before < 128 * 1024
+            assert digest == .Some(std.crypto.sha256(text))
+        }
+        let prefix = SavedPrefix { items: [message("user", "a".repeat(140000))] }
+        prefix.live = fingerprint("/", name)?
+        publish_history("/", mut prefix)?
+        assert !apply_edits("/", mut prefix)?
+        let updated = message("user", "${"a".repeat(139999)}b")
+        std.sys.write_text("/transcript.json", doc_bytes([updated.clone()])?)?
+        assert (try verify_checkpoint("/", name, prefix.live)) is .Err(_)
+        assert apply_edits("/", mut prefix)? && prefix.items[0] == updated
+        assert prefix.live == fingerprint("/", name)?
+        assert rollback_edit(mut prefix)
+    }
+}
+
 test "recording never reopens an existing directory" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         fixture(FIRST, "/repo", 3)?

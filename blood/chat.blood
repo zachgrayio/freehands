@@ -65,7 +65,6 @@ priv struct Chat {
     priv direct: Option<PendingCell> = .None
     priv composer: CellComposer = CellComposer {}
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
-    priv files: Vec<Candidate> = []
     priv menu: PromptMenu = PromptMenu {}
     priv commands: Map<str, str> = Map.new()
     priv queue_hits: Vec<QueueHit> = []

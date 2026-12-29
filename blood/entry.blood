@@ -25,6 +25,9 @@ pub fn main() -> u8 {
             args[0].push_str("--no-require-git")
             provide { walk.DarwinBulkSys, std.tasks.PoolTasks } { return bgrep.run_cli(args) }
         }
+        // Long-lived agents repeatedly serialize multi-MiB checkpoints and
+        // requests. Select the runtime policy before starting any workers.
+        let _ = std.mem.prefer_low_retention()
         let options = try { parse(std.os.args())? } catch { usage => return cli.report(move usage) }
         let dir = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
         // std::path::absolute, not canonicalize: a profile alias is visible

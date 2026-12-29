@@ -4,8 +4,11 @@ namespace freehands
 
 priv struct ProjectLinks {
     priv prefix: str = ""
-    priv paths: Map<str,str> = Map.new()
-    priv names: Map<str,str> = Map.new()
+    // The completion list owns the original spelling. Index it rather than
+    // keeping another two copies of each path. Zero means ambiguous.
+    priv files: Vec<Candidate> = []
+    priv paths: Map<str,u64> = Map.new()
+    priv names: Map<str,u64> = Map.new()
 }
 
 priv fn link_key(path: str) -> str {
@@ -13,20 +16,23 @@ priv fn link_key(path: str) -> str {
     if std.os.target() is .Windows { std.text.ascii_lower_str(normal) } else { normal }
 }
 
-priv fn index_links(mut f: ChatFeed, cwd: str, files: Vec<Candidate>, trusted: bool) {
+priv fn index_links(mut f: ChatFeed, cwd: str, move files: Vec<Candidate>, trusted: bool) {
     let idx = ProjectLinks {}
     if trusted {
         let root = link_key(cwd)
         idx.prefix = if root.ends_with("/") { root } else { "$root/" }
-        for file in files {
+        for i in 0..files.len() {
+            let file = files[i]
             let key = link_key(file.path)
             let base = if (try key.rfind("/")).ok() is .Some(i) { key[i+1..key.len()].clone() } else { key.clone() }
-            let path = if idx.names.lookup_str(base) is .Some(_) { "" } else { file.path.clone() }
-            idx.names.put(base, path)
-            idx.paths.put(key, file.path.clone())
+            let unique = if idx.names.lookup_str(base) is .Some(_) { 0u64 } else { i+1 }
+            idx.names.put(base, unique)
+            idx.paths.put(key, i)
         }
     }
+    idx.files = move files
     f.project = move idx
+    f.reflow = true
     f.dirty_messages.clear()
     for i in 0..f.lines.len() {
         if f.lines[i] is .Answer { .. } || f.lines[i] is .Prompt { .. } || f.lines[i] is .Text { .. } { f.dirty_messages.push(i) }
@@ -37,16 +43,18 @@ priv fn indexed_file(idx: ProjectLinks, text: str, explicit: bool, exact: bool) 
     if text.is_empty() || idx.prefix.is_empty() { return .None }
     let key = link_key(text)
     if !key.contains("/") {
-        let path = idx.names.get_cloned_str(key) ?? return .None
-        if path.is_empty() { return .None }
+        let entry = idx.names.get_cloned_str(key) ?? return .None
+        if entry == 0 { return .None }
+        let path = idx.files[entry-1].path
         if !explicit && !key.contains(".") {
             if !exact || path != text && !path.ends_with("/$text") { return .None }
         }
-        return .Some(path)
+        return .Some(path.clone())
     }
     let at = if key.starts_with(idx.prefix) { idx.prefix.len() } else { 0u64 }
     while at+2 <= key.len() && key.byte(at) == '.' && key.byte(at+1) == '/' { at += 2 }
-    idx.paths.get_cloned_str(key[at..key.len()])
+    let i = idx.paths.get_cloned_str(key[at..key.len()]) ?? return .None
+    .Some(idx.files[i].path.clone())
 }
 
 priv fn link_boundary(b: u8) -> bool {

@@ -82,7 +82,7 @@ test "project links arrive after replay without changing text or guessing an amb
     let _ = feed_viewport(mut s.feed, rows.len(), 20)
     assert link_at(s, 13, 0) is .None
     let files: Vec<Candidate> = [candidate("a/lib.rs"), candidate("b/lib.rs"), candidate("src/main.rs"), candidate("src/with spaces.rs")]
-    index_links(mut s.feed, s.cwd, files, true)
+    index_links(mut s.feed, s.cwd, files.clone(), true)
     rows.clear()
     feed_layout(mut s.feed, true, 120, mut rows)
     assert rows == before
@@ -92,7 +92,7 @@ test "project links arrive after replay without changing text or guessing an amb
     for x in [8u64, 21, 34] { assert link_at(s, x, 2) is .None }
     assert link_at(s, 7, 4) == .Some("src/main.rs")
     assert link_at(s, 16, 6) == .Some("src/with spaces.rs") && link_at(s, 25, 6) == .Some("guide.md")
-    index_links(mut s.feed, s.cwd, files, false)
+    index_links(mut s.feed, s.cwd, move files, false)
     rows.clear()
     feed_layout(mut s.feed, true, 120, mut rows)
     assert link_at(s, 13, 0) is .None

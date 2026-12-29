@@ -33,7 +33,7 @@ priv fn close_menu(e: Dispatcher, mut s: Chat) {
 priv fn refresh_mentions(mut s: Chat) {
     let at = s.menu.at ?? return
     if mention_start(s.draft.text(), s.draft.caret()) != .Some(at) { return }
-    let items = top_mentions(s.files, s.draft.text()[at+1..s.draft.caret()])
+    let items = top_mentions(s.feed.project.files, s.draft.text()[at+1..s.draft.caret()])
     let selected = 0u64
     if s.menu.selected < s.menu.choices.len() {
         for i in 0..items.len() { if items[i] == s.menu.choices[s.menu.selected] { selected = i; break } }

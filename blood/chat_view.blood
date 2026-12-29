@@ -32,8 +32,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .Verified { stage, error, result } => return finish_check(mut e, mut s, stage, error, move result)
         .Files { cwd, files } => {
             if cwd != s.cwd { return .None }
-            index_links(mut s.feed, s.cwd, files, s.folder.trusted == .Some(true))
-            s.files = files
+            index_links(mut s.feed, s.cwd, move files, s.folder.trusted == .Some(true))
             if s.menu.at is .None { return .Redraw }
             refresh_mentions(mut s)
         }

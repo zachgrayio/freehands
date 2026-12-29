@@ -29,10 +29,10 @@ test "prompt: refresh keeps selection and Unicode suffix, closed menus stay clos
     for _ in 0..4 { let _ = s.draft.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT }) }
     s.menu.at = mention_start(s.draft.text(), s.draft.caret())
     assert s.menu.at == .Some(3)
-    s.files = [candidate("src/main.rs")]
+    s.feed.project.files = [candidate("src/main.rs")]
     refresh_mentions(mut s)
     assert s.menu.choices == ["@src/main.rs"]
-    s.files = [candidate("main.c"), candidate("src/main.rs")]
+    s.feed.project.files = [candidate("main.c"), candidate("src/main.rs")]
     refresh_mentions(mut s)
     assert s.menu.selected == 1
     assert s.draft.replace_range(3, s.draft.caret(), "${s.menu.choices[s.menu.selected]} ")

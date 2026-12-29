@@ -166,6 +166,23 @@ test "streamed blocks preserve link IDs, image slots and forward references" {
 }
 
 
+test "absolute Home and End override pinned scroll in chat and filtered results" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .Some(true) } }
+    s.feed.visible = 20
+    for _ in 0..2 {
+        s.feed.scroll = PINNED_SCROLL
+        for _ in 0..2 {
+            assert message_input(mut s,settings_key(terminal.KEY_HOME,true),[])
+            if s.feed.search is .Some(q) { assert q.scroll == 0xffff_ffff }
+            else { assert s.feed.scroll == 0xffff_ffff }
+        }
+        assert message_input(mut s,settings_key(terminal.KEY_END,true),[])
+        if s.feed.search is .Some(q) { assert q.scroll == 0 }
+        else { assert s.feed.scroll == 0 }
+        s.feed.search = .Some(FeedSearch { scroll: PINNED_SCROLL })
+    }
+}
+
 test "Home and one-line anchored scrolls reproduce the full history including banner and prompt gaps" {
     let f = ChatFeed {}
     for i in 0..50 { feed_prompt(mut f,"prompt $i"); feed_answer(mut f,"reply $i") }

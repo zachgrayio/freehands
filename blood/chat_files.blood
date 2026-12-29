@@ -126,8 +126,7 @@ priv fn close_index(move idx: FileIndex) {
 
 priv fn index_checkout(mut e: Dispatcher, mut s: Chat) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if move e.files.take() is .Some(old) { close_index(move old) }
-    s.files.clear()
-    index_links(mut s.feed, s.cwd, s.files, false)
+    index_links(mut s.feed, s.cwd, [], false)
     s.menu = PromptMenu {}
     let visible = std.sync.Shared.new_mutex<bool>(false)
     let events = std.sync.Channel.new<()>(1)

@@ -25,6 +25,7 @@ priv struct FeedCache {
 // Scroll input is relative while anchored. Keep ample space on both sides
 // of this value for wheel events, distinct from Ctrl+Home and Ctrl+End.
 priv const PINNED_SCROLL: u64 = 0x8000_0000
+priv const HISTORY_FIRST: u64 = 0xffff_ffff
 
 priv fn needs_gap(f: ChatFeed, index: u64) -> bool {
     index < f.lines.len() && (f.lines[index] is .Prompt { .. } || f.lines[index] is .Command { .. })
@@ -37,7 +38,7 @@ priv fn anchored_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, ba
     let vp = std.mem.replace(mut f.cache.viewport,tui.Viewport.new())
     let reflow = !f.cache.pinned || f.reflow || f.cache.notebook != notebook || f.cache.width != width
     if reflow { vp.reflow() }
-    let home = f.scroll == 0xffff_ffff
+    let home = f.scroll == HISTORY_FIRST
     if home { vp.scroll(.First) }
     else if target is .Some(index) {
         vp.window.top = .Some(tui.ViewportAnchor { row: index+1 })
@@ -119,7 +120,7 @@ priv fn take_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, move b
     if f.jump.take() is .Some(n) && n > 0 && n <= f.prompts.len() { target = .Some(f.prompts[n-1]) }
     if outside && f.reveal is .Some(i) && i < f.calls.len() { target = .Some(f.calls[i]) }
     if f.reveal_copy { target = f.selected }
-    if target is .Some(_) || f.scroll == 0xffff_ffff || f.cache.pinned && f.scroll != 0 || f.scroll > 0 && need > rows.len() && f.cache.start > 0 {
+    if target is .Some(_) || f.scroll == HISTORY_FIRST || f.cache.pinned && f.scroll != 0 || f.scroll > 0 && need > rows.len() && f.cache.start > 0 {
         anchored_flow(mut f,notebook,width,page,banner,mut rows,target)
         return move rows
     }
