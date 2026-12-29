@@ -150,22 +150,27 @@ def idle_metrics(group, master):
 def terminal(master, task, start, group, metrics):
     buf = bytearray()
     script = [(b'\033[?u\033[c', b'\033[?1;2c'), (b'Trust this folder', b'n')]
+    # A slow startup can draw a trust banner before the composer is live.
+    # Wait for both, not just the first text fragment of a partial frame.
+    script.append((b'Untrusted folder', b''))
+    ready = '↑ Send'.encode()
     if task == b'undo':
-        script.extend([(b'Untrusted folder', b'undo:1\r'), (b'Worked for', b'/undo\r'),
+        script.extend([(ready, b'undo:1\r'), (b'Worked for', b'/undo\r'),
                        (b'Undo these changes?', b'\033[B\r'), (b'Undone:', b'/quit\r')])
     else:
-        script.append((b'Untrusted folder', b'/quit\r'))
+        script.append((ready, b'/quit\r'))
     for marker, answer in script:
         while marker not in buf:
             block = os.read(master, 8192)
             require(block, buf[-250:])
             buf.extend(block)
         del buf[:buf.index(marker) + len(marker)]
-        if marker == b'Untrusted folder':
+        if marker == ready:
             metrics['ready_ms'] = (time.perf_counter_ns() - start) / 1e6
             if task == b'idle':
                 metrics.update(idle_metrics(group, master))
-        os.write(master, answer)
+        if answer:
+            os.write(master, answer)
     return b'ready'
 
 

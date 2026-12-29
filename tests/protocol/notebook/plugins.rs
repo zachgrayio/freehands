@@ -1415,7 +1415,10 @@ async fn python_notebook() -> Result<()> {
             json!({"action":action,"code":code}),
         )
         .await?;
-        ensure!(text.contains(expected), "{code}: {text}");
+        ensure!(
+            !text.contains("Traceback (most recent call last)") && text.contains(expected),
+            "{code}: {text}"
+        );
     }
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(child.wait().await?.success());

@@ -1,6 +1,7 @@
 """Drive the distributed worker over real v1 pipes. No user Python or mise."""
 
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -51,9 +52,14 @@ class Worker(unittest.TestCase):
         self.expected_exit = 0
         errors = self.errors.open("wb")
         self.addCleanup(errors.close)
+        env = os.environ.copy()
+        if sys.platform == "win32":
+            env.pop("PROCESSOR_ARCHITECTURE", None)
+            env.pop("PROCESSOR_ARCHITEW6432", None)
         self.child = subprocess.Popen(
             [sys.executable, *args],
             cwd=self.root,
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -277,6 +283,8 @@ task = await start()"""
         self.initialize()
         reply = self.cell("alias = np; assert 'numpy' not in sys.modules")
         self.assertIn(["Modules", "alias", "module"], reply["bindings"])
+        if sys.platform == "win32":
+            self.cell("import platform; assert platform.machine(), sys.version")
         self.cell("assert 'arange' in dir(np) and 'DataFrame' in dir(pl)")
 
     def test_file_errors(self):

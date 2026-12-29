@@ -2022,14 +2022,16 @@ async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_ca
     let (server, mut term) =
         super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
     term.skip_project().await;
+    term.until_visible("↑ Send").await;
     term.type_keys("/code\r");
-    term.until("Run cell").await;
+    term.until_visible("Run cell").await;
     term.type_keys("worksheet_total = 6 * 7");
-    term.until("6 * 7").await;
+    term.until_visible("6 * 7").await;
+    term.until_visible("Run cell").await;
     term.click_label("Run cell");
-    term.until("int = 42").await;
+    term.until_visible("int = 42").await;
     term.type_keys("\x1b");
-    term.until("Ask anything").await;
+    term.until_visible("Ask anything").await;
     term.type_keys("inspect my value\r");
     let mut ws = connect(&server).await?;
     let first = recv(&mut ws).await;
@@ -2055,13 +2057,14 @@ async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_ca
         "{result}"
     );
     send(&mut ws, done("end", say("calculation complete"))).await;
-    term.until("Worked for").await;
+    term.until_visible("Worked for").await;
+    term.until_visible("↑ Send").await;
     term.type_keys("/code\r");
-    term.until("Run cell").await;
+    term.until_visible("Run cell").await;
     term.type_keys("worksheet_to");
-    term.until("Tab  worksheet_total").await;
+    term.until_visible("Tab  worksheet_total").await;
     term.type_keys("\t = )");
-    term.until("Parse error").await;
+    term.until_visible("Parse error").await;
     Ok(())
 }
 
@@ -2697,6 +2700,8 @@ async fn composer_tray_keeps_two_footer_rows_and_mouse_targets() -> anyhow::Resu
     )
     .await?;
     term.skip_project().await;
+    // The footer can survive a loading frame that has no composer buttons.
+    term.until_visible("↑ Send").await;
     term.until_visible("? keys").await;
     assert_eq!(term.label_position("Ask ▾"), (25, 7));
     assert_eq!(term.label_position("↑ Send"), (27, 90));
@@ -2722,6 +2727,7 @@ async fn composer_tray_keeps_two_footer_rows_and_mouse_targets() -> anyhow::Resu
     assert!(term.screen().contains("mouse send"));
     term.type_keys("\x1b");
     term.until_gone("empty prompt to switch modes").await;
+    term.until_visible("↑ Send").await;
     term.cancel_drag("↑ Send");
     term.until_visible("mouse sendq7xz").await;
     term.click_label("↑ Send");

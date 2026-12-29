@@ -8,6 +8,16 @@ import traceback
 from contextlib import closing, nullcontext, suppress
 from types import BuiltinFunctionType, FunctionType, ModuleType
 
+# A Windows service or Bazel action can omit PROCESSOR_ARCHITECTURE and
+# deny WMI. CPython then reports an empty platform.machine(), so Polars
+# mistakes every CPU flag for an unknown one. Supply the interpreter's ABI
+# as the missing fallback, not a list of features: Polars still runs CPUID.
+if sys.platform == "win32" and not os.environ.get("PROCESSOR_ARCHITECTURE"):
+    import sysconfig
+
+    if sysconfig.get_platform() == "win-amd64":
+        os.environ["PROCESSOR_ARCHITECTURE"] = "AMD64"
+
 # -I excludes the workspace, the user site and even this trusted plugin directory.
 sys.path.insert(0, os.path.dirname(__file__))
 import _freehands
