@@ -394,20 +394,26 @@ impl Owner {
         Ok(())
     }
 
-    fn run(
-        mut self,
-        mut queue: mpsc::Receiver<Command>,
-        ready: oneshot::Sender<Notifier<Control>>,
-    ) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    fn isolate_umask() -> Result<()> {
         // iceoryx2 changes umask while binding Unix datagram listeners. On
         // Linux give only this dedicated thread a private filesystem context:
         // otherwise concurrent file creation and spawned Bash can inherit it.
         // SAFETY: CLONE_FS copies cwd/root/umask, not file descriptors or
         // address space. This thread uses absolute paths and never runs Bash.
-        #[cfg(target_os = "linux")]
         if unsafe { libc::unshare(libc::CLONE_FS) } != 0 {
             return Err(std::io::Error::last_os_error()).context("Isolating IPC umask");
         }
+        Ok(())
+    }
+
+    fn run(
+        mut self,
+        mut queue: mpsc::Receiver<Command>,
+        ready: oneshot::Sender<Notifier<Control>>,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        Self::isolate_umask()?;
         let nonce = Uuid::new_v4().simple();
         let name = format!("fh-ctl/{}/{nonce}", std::process::id());
         // No other process can issue owner commands. A local socket pair
