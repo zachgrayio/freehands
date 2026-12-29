@@ -60,6 +60,38 @@ enum Version {
     Object { mode: String, id: String },
     Merged(Vec<u8>),
 }
+// Git's stat cache describes the staged checkout *before* rename. A ctime
+// change can look dirty, while a same-size edit can also look clean. Guard
+// compensation with the bytes actually installed (including CRLF/filters).
+#[derive(PartialEq)]
+pub(super) enum Installed {
+    File(fs::Permissions, [u8; 32]),
+    Link(std::path::PathBuf),
+}
+
+pub(super) fn installed(path: &Path) -> Result<Option<Installed>> {
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    if meta.is_symlink() {
+        return Ok(Some(Installed::Link(fs::read_link(path)?)));
+    }
+    ensure!(meta.is_file(), "Not a regular file");
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "Not a regular file");
+    let hash = crate::session::document::fingerprint(&mut file, None)?;
+    Ok(Some(Installed::File(metadata.permissions(), hash)))
+}
+
 /// Planned per-file action inside an undo [`Plan`].
 #[derive(PartialEq)]
 pub struct Step {
@@ -172,25 +204,24 @@ impl Snapshots {
                 .await
                 .context("Files changed while preparing undo. Review again.")?;
         }
-        let mut written = Vec::new();
-        for step in &plan.steps {
-            if let Err(error) = self.install(step, &step.result, &step.source).await {
+        let mut written: Vec<(&Step, Option<Installed>)> = Vec::new();
+        for (index, step) in plan.steps.iter().enumerate() {
+            // No later step can fail after the last (or only) publication.
+            let guard = index + 1 < plan.steps.len();
+            let result = self.install(step, &step.result, &step.source, guard).await;
+            if let Err(error) = result {
                 // Never restore unrelated paths. Compensate in reverse order,
                 // using the preflight tree rather than the undo target.
                 let mut failed = Vec::new();
-                for previous in written.into_iter().rev() {
-                    let previous: &Step = previous;
+                for (previous, expected) in written.into_iter().rev() {
                     let rollback = async {
                         self.check_path(&previous.path)?;
                         let path = self.root.join(&previous.path);
-                        let unchanged = match &previous.result {
-                            Version::Missing => matches!(path.symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound),
-                            Version::Merged(data) => path.symlink_metadata()?.is_file() && fs::read(&path)?==*data,
-                            Version::Object{..} => self.git(&["--literal-pathspecs","diff-files","--quiet","--no-ext-diff","--no-textconv","--",&previous.path]).await.is_ok(),
-                        };
-                        ensure!(unchanged,"Concurrent change");
-                        self.install(previous,&previous.current,&plan.now).await
-                    }.await;
+                        ensure!(installed(&path)? == expected, "Concurrent change");
+                        self.install(previous, &previous.current, &plan.now, false)
+                            .await
+                    }
+                    .await;
                     if let Err(e) = rollback {
                         failed.push(format!("{}: {e}", previous.path));
                     }
@@ -204,12 +235,19 @@ impl Snapshots {
                 }
                 return Err(error);
             }
-            written.push(step);
+            written.push((step, result?));
         }
         Ok(())
     }
 
-    async fn install(&self, step: &Step, version: &Version, source: &str) -> Result<()> {
+    async fn install(
+        &self,
+        step: &Step,
+        version: &Version,
+        source: &str,
+        guard: bool,
+    ) -> Result<Option<Installed>> {
+        let mut expected = None;
         let target = self.root.join(&step.path);
         match version {
             Version::Missing => {
@@ -224,6 +262,13 @@ impl Snapshots {
                 use std::io::Write;
                 let mode = target.symlink_metadata()?;
                 ensure!(mode.is_file(), "Not a regular file");
+                if guard {
+                    use sha2::{Digest, Sha256};
+                    expected = Some(Installed::File(
+                        mode.permissions(),
+                        Sha256::digest(bytes).into(),
+                    ));
+                }
                 storage::replace(&target, |f| {
                     f.write_all(bytes)?;
                     f.set_permissions(mode.permissions())?;
@@ -249,10 +294,14 @@ impl Snapshots {
                 .with_context(|| format!("Restore checkout failed for {}", step.path))?;
                 self.check_path(&step.path)?;
                 fs::create_dir_all(parent)?;
-                fs::rename(stage.path().join(&step.path), &target)?;
+                let staged = stage.path().join(&step.path);
+                if guard {
+                    expected = Some(installed(&staged)?.context("Missing staged checkout")?);
+                }
+                fs::rename(staged, &target)?;
             }
         }
-        Ok(())
+        Ok(expected)
     }
     /// Compute a dry-run undo [`Plan`] starting from checkpoint `from`, or the latest turn.
     pub async fn preview(&self, from: Option<&str>) -> Result<Plan> {
