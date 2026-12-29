@@ -168,7 +168,7 @@ priv fn launch_worker(p: Plugin, dir: str, session: str, env: Vec<(str, str)>, s
     let cmd = std.sys.command(p.command)
     cmd.args = p.args.clone()
     cmd.cwd = dir.clone()
-    let exe = std.os.self_path() ?? fail WireError.Invalid
+    let exe = worker_host_path() ?? fail WireError.Invalid
     cmd.env = .Some(worker_environment(env, session, exe))
     cmd.timeout_ns = seconds * 1_000_000_000
     let options = std.sys.SpawnOptions.piped()

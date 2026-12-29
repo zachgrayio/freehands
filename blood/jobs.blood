@@ -274,7 +274,7 @@ priv fn spawn_job(mut jobs: Jobs, owner: str, cwd: str, session: str, request: s
     cmd.args = std.json.decode<Vec<str>>(std.json.encode(args)) ?? fail WireError.Invalid
     cmd.cwd = cwd.clone()
     let exe = host_reexec() ?? fail WireError.Invalid
-    cmd.env = .Some(worker_environment(jobs.env, session, std.os.self_path() ?? fail WireError.Invalid))
+    cmd.env = .Some(worker_environment(jobs.env, session, worker_host_path() ?? fail WireError.Invalid))
     cmd.timeout_ns = seconds * 1_000_000_000
     let uuid = std.Uuid.v4() ?? fail WireError.Invalid
     let path = std.path.join(session, "outputs/job-${uuid.text()}.txt")

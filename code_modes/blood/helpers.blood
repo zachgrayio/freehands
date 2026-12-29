@@ -80,8 +80,12 @@ priv fn command_args(input: str) -> Vec<str> fails { blood.eval.Gap } {
     args
 }
 
+priv fn worker_image() -> str needs { std.os.Libc } fails { blood.eval.Gap } {
+    if std.os.linux() { "/proc/${std.os.current_pid()}/exe" } else { std.os.self_path() ?? fail gap("Missing worker path") }
+}
+
 priv fn rg_prelude() -> str needs { std.os.Libc } fails { blood.eval.Gap } {
-    let exe = std.os.self_path() ?? fail gap("Missing worker path")
+    let exe = worker_image()?
     let quote = exe.replace("'", "'\\''")
     rg_asset.replace(r#""$FREEHANDS_EXE""#, "'$quote'")
 }
@@ -98,7 +102,7 @@ priv fn resolve_argv(args: Vec<str>) -> std.sys.Command needs { std.os.Libc, std
     let first = 1u64
     if cmd.program == "rg" {
         if std.sys.which("rg", .BinaryOnly) is .None {
-            cmd.program = std.os.self_path() ?? fail gap("Missing worker path")
+            cmd.program = worker_image()?
             cmd.args.push("rg")
         } else { cmd.args.push("--no-require-git") }
     }

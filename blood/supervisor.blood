@@ -10,6 +10,13 @@ priv fn host_reexec() -> str needs { std.os.Libc } fails { std.os.Errno } {
     if std.os.linux() { "/proc/self/exe" } else { std.os.self_path()? }
 }
 
+/// FREEHANDS_EXE is evaluated in a *different* process, possibly after
+/// an upgrade. Address this live host, not /proc/self (the worker shell)
+/// or the now-unlinked installation path. Never persist this session link.
+priv fn worker_host_path() -> str needs { std.os.Libc } fails { std.os.Errno } {
+    if std.os.linux() { "/proc/${std.os.current_pid()}/exe" } else { std.os.self_path()? }
+}
+
 @repr(C)
 priv struct ChildUsage { priv words: [i64; 18] }
 

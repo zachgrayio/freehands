@@ -81,8 +81,21 @@ test "Linux notebook supervisor survives replacement of the running host" {
         // Hold the old inode through unlink, then start its real worker trampoline.
         let cmd = std.sys.command("/bin/sh")
         cmd.cwd = dir.clone()
-        cmd.args = ["-ec", r#"cp "$1" host; exec 9<host; rm host; exec /proc/self/fd/9 --internal-probe /bin/echo live"#, "test", exe]
+        cmd.args = ["-ec", r#"cp "$1" host; exec 9<host; rm host; exec /proc/self/fd/9 --internal-probe /bin/echo live"#, "test", exe.clone()]
         let out = std.sys.run_bytes(cmd, 4096)?
         assert out.status == (.Code { code: 0 }) && out.stdout.to_str()? == "live\n"
+        // Search, peer commands and CLI callbacks use the exported path
+        // inside the worker, where /proc/self would refer to the shell.
+        cmd.args = ["-ec", r#"
+cp "$1" host; exec 9<host; rm host
+mkdir code_modes
+printf 'name="demo"\nprotocol=1\ncommand="/bin/sh"\nargs=["%s/demo"]\n' "$PWD" >code_modes/demo.toml
+printf '"$FREEHANDS_EXE" --version > "%s/marker"\n' "$PWD" > demo
+# The probe exits before the protocol handshake; only test the callback.
+/proc/self/fd/9 --home "$PWD" code_mode check demo 2>/dev/null || :
+grep '^freehands ' marker
+"#, "test", exe]
+        let callback = std.sys.run_bytes(cmd,4096)?
+        assert callback.status == (.Code { code: 0 })
     }
 }
