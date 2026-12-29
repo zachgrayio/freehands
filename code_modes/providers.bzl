@@ -58,6 +58,29 @@ WORKERS = with_blood(_workers(NATIVE_MODES), _workers(MODES))
 MANIFESTS = with_blood(_manifests(NATIVE_MODES).keys(), _manifests(MODES).keys())
 MANIFEST_RENAMES = with_blood(_manifests(NATIVE_MODES), _manifests(MODES))
 
+# The desktop derives its app identity from the real executable. Copy it
+# beside its providers under the same basename as the packaged host; a
+# launcher symlink would resolve back into the compiler output directory.
+def _host_binary(ctx):
+    src = ctx.file.src
+    out = ctx.actions.declare_file(src.basename)
+    copy_file_action(ctx, src, out)
+    runfiles = ctx.runfiles(files = ctx.files.data).merge_all([
+        dep[DefaultInfo].default_runfiles
+        for dep in ctx.attr.data
+    ])
+    return [DefaultInfo(executable = out, runfiles = runfiles)]
+
+host_binary = rule(
+    implementation = _host_binary,
+    executable = True,
+    attrs = {
+        "src": attr.label(mandatory = True, allow_single_file = True),
+        "data": attr.label_list(),
+    },
+    toolchains = COPY_FILE_TOOLCHAINS,
+)
+
 def _providers(ctx):
     # One data target; derive .exe from each worker's actual output, not the host.
     files = []

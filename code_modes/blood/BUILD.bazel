@@ -1,4 +1,5 @@
 load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
+load("//blood:build.bzl", "executable_name")
 load("//code_modes:providers.bzl", "with_blood")
 
 filegroup(
@@ -10,10 +11,7 @@ filegroup(
 native_binary(
     name = "freehands_blood",
     src = "//blood:worker",
-    out = select({
-        "@platforms//os:windows": "freehands_blood.exe",
-        "//conditions:default": "freehands_blood",
-    }),
+    out = executable_name("freehands_blood"),
     target_compatible_with = with_blood([], ["@platforms//:incompatible"]),
     visibility = ["//visibility:public"],
 )

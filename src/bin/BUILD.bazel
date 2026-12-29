@@ -1,10 +1,9 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
-load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("//bazel:host_test.bzl", "host_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "OPT_STRIP_RUSTC_FLAGS", "WORKERS", "providers")
+load("//code_modes:providers.bzl", "MANIFESTS", "OPT_STRIP_RUSTC_FLAGS", "WORKERS", "host_binary", "providers")
 
 _SOURCES = glob(["freehands/**/*.rs"])
 _INCLUDES = ["//blood:settings.json", "//icons:mark.rs", "//gui:src/model.rs"]
@@ -16,32 +15,20 @@ providers(
     visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__", "//tests:__pkg__"],
 )
 
-# Black-box tests discover workers and resources next to the real executable.
-copy_file(
+_HOST_DATA = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"]
+
+host_binary(
+    name = "freehands",
+    src = "//blood:host",
+    data = _HOST_DATA + [":desktop_assets"],
+    visibility = ["//visibility:public"],
+)
+
+host_binary(
     name = "blood_stress_host",
     testonly = True,
     src = "//blood:stress_participant",
-    out = "stress-participant.exe",
-    is_executable = True,
     visibility = ["//tests:__pkg__"],
-)
-
-# Both development hosts discover the same sibling files as in the archive.
-# A symlink to //blood:host alone resolves outside this directory on Unix.
-_HOST_DATA = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"]
-
-copy_file(
-    name = "blood_executable",
-    src = "//blood:host",
-    out = "freehands-blood.exe",
-    is_executable = True,
-)
-
-native_binary(
-    name = "blood",
-    src = ":blood_executable",
-    data = _HOST_DATA + [":desktop_assets"],
-    visibility = ["//blood:__pkg__", "//tests:__pkg__"],
 )
 
 copy_to_directory(
@@ -156,7 +143,8 @@ copy_to_directory(
 )
 
 rust_binary(
-    name = "freehands",
+    name = "freehands-rust",
+    crate_name = "freehands",
     srcs = _SOURCES,
     crate_root = "freehands/main.rs",
     compile_data = _INCLUDES,
@@ -177,7 +165,7 @@ rust_binary(
 
 host_test(
     name = "cli_test",
-    crate = ":freehands",
+    crate = ":freehands-rust",
     crate_features = crate_data()["crate_features"],
     deps = all_crate_deps(normal_dev = True),
 )

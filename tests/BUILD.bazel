@@ -3,8 +3,8 @@ load("//bazel:host_test.bzl", "host_test")
 
 # Reuse the actual black-box tests and their Rust fixtures. Only the host
 # changes. Keep the complete reference suites enabled throughout the port.
-_RUST = "//src/bin:freehands"
-_BLOOD = "//src/bin:blood"
+_RUST = "//src/bin:freehands-rust"
+_BLOOD = "//src/bin:freehands"
 _STRESS = "//src/bin:blood_stress_host"
 
 _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [

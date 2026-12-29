@@ -10,8 +10,8 @@ git archive HEAD | tar -xf - -C "$out/source"
 cd "$out/source"
 for host in blood rust; do
     case "$host" in
-        blood) target=//blood:host; path=blood/freehands-blood.exe ;;
-        rust) target=//evals:rust_host; path=src/bin/freehands ;;
+        blood) target=//blood:host; path=blood/freehands ;;
+        rust) target=//evals:rust_host; path=src/bin/freehands-rust ;;
     esac
     base=$(mktemp -d "$out/$host-XXXXXXXX")
     echo "Building $target (log: $out/$host.log)"

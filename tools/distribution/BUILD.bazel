@@ -3,6 +3,7 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefi
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_python//python:defs.bzl", "py_test")
+load("//blood:build.bzl", "executable_name")
 load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "NATIVE_MODES", "WORKERS")
 
 _NOTICES = [
@@ -53,10 +54,6 @@ pkg_files(
     name = "host",
     srcs = ["//blood:host"],
     attributes = pkg_attributes(mode = "0755"),
-    renames = select({
-        "@platforms//os:windows": {"//blood:host": "freehands.exe"},
-        "//conditions:default": {"//blood:host": "freehands"},
-    }),
 )
 
 pkg_files(
@@ -121,6 +118,7 @@ _NOTICE_PATHS = ["LLVM-LICENSE.txt"] + [
 # Only the verified, byte-for-byte rules_pkg output leaves the execution root.
 [native_binary(
     name = task,
+    out = executable_name(task),
     src = "//blood:distribution",
     args = [
         task,

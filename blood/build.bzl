@@ -1,5 +1,12 @@
 """Blood builds run as native actions, including on agents with no Bash."""
 
+def executable_name(name):
+    """Use the platform's installed filename, including for Skylib launchers."""
+    return select({
+        "@platforms//os:windows": name + ".exe",
+        "//conditions:default": name,
+    })
+
 def _build(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
     standalone = ctx.attr.mode == "tool"

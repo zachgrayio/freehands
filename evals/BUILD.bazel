@@ -3,7 +3,7 @@ load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
 # Compare only the reference executable, not its worker runfiles.
 pkg_files(
     name = "rust_host",
-    srcs = ["//src/bin:freehands"],
+    srcs = ["//src/bin:freehands-rust"],
     tags = ["manual"],
 )
 

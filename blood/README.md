@@ -1,6 +1,6 @@
 # Freehands in Blood
 
-This branch switches `//:freehands` and the `rules_pkg` release archive to the Blood host (`blood/`). The original Rust host (`//src/bin:freehands`) remains in the repository as a test and benchmark reference.
+This branch switches `//:freehands` and the `rules_pkg` release archive to the Blood host (`blood/`). The original Rust host (`//src/bin:freehands-rust`) remains in the repository as a test and benchmark reference.
 
 ## Build, run and test
 

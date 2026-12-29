@@ -220,6 +220,22 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
     );
 }
 
+#[test]
+fn desktop_executable_identity() -> anyhow::Result<()> {
+    // X11 derives WM_CLASS from the real executable, not the Bazel label or argv[0].
+    let name = if option_env!("FH_REFERENCE_EDITOR").is_some() {
+        "freehands"
+    } else {
+        "freehands-rust"
+    };
+    let expected = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let host = std::path::Path::new(crate::host::executable());
+    assert!(host.ends_with(&expected), "{host:?}");
+    let resolved = std::fs::canonicalize(host)?;
+    assert!(resolved.ends_with(&expected), "{resolved:?}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn blood_peer_cli_with_reference_editor() -> anyhow::Result<()> {
     let Some(editor) = option_env!("FH_REFERENCE_EDITOR") else {

@@ -2,8 +2,8 @@ load("@bazel_skylib//rules:native_binary.bzl", "native_test")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("//code_modes:providers.bzl", "NATIVE_MODES")
-load(":build.bzl", "blood_build")
+load("//code_modes:providers.bzl", "BLOOD_PLATFORM", "NATIVE_MODES")
+load(":build.bzl", "blood_build", "executable_name")
 
 exports_files(["settings.json"], visibility = ["//src/bin:__pkg__"])
 
@@ -60,7 +60,8 @@ TOOLS = [":clang", "@llvm//tools:llvm-ar"] + select({
 genrule(
     name = "driver",
     srcs = glob(["driver/*.blood"]) + [":seed", "driver/bootstrap.cmd"],
-    outs = ["build_driver.exe"],
+    # genrule.outs is not configurable. Stage 0 always runs on the host.
+    outs = ["build_driver.exe" if BLOOD_PLATFORM == "//bazel:windows_x86_64" else "build_driver"],
     cmd_bash = """
         work=$$(mktemp -d)
         trap 'rm -rf "$$work"' EXIT
@@ -80,7 +81,7 @@ genrule(
 
 blood_build(
     name = "compiler",
-    out = "blood.exe",
+    out = executable_name("blood"),
     compiler = ":seed",
     mode = "compiler",
     link_tools = TOOLS,
@@ -89,10 +90,7 @@ blood_build(
 
 blood_build(
     name = "worker",
-    out = select({
-        "@platforms//os:windows": "freehands_blood.exe",
-        "//conditions:default": "freehands_blood",
-    }),
+    out = executable_name("freehands_blood"),
     compiler = ":compiler",
     mode = select({
         ":release": "worker-release",
@@ -174,7 +172,7 @@ config_setting(
 
 blood_build(
     name = "host",
-    out = "freehands-blood.exe",
+    out = executable_name("freehands"),
     compiler = ":compiler",
     mode = select({
         ":release": "--release",
@@ -192,7 +190,7 @@ blood_build(
 blood_build(
     name = "stress_participant",
     testonly = True,
-    out = "stress-participant.exe",
+    out = executable_name("stress-participant"),
     compiler = ":compiler",
     mode = "--dev",
     link_tools = TOOLS,
@@ -204,7 +202,7 @@ blood_build(
 
 alias(
     name = "freehands",
-    actual = "//src/bin:blood",
+    actual = "//src/bin:freehands",
     visibility = ["//visibility:public"],
 )
 
@@ -228,6 +226,7 @@ genrule(
 
 native_test(
     name = "test",
+    out = executable_name("test"),
     size = "medium",
     args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", "//tools/distribution:archive"]] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
@@ -235,8 +234,8 @@ native_test(
     }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath @iceoryx2_src//:iceoryx2_ffi_c)"] + select({
         "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
         "//conditions:default": [],
-    }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)", "$(rlocationpath :settings.json)"],
-    data = ["@blood_source//file", ":compiler", "//tools/distribution:archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands"] + NATIVE + select({
+    }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands-rust)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)", "$(rlocationpath :settings.json)"],
+    data = ["@blood_source//file", ":compiler", "//tools/distribution:archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands-rust"] + NATIVE + select({
         "//bazel:linux_x86_64": [":desktop_link_check"],
         "//conditions:default": [],
     }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json", "settings.json"],
@@ -260,7 +259,7 @@ _DIST = ["//tools/distribution:" + src for src in [
 
 blood_build(
     name = "distribution",
-    out = "distribution.exe",
+    out = executable_name("distribution"),
     compiler = ":seed",
     mode = "tool",
     entry = "distribution.main",
@@ -274,6 +273,7 @@ _DIST_TEST = _DIST + ["//tools/distribution:install_tests.blood"]
 
 native_test(
     name = "distribution_test",
+    out = executable_name("distribution_test"),
     size = "small",
     args = ["tool-test", "distribution.main", "$(rlocationpath :seed)", "$(rlocationpath :clang)", "-"] + select({
         "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],

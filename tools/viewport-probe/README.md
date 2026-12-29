@@ -38,19 +38,19 @@ Neither host degraded across 1 → 1,000 turns, confirming viewport virtualizati
 ## Reproduce captures & latency
 
 ```sh
-bazel build -c opt //src/bin:freehands //:freehands
+bazel build -c opt //src/bin:freehands-rust //:freehands
 python3 -m venv /tmp/fh-vt
 /tmp/fh-vt/bin/pip install pyte==0.8.2 websockets==15.0.1
 
 # Visual atlas (pass --sizes 100x30 --states chat,slash,settings for a subset)
 /tmp/fh-vt/bin/python tools/viewport-probe/compare.py \
-  bazel-bin/src/bin/freehands bazel-bin/src/bin/freehands-blood.exe \
+  bazel-bin/src/bin/freehands-rust bazel-bin/src/bin/freehands \
   /tmp/fh-frames > /tmp/fh-screens.csv
 python3 tools/viewport-probe/atlas.py /tmp/fh-frames
 
 # Warm PTY input latency
 /tmp/fh-vt/bin/python tools/viewport-probe/latency.py \
-  bazel-bin/src/bin/freehands bazel-bin/src/bin/freehands-blood.exe > /tmp/fh-keys.csv
+  bazel-bin/src/bin/freehands-rust bazel-bin/src/bin/freehands > /tmp/fh-keys.csv
 ```
 
 ## Rust reference renderer
