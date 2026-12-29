@@ -4,7 +4,6 @@ Package {
     caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
     test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
     ffi: Ffi {
-        windows: Link { libs: ["psapi"] }
         symbols: ["socket", "sendto", "bind", "fcntl", "recv", "shm_open", "shm_unlink", "kill", "CreateJobObjectW", "SetLastError", "OpenJobObjectW", "GetLastError", "QueryInformationJobObject", "CloseHandle", "memcpy", "prctl", "getppid", "unshare", "TerminateJobObject", "dup2", "getrusage", "sysctl", "proc_listpgrppids", "proc_listchildpids", "proc_pidinfo", "sysconf", "mach_timebase_info"]
     }
     test_deps: [Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.io", caps: [.Fs, .Net] }]
