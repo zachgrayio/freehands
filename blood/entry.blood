@@ -28,6 +28,15 @@ pub fn main() -> u8 {
         // Long-lived agents repeatedly serialize multi-MiB checkpoints and
         // requests. Select the runtime policy before starting any workers.
         let _ = std.mem.prefer_low_retention()
+        // A cancellable verifier must not publish to the live registry. Its
+        // parent owns both fresh directories until it accepts the result.
+        if args.len() == 5 && std.bytes.eq(args[0].view_of(), b"__verify_mise") {
+            let v = std.os.args()
+            let runtime: Option<str> = if v[4].is_empty() { .None } else { .Some(v[4].clone()) }
+            return try { install_provider(v[1],v[3],v[2],true,true,runtime)? } catch {
+                std.sys.IoError { kind,path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
+            }
+        }
         let options = try { parse(std.os.args())? } catch { usage => return cli.report(move usage) }
         let dir = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
         // std::path::absolute, not canonicalize: a profile alias is visible

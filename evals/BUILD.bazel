@@ -9,7 +9,38 @@ pkg_files(
 
 filegroup(
     name = "evals",
-    srcs = ["//src/bin:terminal", "//src/bin:llvm_license", "//src/bin:providers", "//src/bin:clang_headers", "//examples:pilot_plan"],
+    srcs = [":python_bundle", "//src/bin:terminal", "//src/bin:llvm_license", "//src/bin:providers", "//src/bin:clang_headers", "//examples:pilot_plan"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+)
+
+# Only the Harbor Python arm needs an interpreter. Package the same locked
+# CPython and wheels as the offline install test, not a host venv.
+genrule(
+    name = "python_bundle",
+    srcs = [
+        "//code_modes/optional/python:provider",
+        "@optional_python//:files",
+        "@optional_python//:python",
+        "@notebook_wheels//numpy:whl",
+        "@notebook_wheels//polars:whl",
+        "@notebook_wheels//polars_runtime_32:whl",
+    ],
+    outs = ["python.tar.gz"],
+    cmd = """
+    out=$$PWD/$@
+    runtime=$$(dirname $$(dirname $(location @optional_python//:python)))
+    stage=$$(mktemp -d)
+    trap 'rm -rf "$$stage"' EXIT
+    mkdir -p "$$stage"/{runtime,code_modes,wheels}
+    cp -RL "$$runtime"/{bin,lib} "$$stage/runtime/"
+    cp $(locations //code_modes/optional/python:provider) "$$stage/code_modes/"
+    cp $(location @notebook_wheels//numpy:whl) $(location @notebook_wheels//polars:whl) $(location @notebook_wheels//polars_runtime_32:whl) "$$stage/wheels/"
+    cd "$$stage"
+    sed -e 's|{tool:python}|../venv/bin/python|' -e '/^python_requirements =/d' code_modes/plugin.toml > code_modes/python.toml
+    rm code_modes/{plugin.toml,mise.lock,mise.toml}
+    tar --sort=name --mtime=@0 --owner=0 --group=0 -cf - runtime code_modes wheels | gzip -1n > "$$out"
+    """,
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )

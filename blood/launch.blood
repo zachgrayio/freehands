@@ -3,7 +3,7 @@
 namespace freehands
 
 @derive(cli.Command)
-@cli.Command(name: "freehands", version: "freehands 0.1.0", about: "Freehands · coding assistant with unsandboxed code modes", after_help: "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Search; see 'freehands rg --help'")
+@cli.Command(name: "freehands", version: "freehands 0.2.0", about: "Freehands · coding assistant with unsandboxed code modes", after_help: "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Search; see 'freehands rg --help'")
 priv struct HostArgs {
     priv options: GlobalFlags
     priv action: HostAction

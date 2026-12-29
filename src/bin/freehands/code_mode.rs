@@ -30,7 +30,7 @@ pub(super) enum Command {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Remove an added registration, not the original files.
+    /// Remove a registration and its managed virtual environment, not the original files.
     Remove { name: ToolMode },
     /// Launch a trusted worker and verify the handshake in a temporary directory.
     Check { name: ToolMode },
@@ -118,11 +118,9 @@ async fn install(home: &Path, mode: ToolMode, dir: &Path, approved: bool) -> Res
         io::stdin().read_line(&mut answer)?;
         ensure!(answer.trim().eq_ignore_ascii_case("y"), "Not installed");
     }
-    eprintln!(
-        "{}: installing locked tools and checking worker…",
-        mode.name()
-    );
-    mode.install_with_mise(home, dir).await?;
+    mode.verify_mise(home, dir, |stage| eprintln!("{}: {stage}", mode.name()))
+        .await?
+        .publish()?;
     println!("{}: installed and verified", mode.name());
     Ok(())
 }

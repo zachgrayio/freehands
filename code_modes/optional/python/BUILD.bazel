@@ -1,0 +1,84 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_lib//lib:output_files.bzl", "output_files")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
+load("@crates//freehands_python:data.bzl", "aliases", "all_crate_deps")
+load("//code_modes:providers.bzl", "OPT_STRIP_RUSTC_FLAGS")
+
+# Do not depend on Bazel runfiles for libc++, libc++abi or libunwind.
+cc_import(
+    name = "unwind",
+    static_library = "@llvm-project//libunwind:libunwind.static.gnu_link_name",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+rust_shared_library(
+    name = "freehands_python",
+    srcs = ["native.rs"],
+    compile_data = ["jobs.txt", "prompt.txt"],
+    crate_root = "native.rs",
+    aliases = aliases(),
+    rustc_flags = OPT_STRIP_RUSTC_FLAGS + select({
+        "@platforms//os:macos": ["-Clink-arg=-Wl,-undefined,dynamic_lookup"],
+        "//conditions:default": [],
+    }),
+    features = select({
+        "@platforms//os:linux": ["-static_link_cpp_runtimes"],
+        "//conditions:default": [],
+    }),
+    deps = all_crate_deps(normal = True) + select({
+        "@platforms//os:linux": [":unwind"],
+        "//conditions:default": [],
+    }),
+)
+
+exports_files(["mise.lock", "mise.toml"])
+
+# The MSVC cdylib also produces an import library. Stage only the DLL.
+output_files(
+    name = "extension_dll",
+    target = ":freehands_python",
+    paths = ["code_modes/optional/python/freehands_python.dll"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+# CPython resolves a plain .so on both Darwin and Linux, and .pyd on Windows.
+[copy_file(
+    name = "extension_" + suffix,
+    src = ":extension_dll" if suffix == "pyd" else ":freehands_python",
+    out = "_freehands." + suffix,
+    tags = ["manual"],
+) for suffix in ["so", "pyd"]]
+
+filegroup(
+    name = "provider",
+    srcs = [
+        "mise.lock",
+        "mise.toml",
+        "plugin.toml",
+        "prelude.py",
+        "requirements.txt",
+        "tables.py",
+        "worker.py",
+    ] + select({
+        "@platforms//os:windows": [":extension_pyd"],
+        "//conditions:default": [":extension_so"],
+    }),
+    visibility = ["//code_modes:__pkg__", "//evals:__pkg__"],
+)
+
+py_test(
+    name = "worker_test",
+    size = "small",
+    python_version = "3.13",
+    srcs = ["worker_test.py"],
+    args = ["$(rlocationpaths :provider)"],
+    data = [":provider"],
+    deps = [
+        "@notebook_wheels//numpy",
+        "@notebook_wheels//polars",
+        "@notebook_wheels//polars_runtime_32",
+        "@rules_python//python/runfiles",
+    ],
+)

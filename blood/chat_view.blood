@@ -29,6 +29,10 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
         .Frame { .. } => return .None
         .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
+        .Installing { stage, progress } => {
+            if !(e.checking is .Some(job) && job.stage == stage) { return .None }
+            if s.install.take() is .Some(d) { d.progress = progress; s.install = .Some(move d) }
+        }
         .Verified { stage, error, result } => return finish_check(mut e, mut s, stage, error, move result)
         .Files { cwd, files } => {
             if cwd != s.cwd { return .None }
@@ -327,7 +331,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     let height = page-2*inset
     let width = std.num.max(1u64,document-2*inset)
     let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, mut s.sheets) } else { [] }
-    let rows: Vec<str> = ["Freehands  v0.1.0", model_badge(s.model), s.cwd.clone()]
+    let rows: Vec<str> = ["Freehands  v0.2.0", model_badge(s.model), s.cwd.clone()]
     if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
     if gallery_layout(mut s.feed.gallery, image_root, width, metrics) { s.feed.reflow = true }
     if !searching { rows = take_flow(mut s.feed, s.notebook, width, height, move rows) }

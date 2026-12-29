@@ -8,5 +8,5 @@ See [Optional code modes and mise provisioning](../docs/optional-code-modes-mise
 
 - **Bundled persistent modes (`persistent = true`):** [ocaml/](ocaml/README.md), [starlark/](starlark/README.md), [javascript/](javascript/README.md), [cpp/](cpp/README.md), [sql/](sql/README.md), [blood/](blood/README.md)
 - **Bundled stateless mode:** [bash/](bash/README.md)
-- **Optional via mise:** [Babashka](optional/babashka/README.md) (Clojure) and [nbb](optional/nbb/README.md) (ClojureScript). Both support inspection, stack, pop and managed jobs.
-- **Protocol crate & example:** [protocol/](protocol/src/lib.rs) (Rust wire types), [examples/python/](examples/python/README.md) (third-party provider template)
+- **Optional via mise:** [Python](optional/python/README.md) (CPython, NumPy and Polars), [Babashka](optional/babashka/README.md) (Clojure) and [nbb](optional/nbb/README.md) (ClojureScript). All support inspection, stack, pop and managed jobs.
+- **Protocol crate:** [protocol/](protocol/src/lib.rs) (Rust wire types and shared worker helpers)

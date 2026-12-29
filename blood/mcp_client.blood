@@ -293,7 +293,7 @@ priv fn invoke_mcp(mut client: McpClient, spec: McpServer, cwd: str, env: Vec<(s
             let old = std.mem.replace(mut client.child,.Some(move child))
             if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
         }
-        let init = r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"freehands","version":"0.1.0"}}"#
+        let init = r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"freehands","version":"0.2.0"}}"#
         let reply = mcp_rpc(mut client,spec,"initialize",init,end,stop)?
         let version = field(reply,"protocolVersion")
         if version != "2025-11-25" && version != "2025-06-18" && version != "2025-03-26" && version != "2024-11-05" { fail mcp_error() }

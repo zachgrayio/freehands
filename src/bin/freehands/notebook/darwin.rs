@@ -34,46 +34,49 @@ pub(super) fn wait_events(pid: i32, deadline: Option<Instant>, control: bool) ->
     let queue = unsafe { OwnedFd::from_raw_fd(fd) };
     // Edge-triggered: stdin may also carry interpreter requests. Only the
     // interpreter consumes them. Cancellation and parent death deliver EOF.
-    let mut changes = [
+    let changes = [
+        event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT),
         event(0, libc::EVFILT_READ, 0),
         event(libc::SIGINT as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::SIGTERM as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::SIGHUP as usize, libc::EVFILT_SIGNAL, 0),
         event(libc::STDERR_FILENO as usize, libc::EVFILT_READ, 0),
-        event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT),
     ];
     // Only non-probe workers use a private socket for the PID handshake.
     // Never consume a job's stderr or a probe's diagnostics.
     let registered = changes.len() - usize::from(!control);
-    // Keep NOTE_EXIT last. Darwin may stop accepting PROC watches before
-    // waitid(WNOWAIT) sees the exit. On ESRCH all lease/control watches
-    // are already installed; the loop below still checks the actual status.
-    if !control {
-        changes.swap(registered - 1, registered);
-    }
     // Register before testing the interrupt flag. Otherwise a signal
     // between the flag check and kevent could leave an idle worker asleep.
-    // SAFETY: no output events requested; changes remains live throughout.
-    if unsafe {
-        libc::kevent(
-            queue.as_raw_fd(),
-            changes.as_ptr(),
-            registered as _,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    } < 0
-    {
+    let mut filters = &changes[..registered];
+    loop {
+        // SAFETY: no output events requested; filters remains live throughout.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                filters.as_ptr(),
+                filters.len() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        } >= 0
+        {
+            break;
+        }
         let error = io::Error::last_os_error();
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {
             return Ok(false);
         }
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            return Err(io::Error::other(format!(
-                "registering exit events: {error}"
-            )));
+        // Darwin can stop accepting NOTE_EXIT before the child is waitable.
+        // Register the remaining filters and let the WNOWAIT loop below
+        // observe the exit. ESRCH alone is not permission to reap the leader.
+        if error.raw_os_error() == Some(libc::ESRCH) && filters[0].filter == libc::EVFILT_PROC {
+            filters = &filters[1..];
+            continue;
         }
+        return Err(io::Error::other(format!(
+            "registering exit events: {error}"
+        )));
     }
     loop {
         if INTERRUPTED.load(Ordering::Relaxed) || exited(pid)? {

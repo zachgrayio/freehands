@@ -1,32 +1,58 @@
-// Subscribe before checking the predicate so a rename between setup and
-// the first await cannot be missed. Events are hints, not the condition.
-pub(crate) async fn wait_for_file(path: &std::path::Path) -> anyhow::Result<()> {
-    use notify::{RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher};
+use std::path::Path;
+use tokio::sync::watch;
+
+// Reuse one OS watch across barriers. Creating a new inotify instance for
+// every peer and marker can exhaust the per-user quota before teardown runs.
+pub(crate) struct Markers {
+    _watcher: Box<dyn Send + Sync>,
+    changes: watch::Receiver<notify::Result<()>>,
+}
+
+impl Markers {
+    pub(crate) fn new(dir: &Path) -> anyhow::Result<Self> {
+        let (tx, changes) = watch::channel(Ok(()));
+        let send = move |event: notify::Result<notify::Event>| {
+            let _ = tx.send(event.map(|_| ()));
+        };
+        let mut watcher = notify::recommended_watcher(send.clone())?;
+        // A busy Linux workstation can share its watch quota with several builds.
+        let watcher: Box<dyn Send + Sync> = match watcher.watch(dir, RecursiveMode::NonRecursive) {
+            Ok(()) => Box::new(watcher),
+            Err(e) if matches!(e.kind, notify::ErrorKind::MaxFilesWatch) => {
+                let config = notify::Config::default()
+                    .with_poll_interval(std::time::Duration::from_millis(50));
+                let mut fallback = notify::PollWatcher::new(send, config)?;
+                fallback.watch(dir, RecursiveMode::NonRecursive)?;
+                Box::new(fallback)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self {
+            _watcher: watcher,
+            changes,
+        })
+    }
+
+    // Subscribe before checking the predicate. Events are hints and can coalesce.
+    pub(crate) async fn wait(&self, path: &Path) -> anyhow::Result<()> {
+        let mut changes = self.changes.clone();
+        while !path.try_exists()? {
+            changes.changed().await?;
+            if let Err(error) = &*changes.borrow_and_update() {
+                anyhow::bail!("watching {}: {error}", path.display());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[allow(dead_code)] // ACP and protocol use one-shot waits; peer stress reuses Markers.
+pub(crate) async fn wait_for_file(path: &Path) -> anyhow::Result<()> {
     if path.try_exists()? {
         return Ok(());
     }
-    let parent = path.parent().expect("fixture directory");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let send = move |event| {
-        let _ = tx.send(event);
-    };
-    let mut watcher = notify::recommended_watcher(send.clone())?;
-    // Linux shares its inotify watch quota with IDEs and other builds. Keep
-    // the same event-driven predicate if the kernel refuses another watch.
-    let mut fallback;
-    if let Err(error) = watcher.watch(parent, RecursiveMode::NonRecursive) {
-        if !matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
-            return Err(error.into());
-        }
-        let config =
-            notify::Config::default().with_poll_interval(std::time::Duration::from_millis(50));
-        fallback = notify::PollWatcher::new(send, config)?;
-        fallback.watch(parent, RecursiveMode::NonRecursive)?;
-    }
-    while !path.try_exists()? {
-        rx.recv()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("watcher closed for {}", path.display()))??;
-    }
-    Ok(())
+    Markers::new(path.parent().expect("fixture directory"))?
+        .wait(path)
+        .await
 }

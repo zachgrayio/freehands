@@ -16,6 +16,7 @@ from ..distribution import MATRIX_TOOLS, installed_binary, matrix_modes
 from ..meter import EFFORT, MODEL, Meter, check_plan, gateway, spent
 from . import runner
 
+HARBOR_TOOLS = (*MATRIX_TOOLS, 'python')
 MANIFEST = Path(__file__).with_suffix('.json')
 
 
@@ -62,9 +63,10 @@ def plans(args):
         runner.check_helper(args, checks)
         bridge = gateway()
         print(f'{MODEL} {EFFORT}, Python Freehand {VERSION}, Docker bridge {bridge}')
-        configs['python'] = checks
+        configs['freehand'] = checks
     if not args.python_only:
-        for tool in matrix_modes(args.binary, args.tool):
+        tools = (args.tool,) if args.tool else (*matrix_modes(args.binary), 'python')
+        for tool in tools:
             trial = argparse.Namespace(**(vars(args) | dict(tool=tool)))
             configs[tool], bridge = runner.preflight(trial, base.copy())
         if not args.tool:
@@ -93,7 +95,8 @@ async def run(args, tasks, configs, bridge):
 
     async def attempt(task, mode, index):
         tid = task['id']
-        arm = 'self' if mode in MATRIX_TOOLS else mode
+        # Harbor historically calls the separate freehand-ai control 'python'.
+        arm = {'freehand': 'python', 'codex': 'codex'}.get(mode, 'self')
         path = root / f'{tid}-{mode}'
         path.mkdir()
         active.append(path)
@@ -144,7 +147,7 @@ def main():
     python = p.add_mutually_exclusive_group()
     python.add_argument('--include-python', action='store_true', help='Add Python Freehand to the matrix')
     python.add_argument('--python-only', action='store_true', help='Run only Python Freehand on the same tasks')
-    p.add_argument('--tool', choices=MATRIX_TOOLS, help='Select one Freehands mode instead of all modes and Codex')
+    p.add_argument('--tool', choices=HARBOR_TOOLS, help='Select one Freehands mode instead of all modes and Codex')
     p.add_argument('--binary', type=Path, default=installed_binary())
     p.add_argument('--chatgpt-helper', type=Path)
     p.add_argument('--run', type=Path, help='Enable live execution in a new private directory')
@@ -153,8 +156,8 @@ def main():
     args = p.parse_args()
     if args.tool and args.python_only:
         p.error('--tool cannot be combined with --python-only')
-    if not args.python_only and not args.codex:
-        p.error('--codex is required unless using --python-only')
+    if not args.tool and not args.python_only and not args.codex:
+        p.error('--codex is required for the full matrix')
     if args.run and not (args.budget and math.isfinite(args.budget) and args.budget > 0):
         p.error('--run requires a finite positive --budget')
     inputs = plans(args)

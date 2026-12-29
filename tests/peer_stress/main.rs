@@ -12,7 +12,6 @@ use agent::Agent;
 use anyhow::{Context, Result, ensure};
 use freehands::peer;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use marker::wait_for_file;
 use std::{fs, path::PathBuf, process::Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -282,8 +281,9 @@ async fn participant() -> Result<()> {
     let Ok(i) = std::env::var(CHILD) else {
         return Ok(());
     };
+    let dir = std::env::current_dir()?;
     let group = Group {
-        dir: std::env::current_dir()?,
+        dir,
         i: i.parse()?,
         n: std::env::var("FREEHANDS_STRESS_COUNT")?.parse()?,
     };

@@ -2,7 +2,7 @@
 
 A code mode is a language runtime the model invokes directly as its tool. New sessions default to [Auto mode](#auto-mode), letting the model pick the right code mode for each step rather than forcing every task through a shell.
 
-Persistent code modes (OCaml, JavaScript, Starlark, C++ and SQL) keep live interpreters across turns. You and the agent can reuse variables and helpers in the same session, either [inline in Chat](#inline-notebook) or in the dedicated worksheet (`/code`). Bash starts a fresh shell for each call.
+The bundled Blood, C++, JavaScript, OCaml, SQL and Starlark modes keep live interpreters across turns. So does [optional Python](../code_modes/optional/python/README.md). You and the agent can reuse variables and helpers in the same session, either [inline in Chat](#inline-notebook) or in the dedicated worksheet (`/code`). Bash starts a fresh shell for each call.
 
 **Code runs as your user, without a sandbox.** Only use trusted projects and providers.
 
@@ -10,12 +10,14 @@ Persistent code modes (OCaml, JavaScript, Starlark, C++ and SQL) keep live inter
 
 Chat opens in notebook mode in both `freehands` and `freehands --gui`. Use `/notebook` to switch between notebook and classic layouts, even during a turn, or start with `--notebook=false` for classic Chat. This changes only the display. It does not restart interpreters or change the tools available to the agent. Use `/code` for the dedicated worksheet.
 
-![Default Chat with six collapsed cells and live provider bindings](images/notebook/default.png)
+This scripted weather example runs real cells in the seven bundled modes plus Python. To get the same **Auto · 8/8** setup, select Python alongside the bundled modes under `auto_providers` in `/settings`, choose **Apply** and approve the [mise installation](optional-code-modes-mise.md).
 
-[All cells expanded, including a four-column weather table](images/notebook/overview.png) · [Bash](images/notebook/bash.png) · [JavaScript](images/notebook/javascript.png) · [Starlark](images/notebook/starlark.png) · [OCaml](images/notebook/ocaml.png) · [C++](images/notebook/cpp.png) · SQL ([compact](images/notebook/sql-compact.png) / [expanded](images/notebook/sql.png)).
+![Eight collapsed cells in Chat with Blood and Python bindings in Environment](images/notebook/default.png)
+
+[All cells expanded, including a four-column weather table](images/notebook/overview.png) · [Bash](images/notebook/bash.png) · [Blood](images/notebook/blood.png) · [Python](images/notebook/python.png) · [JavaScript](images/notebook/javascript.png) · [Starlark](images/notebook/starlark.png) · [OCaml](images/notebook/ocaml.png) · [C++](images/notebook/cpp.png) · SQL ([compact](images/notebook/sql-compact.png) / [expanded](images/notebook/sql.png)).
 
 - **Read the document.** Cells start collapsed. Click a heading to show or hide its code, output and process tree. Long source and output previews expand independently. Cell numbers belong to each persistent runtime. An isolated inspection does not add bindings. Markdown examples never execute.
-- **Inspect a run.** Each cell shows CPU and RAM when sampled. These are percentages of machine capacity; completed cells keep the last sample, not the peak. Click **Processes** below the result to see observed PIDs, programs and arguments. Bash shells and JavaScript/Starlark helpers report direct launches. Other descendants are sampled on Windows, Linux and macOS, so short-lived processes may be missing. On macOS the sampler reports process names and parent links; arguments come from direct launches. The tree shows up to 128 processes. Arguments may be clipped or hidden and are not added to saved process records. The original cell source still goes into session history. Resuming shows sampled names and available parent links, not captured arguments.
+- **Inspect a run.** Each cell shows CPU and RAM when sampled. These are percentages of machine capacity; completed cells keep the last sample, not the peak. Click **Processes** below the result to see observed PIDs, programs and arguments. Bash shells and JavaScript, Python and Starlark helpers report direct launches. Other descendants are sampled on Windows, Linux and macOS, so short-lived processes may be missing. On macOS the sampler reports process names and parent links; arguments come from direct launches. The tree shows up to 128 processes. Arguments may be clipped or hidden and are not added to saved process records. The original cell source still goes into session history. Resuming shows sampled names and available parent links, not captured arguments.
 - **Inspect the session.** Click the divider or drag it right to close the pane. Click the remaining tab to restore its width. On narrow screens the pane opens over the feed. Environment shows current bindings by provider, not historical snapshots. Filter by name or click a provider to fold it. Click **Cells** to see the outline, then click a cell to expand it in the document.
 - **Choose an input.** The composer starts in **Ask ▾**. Click the label or press **Alt+↓** to select an enabled provider. Each input keeps its draft. **Tab** accepts the grey completion for a live binding or keyword. **Shift+Enter** or **Alt+Enter** inserts a newline.
 - **Edit a worksheet.** In `/code`, click within the draft to place the cursor. After a successful evaluation, **Ctrl+Y** recalls the submitted cell without running it. On the last visible result grid, **Alt+←/→** shifts columns, **Alt+↑/↓** changes pages, **Alt+Home/End** jumps to the first or last cached page, and **Alt+E** exports CSV in the current sort order.
@@ -74,12 +76,13 @@ Use `freehands --tool NAME` at launch or `/code NAME` between turns. Switching m
 | [OCaml](ocaml.md) | `/code ocaml` | Persistent bindings and modules. End each phrase with `;;`. | [Grove](images/ocaml.png) |
 | JavaScript | `/code javascript` | Persistent V8 interpreter with top-level `await`. | [Midnight](images/code.png) |
 | Starlark | `/code starlark` | Saved values are frozen. Rebind collections instead of mutating them. | [Light](images/starlark.png) |
-| [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | — |
-| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk) (~15 ms warm eval). | — |
-| [Blood](../code_modes/blood/README.md) | `/code blood` | Persistent bytecode VM with typed bindings and an embedded standard library. No Pop. | — |
+| [Python](../code_modes/optional/python/README.md) | `/code python` | Optional via mise. Persistent CPython with native helpers, NumPy and Polars. Browse or export DataFrames and 2-D arrays. | [Midnight](images/notebook/python.png) |
+| [SQL](../code_modes/sql/README.md) | `/code sql` | Share an in-memory database. Preview multiple queries and browse or export the last result. No Pop. | [Midnight](images/notebook/sql.png) |
+| [C++](../code_modes/cpp/README.md) | `/code cpp` | Persistent C++20 LLVM ORC JIT with a [bundled zero-SDK toolchain](../code_modes/cpp/README.md#bundled-sdk). | [Midnight](images/notebook/cpp.png) |
+| [Blood](../code_modes/blood/README.md) | `/code blood` | Persistent bytecode VM with typed bindings, a [file and command prelude](../code_modes/blood/README.md#host-helpers) and an embedded standard library. No Pop. | [Midnight](images/notebook/blood.png) |
 | Bash | `/code bash` | Fresh shell per call. **Code** shows read-only history. | [Slate](images/bash.png) |
 
-**Optional and custom modes:** Freehands also ships [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.
+**Optional and custom modes:** Freehands also ships [Python](../code_modes/optional/python/README.md), [Babashka](../code_modes/optional/babashka/README.md) (Clojure) and [nbb](../code_modes/optional/nbb/README.md) (ClojureScript) as pending providers, and supports drop-in or registered third-party workers. Run `freehands code_mode list` to see installed and pending modes, or see [Optional code modes, provider registry & mise](optional-code-modes-mise.md) to enable them via `/code`, `/settings`, or the CLI.
 
 ## Auto mode
 
@@ -87,9 +90,9 @@ New sessions default to **auto**. Enter `/code auto` between turns to switch bac
 
 The Auto label shows how many providers are ready out of those requested. For example, if you selected two providers and both are available, it shows **Auto · 2/2**. If Auto skips a provider, press **F5** to see its name and the reason. Providers you left out of your list do not count as failures.
 
-[See all six providers in the expanded notebook](images/notebook/overview.png).
+[Expanded notebook](images/notebook/overview.png) · [Desktop view](images/auto.png)
 
-![The optional /code worksheet with all six language tabs and a live OCaml binding](images/code-auto.png)
+![The /code worksheet with eight language tabs, live Blood bindings and a draft cell](images/code-auto.png)
 
 `freehands exec` and `freehands acp` also default to Auto. On a cold start, Freehands probes the bundled providers (or your `auto_providers` list) and offers the model one tool per available provider. To skip the other probes and expose just one tool, use `--tool NAME` or set `"tool"` in `config.json`.
 
@@ -113,7 +116,7 @@ Each live interpreter starts on first use. The model can request full provider i
 ## What stays in the notebook?
 
 - **Between turns:** Variables and functions stay live. Managed jobs stop. The agent gets a notice when you run a cell, not its output. Mention any new variable by name in chat.
-- **After Pop:** The interpreter restores the bindings from before the last successful cell. It does not undo file writes, object mutations or process effects.
+- **After Pop (where supported):** The interpreter restores the bindings from before the last successful cell. It does not undo file writes, object mutations or process effects.
 - **After a [context edit](getting-started.md#remove-one-tool-result):** Only the model's working transcript changes. The notebook and chat history stay intact.
 - **After a restart or mode switch:** Recorded cells remain, but Freehands does not replay them. A timeout or interruption can also reset the interpreter.
 
@@ -121,7 +124,7 @@ Each live interpreter starts on first use. The model can request full provider i
 
 ## Execution and settings
 
-The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved inspections for providers with `prewarm_inspect` enabled (C++, OCaml, JavaScript and Starlark), Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. `stack` lists successful notebook cells; `pop` restores the previous bindings. See [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) for cold vs. prewarmed timings.
+The agent uses `eval` for live bindings and [declared edits](peering.md#write-intent-starts-with-the-model). Independent `inspect` calls run in fresh workers without those bindings. They can run concurrently and return results in order. The first inspection starts cold. When a model response ends in unreserved inspections for providers with `prewarm_inspect` enabled (C++, OCaml, JavaScript and Starlark), Freehands prepares replacements while waiting for the next response. The pool follows the latest batch size, capped by the configured read limit and four idle or starting inspectors across all sessions in the process. Each worker handles one call. A response without eligible final inspections retires unused workers, as does ending the turn. Read-only intent is not enforced by the OS. In modes that support them, `stack` lists successful notebook cells and `pop` restores the previous bindings. See [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) for cold vs. prewarmed timings.
 
 Terminal and desktop sessions check `--tool`, `FREEHANDS_TOOL`, the saved session mode, [settings](getting-started.md#settings) and finally auto, in that order. To default to JavaScript and limit concurrent inspections to two instead of four:
 

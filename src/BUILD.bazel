@@ -21,7 +21,7 @@ filegroup(
     aliases = aliases(),
     deps = (["//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True)) if headless else all_crate_deps(normal = True),
     tags = ["manual"] if headless else [],
-    version = "0.1.0",
+    version = "0.2.0",
     visibility = ["//src/bin:__subpackages__", "//tests:__pkg__", "//examples:__pkg__", "//tools/worker_bench:__pkg__"],
 ) for name, headless in [("core", False), ("headless_core", True)]]
 

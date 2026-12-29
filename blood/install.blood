@@ -103,6 +103,7 @@ priv fn provision(mut p: Plugin, tools: Vec<str>, dir: str, stage: str) needs {
         let path = std.path.join(dir, file)
         if !is_file(path) { fail provider_error("Missing $file in $dir") }
     }
+    if p.python_requirements && !is_file(child_path(dir,"requirements.txt")) { fail provider_error("Missing requirements.txt in $dir") }
     let exe = std.sys.which("mise", .AllowScripts) ?? fail provider_error("Install mise (https://mise.jdx.dev) and put it on PATH before installing this provider")
     let parent = std.path.parent_in(std.path.host_flavor(), dir) ?? fail provider_error("Expected a provider directory")
     if parent.contains(if std.os.target() is .Windows { ";" } else { ":" }) { fail provider_error("Invalid mise ceiling") }
@@ -129,6 +130,7 @@ priv fn resolved_manifest(text: str, p: Plugin, dir: str) -> str needs { std.sys
     let ready = p.clone()
     resolve_plugin(mut ready, dir, false) ?? fail provider_error("Missing plugin executable ${p.command}")
     let updated = toml.set_string_with(text, "command", ready.command, .V1_0) ?? fail provider_error("Invalid plugin command")
+    if p.python_requirements { updated = toml.delete_path_with(updated,"python_requirements",false,.V1_0) ?? fail provider_error("Invalid Python policy") }
     updated = toml.set_value(updated, "args", std.json.encode(ready.args)) ?? fail provider_error("Invalid plugin arguments")
     // Publish explicit inspection policy, including the default opt-out.
     updated = toml.set_value(updated, "prewarm_inspect", std.json.encode(ready.prewarm_inspect)) ?? fail provider_error("Invalid prewarm policy")
@@ -138,8 +140,60 @@ priv fn resolved_manifest(text: str, p: Plugin, dir: str) -> str needs { std.sys
     updated
 }
 
-priv fn install_provider(home: str, directory: str, expected: str, force: bool, yes: bool) -> u8 needs {
-    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
+priv const INSTALL_TOOLS: str = "Installing locked tools with mise…"
+priv const INSTALL_PYTHON: str = "Creating a private environment and downloading locked Python wheels…"
+priv const INSTALL_CHECK: str = "Checking worker…"
+
+priv fn venv_python(dir: str) -> str {
+    if std.os.target() is .Windows { child_path(child_path(dir,"Scripts"),"python.exe") }
+    else { child_path(child_path(dir,"bin"),"python") }
+}
+
+/// Venv launchers contain absolute paths. Create once in the final location,
+/// never inside the disposable verification profile or a shared interpreter.
+priv fn new_runtime(home: str, name: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    if !valid_id(name) { fail provider_error("Invalid provider") }
+    let root = child_path(home,"runtimes")
+    std.sys.Fs.make_dir_all(root)?
+    if std.sys.Fs.stat(root)?.kind != .Dir { fail provider_error("Invalid runtimes directory") }
+    let id = std.Uuid.v4() ?? fail provider_error("Cannot allocate Python environment")
+    let dir = child_path(root,"$name-${id.text()}")
+    std.sys.Fs.create_dir_mode(dir,0o700)?
+    dir
+}
+
+priv fn install_wheels(mut p: Plugin, dir: str, runtime: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(runtime)?.kind != .Dir || !std.sys.Fs.list(runtime)?.is_empty() { fail provider_error("Expected an empty private environment") }
+    let python = venv_python(runtime)
+    let cmd = std.sys.command(p.command)
+    cmd.stdout = .Null
+    cmd.args = ["-I","-m","venv","--without-pip",runtime.clone()]
+    let _ = checked_process(cmd,"Creating Python environment")?
+    cmd.cwd = dir.clone()
+    cmd.args = ["-I","-m","pip","--isolated","--disable-pip-version-check","--python",python.clone(),"install",
+        "--no-input","--no-deps","--only-binary=:all:","--require-hashes","-r","requirements.txt"]
+    let _ = checked_process(cmd,"Installing Python runtime wheels")?
+    std.sys.Fs.write_atomic(child_path(runtime,".freehands-venv"),p.name)?
+    p.command = python
+}
+
+/// Registration commands are user-editable. Never resolve a venv symlink to
+/// the base interpreter, or recursively delete an arbitrary registered path.
+priv fn managed_runtime(home: str, name: str, command: str) -> Option<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let bin = std.path.parent_in(flavor,command) ?? return .None
+    let dir = std.path.parent_in(flavor,bin) ?? return .None
+    let root = child_path(home,"runtimes")
+    if (std.path.parent_in(flavor,dir) ?? return .None) != root || venv_python(dir) != command { return .None }
+    let leaf = std.path.file_name_in(flavor,dir) ?? return .None
+    if !leaf.starts_with("$name-") || (std.sys.Fs.stat(root) ?? return .None).kind != .Dir ||
+        (std.sys.Fs.stat(dir) ?? return .None).kind != .Dir { return .None }
+    let marker = std.sys.Fs.read_regular_bounded_nofollow(child_path(dir,".freehands-venv"),64) ?? return .None
+    if (marker.into_str() ?? return .None) == name { .Some(dir) } else { .None }
+}
+
+priv fn install_provider(home: str, directory: str, expected: str, force: bool, yes: bool, reserved: Option<str> = .None) -> u8 needs {
+    std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
     if !expected.is_empty() && !valid_id(expected) { fail provider_error("Expected a lowercase code mode ID (a-z, 0-9, - or _)") }
     let dir = std.sys.Fs.resolve(directory)?
@@ -163,15 +217,25 @@ priv fn install_provider(home: str, directory: str, expected: str, force: bool, 
     if std.sys.Fs.exists(target)? { fail provider_error("Cannot install registration; remove any existing registration first") }
     let stage = std.os.temp_dir(std.sys.temp_dir(), "install") ?? fail provider_error("Cannot create installation stage")
     defer { let _ = (try std.sys.Fs.remove_tree(stage)).ok() }
+    // In the UI the parent owns the reservation, including on cancellation.
+    let owned: Option<str> = .None
+    errdefer { if owned is .Some(env) { let _ = (try std.sys.Fs.remove_tree(env)).ok() } }
     if mise {
-        std.sys.Stdio.eprintln("${p.name}: installing locked tools and checking worker…")
+        std.sys.Stdio.eprintln("${p.name}: $INSTALL_TOOLS")
         provision(mut p, tools, dir, stage)?
+        if p.python_requirements {
+            std.sys.Stdio.eprintln("${p.name}: $INSTALL_PYTHON")
+            if reserved is .None { owned = .Some(new_runtime(home,p.name)?) }
+            let runtime = reserved ?? owned ?? fail provider_error("Missing runtime")
+            install_wheels(mut p,dir,runtime)?
+        } else if reserved is .Some(_) { fail provider_error("Provider changed during installation") }
     }
     let staged = std.path.join(stage, "code_modes")
     std.sys.Fs.make_dir_all(staged)?
     let source = std.path.join(staged, "${p.name}.toml")
     std.sys.Fs.write_atomic(source, resolved_manifest(text, p, dir)?)?
     if mise {
+        std.sys.Stdio.eprintln("${p.name}: $INSTALL_CHECK")
         let check = std.sys.command(host_reexec() ?? fail provider_error("Missing host executable"))
         check.args = ["--home", stage.clone(), "code_mode", "check", p.name.clone()]
         check.stdout = .Null
@@ -179,16 +243,25 @@ priv fn install_provider(home: str, directory: str, expected: str, force: bool, 
     }
     std.sys.Fs.make_dir_all(root)?
     let _ = std.sys.Fs.copy_file_with(source, target, std.sys.CopyOptions { overwrite: .FailIfExists })?
+    owned = .None
     if mise { std.sys.Stdio.write_out("${p.name}: installed and verified\n")? }
     0
 }
 
 priv fn manage_provider(o: Options, home: str) -> u8 needs {
-    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
+    std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc,
 } fails { std.sys.IoError } {
     if o.command == .RemoveMode {
         let target = std.path.join(std.path.join(home, "code_modes"), "${o.prefix}.toml")
+        // Even a malformed registration or missing interpreter can be removed.
+        let runtime = try {
+            let raw = std.sys.Fs.read_regular_bounded_nofollow(target,1<<20)?
+            let text = raw.into_str() ?? fail provider_error("Malformed registration")
+            let p = plugin(text,o.prefix) ?? fail provider_error("Invalid registration")
+            managed_runtime(home,p.name,p.command)
+        } catch { _ => .None }
         std.sys.Fs.remove(target) ?? fail provider_error("No managed registration to remove")
+        if runtime is .Some(env) { std.sys.Fs.remove_tree(env) ?? fail provider_error("Registration removed. Close running sessions and delete $env") }
         return 0
     }
     if o.command == .AddMode { return install_provider(home, o.label, o.prefix, o.mise, o.yes || o.mise)? }

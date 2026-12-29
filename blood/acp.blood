@@ -2,7 +2,7 @@
 /// thread owns it, with only a cancellation handle left in the dispatcher.
 namespace freehands
 
-priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.1.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
+priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.2.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
 
 priv struct EditorDefaults {
     priv login: Vec<(str,str)> = []

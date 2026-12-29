@@ -115,7 +115,7 @@ priv fn archive_case(id: str) needs { rustls.Native, std.sys.Dns, CensusSys, std
         cmd.args = ["--home", dir.clone(), "code_mode", "list"]
         let listing = std.sys.Process.run(cmd)?
         let expected = ids.clone()
-        for name in ["babashka", "nbb"] { expected.push("$name (pending: code_mode install $name)") }
+        for name in ["babashka", "nbb", "python"] { expected.push("$name (pending: code_mode install $name)") }
         assert listing.stdout.replace("\r\n", "\n") == "${std.text.join(expected, "\n")}\n"
         return
     }

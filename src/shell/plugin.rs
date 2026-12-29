@@ -68,6 +68,9 @@ struct Plugin {
     command: PathBuf,
     #[serde(default)]
     args: Vec<String>,
+    // Install-time request only. The resolved manifest points at the venv directly.
+    #[serde(default, skip_serializing)]
+    python_requirements: bool,
     startup_timeout_s: Option<u64>,
     #[serde(default)]
     prewarm_inspect: bool,
@@ -322,6 +325,10 @@ impl Plugin {
                 .as_ref()
                 .is_none_or(|s| !s.trim().is_empty() && s.len() <= 1024),
             "Invalid auto tool description"
+        );
+        ensure!(
+            !plugin.python_requirements || plugin.command == Path::new("{tool:python}"),
+            "python_requirements requires command = '{{tool:python}}'"
         );
         let c = plugin.capabilities;
         if let Some(description) = &plugin.command_description {
@@ -619,10 +626,6 @@ impl ToolMode {
         let file = self.install_target(home, None)?;
         let dir = std::path::absolute(dir)?;
         Plugin::read(&dir.join("plugin.toml"), self.name())?.persist(&file)
-    }
-    /// Remove only the managed manifest, never user programs or directories.
-    pub fn uninstall(self, home: &Path) -> Result<()> {
-        std::fs::remove_file(self.registration(home)?).context("No managed registration to remove")
     }
     /// Negotiate a prompt once per provider, even when multiple sessions open together.
     pub async fn register(self, home: &Path) -> Result<()> {

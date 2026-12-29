@@ -5,6 +5,7 @@ members = [
     "gui",
     "tools/worker_bench",
     "code_modes/protocol",
+    "code_modes/optional/python",
     "code_modes/bash",
     "code_modes/starlark",
     "code_modes/sql",
@@ -17,10 +18,10 @@ default-members = [
     "code_modes/sql",
     "code_modes/starlark",
 ]
-exclude = ["tools/ci", "code_modes/examples", "code_modes/optional"]
+exclude = ["tools/ci"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -64,6 +65,7 @@ oxc_parser = "0.163"
 oxc_span = "0.163"
 portable-pty = "0.9"
 process-wrap = { version = "11.1", features = ["tokio1"] }
+pyo3 = "0.29.3"
 ratatui = { version = "0.30", default-features = false }
 ratatui-image = { version = "12", default-features = false }
 ratatui-textarea = "0.9"

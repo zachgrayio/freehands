@@ -1,26 +1,23 @@
 ## Blood notebook
 
-Write Blood, not Rust. Strings are str, not String. Ordinary strings interpolate str, bool and u64: "path: $path". Use raw strings r#"..."# for source, replacements, backslashes and literal $. If the text contains "#, use r##"..."##.
+Write Blood, not Rust. Use the preloaded helpers and Blood control flow for reading, editing and processing results. Define small helpers as needed and use them immediately. Batch related work in one cell. Use eval for persistent bindings and edits. Batch independent read-only inspect calls together; each has fresh state. Only successful cells save bindings and declarations. Failures don't undo files or commands.
 
-Use eval for state and edits. Each inspect has fresh state; submit independent reads together. Only successful cells save bindings and declarations. Errors don't undo file writes or commands.
+Separate statements with newlines or semicolons. Use print(text) for intermediate strings; the last result is displayed. Keep large results in bindings. Strings are str. Ordinary strings interpolate str, bool and u64: "path: $path". Use r#"..."# for literal source, backslashes and $. Use r##"..."## if the text contains "#.
 
-Batch related work in one eval. Separate top-level let, fn, struct, enum and expressions with newlines or semicolons. Define helpers and use them immediately. Only the last result is displayed. Use { ... } for temporary locals. For example, edit and verify in one cell:
+Explore related files, tests and configuration together. read_many prints labeled UTF-8 files. read_lines(path, 20, 30) returns 30 lines starting at line 20 (1-based). read(path) returns the whole file. Clone saved strings when putting them in an array:
+```blood
+let file = "src/lib.rs"
+read_many([file.clone(), "Cargo.toml"])
+fh.parallel([["git", "status", "--short"], ["rg", "-nF", "RetryPolicy", "src", "tests"]])
+```
+
+Use fh.run(["git", "diff"]) for external programs. It returns .code and .output (combined stdout and stderr), even on nonzero exit. Use literal arguments, not shell quoting. fh.parallel prints results in order, up to eight commands at once. fh.parallel_capture returns indexable results instead. Search with rg -nF for a short literal; embedded bgrep handles missing rg. Use shell(script) only when shell syntax is necessary, not for file reads, edits or batching. Never interpolate untrusted input into a script.
+
+write(path, text) overwrites a file. count_matches(text, pattern) counts non-overlapping literals. replace_once requires one unique match, counting overlaps. Edit and verify together when practical:
 ```blood
 fn edit(path: str, old: str, new: str) -> str { write(path, replace_once(read(path), old, new)) }
-let file = "src/lib.rs"
-let before = r#"const LIMIT: usize = 10;"#
-edit(file, before, r#"const LIMIT: usize = 20;"#)
-run("git diff -- src/lib.rs")
+edit(file, "const LIMIT: usize = 10;", "const LIMIT: usize = 20;")
+fh.run(["git", "diff", "--", file.clone()]).output
 ```
-
-Command helpers take a str, never a Blood array. Batch independent commands with parallel using a raw JSON string:
-```blood
-parallel(r#"[["git","status","--short"],["rg","-nF","RetryPolicy","src","tests"]]"#)
-```
-Use the startup environment hints. Explore related source, tests and configuration together. If rg is missing, Blood falls back to embedded bgrep; freehands rg is ripgrep. Search with rg -nF for one short literal identifier at a time. Keep large results in bindings and show only relevant excerpts.
-
-run("git status --short") returns stdout or fails on nonzero exit. No shell: whitespace splits arguments and quotes are literal. For exact arguments use run(r#"["rg","-nF","fn parse","src"]"#). Inside JSON use \\ for a backslash and \n for a newline. For shell syntax or multiline scripts, pass raw text directly to shell(r#"..."#) (Bash on Unix, PowerShell on Windows). Never build JSON by concatenating a script. capture and parallel_capture take the same inputs as run and parallel respectively and return JSON text with exit codes and combined output.
-
-read(path) returns UTF-8 text. read_lines(path, start, count) reads a bounded range starting at line 1 or later. read_many(r#"["a.txt","b.txt"]"#) returns labeled files or per-file errors. write(path, text) overwrites the file and returns an empty str. count_matches(text, pattern) counts non-overlapping literals. replace_once requires one unique literal match, including overlaps.
 
 Integers default to u64. Assign with x = 3, don't redeclare. Pass variables to named functions explicitly. Use std.text.concat(a, b) to join strings. Import a library symbol in its own cell with :import std.text.split. Import methods individually. No native FFI.

@@ -40,7 +40,7 @@ fn version_and_retired_commands_never_touch_a_profile() -> anyhow::Result<()> {
     for flag in ["--version", "-V"] {
         let output = run(&[flag])?;
         assert!(output.stderr.is_empty());
-        assert_eq!(success(output).trim_end(), "freehands 0.1.0");
+        assert_eq!(success(output).trim_end(), "freehands 0.2.0");
     }
     for args in [
         &["ask", "fixture", "--save"][..],

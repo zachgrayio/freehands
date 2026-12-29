@@ -6,6 +6,7 @@ namespace freehands
 /// typed messages in the same order, including the final lane handoff.
 priv enum TurnEvent {
     Frame { line: str },
+    Installing { stage: str, progress: str },
     Verified { stage: str, error: str, result: Option<Route> },
     Files { cwd: str, files: Vec<Candidate> },
     Branch { cwd: str, label: str },

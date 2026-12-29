@@ -27,22 +27,15 @@ flowchart LR
 
 **Workers run as your user without a sandbox.** Review their code, dependencies and model instructions. Keep them outside projects the agent edits.
 
-See [Optional code modes, provider registry & mise](optional-code-modes-mise.md) for registry locations, discovery precedence, installing shipped optional providers ([Babashka](../code_modes/optional/babashka/README.md) and [nbb](../code_modes/optional/nbb/README.md)), and registering custom providers via drop-in folders or `freehands code_mode add`.
+See [Optional code modes, provider registry & mise](optional-code-modes-mise.md) for registry locations, discovery precedence, installing shipped optional providers ([Python](../code_modes/optional/python/README.md), [Babashka](../code_modes/optional/babashka/README.md) and [nbb](../code_modes/optional/nbb/README.md)), and registering custom providers via drop-in folders or `freehands code_mode add`.
 
-To try the minimal [Python starter template](../code_modes/examples/python), copy it to a trusted directory, set `command` in `plugin.toml` to your Python 3.8+ executable, and run:
-
-```sh
-freehands code_mode add ./python
-freehands code_mode list           # Reads manifests only
-freehands code_mode check python   # Starts the worker, but does not evaluate a cell
-freehands --tool python
-```
+For a complete example, see the [Python](../code_modes/optional/python/README.md) worker. Run `freehands code_mode install python` followed by `freehands code_mode check python` to verify its handshake.
 
 ## Author a provider with mise
 
 If a third-party provider needs an external runtime, ship `mise.toml` and `mise.lock` next to `plugin.toml` and reference each executable with `{tool:NAME}` (using the **binary name**, e.g. `{tool:bb}` for `babashka`). Users install [mise](https://mise.jdx.dev/) on `PATH`; Freehands never ships mise or runs it without explicit approval.
 
-For example, to package a copy of the [Python starter](../code_modes/examples/python) with mise:
+For example, to package a Python script with mise:
 
 ```toml
 # plugin.toml
@@ -70,13 +63,13 @@ mise lock --platform linux-x64,macos-arm64,windows-x64
   ```
 - On Windows, the shipped Babashka provider packages `bb-launcher.exe` beside `plugin.toml` (`command = "bb-launcher"`, `args = ["{tool:bb}", "{plugin}/worker.clj"]`). The shipped nbb provider locks `node` and `npm:nbb` together (`command = "{tool:node}"`, `args = ["{plugin}/worker.mjs", "{tool:nbb}"]`).
 - Freehands runs `mise install --locked` (with `MISE_LOCKED_REQUIRE_CHECKSUM=1`, `MISE_NO_HOOKS=1`, `MISE_NO_ENV=1`, and isolated config ceiling), resolves each `{tool:NAME}` with `mise which`, and checks the worker in a temporary staging home before writing `$FREEHANDS_HOME/code_modes/NAME.toml`.
-- This installs locked tools only—it does not activate a mise shell, export `[env]`, or run project package managers. Normal startup, Auto, and cell execution never invoke `mise`.
+- No mise shell or `[env]` is activated. With `python_requirements = true`, the install also creates a fresh virtual environment under `$FREEHANDS_HOME/runtimes/`. The resolved interpreter's pip installs wheels from the provider's `requirements.txt` with `--no-deps --only-binary=:all: --require-hashes`. Lock all transitive dependencies. Review this file before approving installation. The saved command points directly to the virtual environment. Normal startup, Auto and cell execution never run mise or pip.
 
 **Testing the install prompts from a Freehands checkout:** Run the repository skill `/reset-mise-installs` (`babashka`, `nbb`, or `both`; append `preview` for a dry run). See the [skill instructions](../.agents/skills/reset-mise-installs/SKILL.md) for cold-cache testing.
 
 ## Manifest
 
-The Python example declares persistence, binding previews and syntax checks. It does not implement `inspect`, `stack`, `pop` or managed jobs.
+This minimal manifest declares persistence, binding previews and syntax checks. It does not implement `inspect`, `stack`, `pop` or managed jobs.
 
 ```toml
 name = "python"
@@ -102,6 +95,7 @@ diagnostics = true
 | `name` | Match the registration ID. Use 1-64 lowercase ASCII letters, digits, `-` or `_`. Bundled IDs take precedence. |
 | `protocol` | Set to `1`. |
 | `command` | Absolute path or path relative to the manifest. Freehands does not search `PATH` for the worker. Installation with mise can resolve a whole `{tool:NAME}` placeholder. |
+| `python_requirements` | Install locked wheels into a private virtual environment on approval. Requires `command = "{tool:python}"`. Defaults to false. |
 | `args` | Separate arguments, not a shell command. `{plugin}` expands to the manifest directory. Installation with mise can resolve a separate `{tool:NAME}` argument. The evaluation working directory is the workspace. |
 | `label`, `description` | Display name and model-facing tool summary. A label allows up to 64 bytes with no control characters. |
 | `auto_description` | Optional tool summary for auto mode (1-1,024 bytes, not blank). Describe when to choose the provider and give a short example. Defaults to the usual tool description. The editor example is not sent to the model. |
@@ -138,7 +132,7 @@ Persistent workers repeat the loop across turns. Command providers may repeat it
 
 ### Framing
 
-The [Rust types and framing helpers](../code_modes/protocol/src/lib.rs) and [Python example](../code_modes/examples/python/worker.py) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
+The [Rust types and framing helpers](../code_modes/protocol/src/lib.rs) and [Python native extension](../code_modes/optional/python/native.rs) implement this contract. Use binary stdin and stdout. Each frame has a **four-byte unsigned big-endian byte length**, then exactly that many bytes of UTF-8 JSON, with no delimiter. Flush each frame. Maximum body: 16 MiB from host, 2,000,000 bytes from worker. Reserve stdout exclusively for frames. Do not let evaluated programs or their descendants inherit either control pipe. EOF between messages means shutdown. The host may terminate a worker without notice.
 
 Examples below show the JSON bodies in transmission order, one per line for readability. **Do not send line breaks as frame delimiters.** Each exchange starts with the host unless noted otherwise.
 
@@ -248,9 +242,28 @@ For host-side regression coverage, see the [plugin integration tests](../tests/p
 
 ## Protocol benchmarks
 
-Measured with `-c opt` release workers on Windows x64 (Intel Core i9-14900K). Wire latencies are Criterion medians (and median verified calls/s over 5 closed-loop trials for throughput); SQL was measured with the same 64 KiB `fixture.txt` wire-protocol workload.
-
 ### Wire-protocol latency and throughput
+
+Freehands **v0.2.0** (`7a50ccc`, `-c opt`) on Linux x86-64, Intel Core i9-12900H. All eight workers ran on the same machine. [Blood](../code_modes/blood/README.md) is bundled; [Python](../code_modes/optional/python/README.md) used the optional managed CPython 3.13.18 environment.
+
+| Mode | Startup (`initialize`) | Warm `eval` | Prewarmed `inspect` | Cold `inspect` | Warm 64 KiB `read` | Warm `eval` throughput |
+|---|---:|---:|---:|---:|---:|---:|
+| Starlark | 3.10 ms | 52.8 µs | 238 µs | 3.85 ms | 87.5 µs | 38,696/s |
+| JavaScript | 6.61 ms | 67.9 µs | 1.99 ms | 8.81 ms | 105 µs | 16,435/s |
+| SQL | 15.7 ms | 290 µs | — | 16.1 ms | 464 µs | 3,770/s |
+| Python | 29.8 ms | 297 µs | — | 30.4 ms | 294 µs | 7,771/s |
+| Blood | 25.2 ms | 843 µs | — | 26.6 ms | 1.04 ms | 1,250/s |
+| OCaml | 143 ms | 1.20 ms | 953 µs | 140 ms | 1.24 ms | 1,640/s |
+| C++ | 295 ms | 4.53 ms | 4.90 ms | 318 ms | 51.6 ms | 700/s |
+| Bash | 0.440 ms | 30.6 ms | — | 30.6 ms | 29.3 ms | 35.8/s |
+
+- Latencies are Criterion medians. Startup covers process launch through `initialize`. Warm `eval` times arithmetic after initialization. The read workload returns the length of a 64 KiB text file. Python does not import NumPy or Polars for these operations. Bash launches a fresh shell even after its supervisor starts.
+- Cold `inspect` includes launch and initialization. Prewarmed `inspect` times only the request on a fresh, already initialized worker. A dash means the provider does not opt into the host pool.
+- Throughput is the median of five closed-loop batches of 32 verified evaluations on one initialized worker. It is measured independently of latency.
+
+### Earlier Windows measurements
+
+The following wire and host pool results used `-c opt` workers on Windows x64 (Intel Core i9-14900K). That run predates Blood and Python. SQL used the same 64 KiB file workload.
 
 | Mode | Startup (`initialize`) | Warm `eval` | Prewarmed `inspect` | Cold `inspect` | Warm 64 KiB `read` | Warm `eval` throughput |
 |---|---:|---:|---:|---:|---:|---:|
@@ -290,3 +303,45 @@ bazel run -c opt //tools/worker_bench:inspectors -- --bench
 ```
 
 Replace `--bench` with `--test` for a quick correctness pass. When running `//tools/worker_bench:protocol` directly against `freehands_ocaml`, set `FREEHANDS_SESSION` to a writable temporary directory. The [protocol runner](../tools/worker_bench/benches/protocol.rs) reads each provider's `benchmarks.json` (see [Starlark's fixture](../code_modes/starlark/benchmarks.json)) and looks for `freehands_NAME` in `bazel-bin/src/bin` (override with `FREEHANDS_BENCH_DIRS`, separated by `;` on Windows or `:` on Unix). For task-level agent results, see [Benchmark results](benchmarks.md).
+
+<details>
+<summary>Include SQL and optional Python in the Linux wire benchmarks</summary>
+
+The runner discovers top-level provider fixtures and expects one executable per mode. To reproduce the eight rows above, run the following from the source root with `RELEASE` pointing to an extracted Linux release and [mise](optional-code-modes-mise.md) on your path. This stages the two extra fixtures and a Python launcher in a temporary directory. Python setup is outside the timers.
+
+```bash
+bazel build -c opt //tools/worker_bench:protocol
+(
+  set -eu
+  release=$(realpath "${RELEASE:?Set RELEASE to the extracted release directory}")
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  export FREEHANDS_HOME="$tmp/home" FREEHANDS_SESSION="$tmp/session"
+  export FREEHANDS_EXE="$release/freehands" FREEHANDS_BENCH_DIRS="$release:$tmp"
+  export BUILD_WORKSPACE_DIRECTORY="$tmp" CRITERION_HOME="$PWD/target/criterion"
+  mkdir -p "$FREEHANDS_SESSION" "$tmp/code_modes/"{sql,python}
+  "$FREEHANDS_EXE" code_mode install python --yes
+  for mode in bash blood cpp javascript ocaml starlark; do
+    ln -s "$PWD/code_modes/$mode" "$tmp/code_modes/$mode"
+  done
+  cat > "$tmp/code_modes/sql/benchmarks.json" <<'JSON'
+{"eval":"SELECT 10000 + @ AS n", "read":"SELECT length(content) AS n FROM read_text('fixture.txt')"}
+JSON
+  cat > "$tmp/code_modes/python/benchmarks.json" <<'JSON'
+{"eval":"10000 + @", "read":"len(read(\"fixture.txt\"))"}
+JSON
+  export PYTHON_WORKER="$release/optional_code_modes/python/worker.py"
+  cat > "$tmp/freehands_python" <<'SH'
+#!/bin/sh
+exec "$FREEHANDS_HOME"/runtimes/python-*/bin/python -I -B -u -X utf8 "$PYTHON_WORKER"
+SH
+  chmod +x "$tmp/freehands_python"
+  runner=bazel-bin/tools/worker_bench/protocol
+  "$runner" --bench '/(eval|read|startup|inspect|inspect_cold)$'
+  "$runner" --throughput
+)
+```
+
+Read the latency medians from `target/criterion/<mode>/<operation>/new/estimates.json` (`median.point_estimate`, in nanoseconds), not the central estimate printed by Criterion. Throughput is reported separately by the runner.
+
+</details>

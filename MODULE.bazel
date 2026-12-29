@@ -43,10 +43,21 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_python", version = "1.8.0")
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.11")
+python.toolchain(python_version = "3.13", is_default = True)
 use_repo(python, "python_3_11")
 
+# Test the data prelude with locked wheels. These are not bundled with Freehands.
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip", dev_dependency = True)
+pip.parse(
+    hub_name = "notebook_wheels",
+    python_version = "3.13",
+    requirements_lock = "//code_modes/optional/python:requirements.txt",
+    download_only = True,
+)
+use_repo(pip, "notebook_wheels")
+
 optional_runtimes = use_extension("//bazel:optional_runtimes.bzl", "optional_runtimes", dev_dependency = True)
-use_repo(optional_runtimes, "optional_bb", "optional_nbb")
+use_repo(optional_runtimes, "optional_bb", "optional_nbb", "optional_python")
 
 # v0.8.28 plus the fix for the MSVC assembler depending on itself.
 git_override(
@@ -241,6 +252,12 @@ crate.annotation(crate = "xkbcommon", link_deps = ["@system_xkb//:xkb"])
     "zgui-wgpu",
     "zgui-wgsl",
 ]]
+
+# Build an importable stable-ABI extension; never probe host Python or link libpython on Unix.
+[crate.annotation(
+    crate = name,
+    build_script_env = {"PYO3_NO_PYTHON": "1", "PYO3_BUILD_EXTENSION_MODULE": "1"},
+) for name in ["pyo3-build-config", "pyo3-ffi", "pyo3"]]
 
 # Use declared tool and data inputs rather than machine-specific paths.
 crate.annotation(

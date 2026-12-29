@@ -216,7 +216,7 @@ priv fn draw_mark(row: u64, text: str, t: tui.Theme, light: bool, width: u64, mu
         }
         if row == 0 {
             v.span("Freehands  ", tui.Style { foreground: t.text.foreground, bold: true })
-            v.span("v0.1.0", tui.Style { foreground: t.quiet.foreground })
+            v.span("v0.2.0", tui.Style { foreground: t.quiet.foreground })
         } else { v.span(terminal.sanitize(text), tui.Style { foreground: t.quiet.foreground }) }
     }
 }

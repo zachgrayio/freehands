@@ -32,6 +32,7 @@ priv struct Plugin {
     priv startup_timeout_s: u64 = 10
     priv prewarm_inspect: bool = false
     priv table_cache: bool = false
+    priv python_requirements: bool = false
     priv label: str = ""
     priv description: str = ""
     priv auto_description: Option<str> = .None
@@ -65,6 +66,7 @@ priv fn manifest(text: str) -> Plugin fails { ProviderError } {
     let table = toml.parse(text) ?? fail ProviderError.Malformed
     let p = std.json.decode<Plugin>(toml.encode_json(table, false)) ?? fail ProviderError.Malformed
     if !valid_id(p.name) || p.protocol != 1 || p.command.is_empty() { fail ProviderError.Identity }
+    if p.python_requirements && p.command != "{tool:python}" { fail ProviderError.Placeholder }
     if p.label.len() > 64 || single(p.label) != p.label || p.editor.extension.len() > 32 ||
         p.editor.keywords.len() > 16384 || p.editor.example.len() > 1024 { fail ProviderError.Metadata }
     if p.auto_description is .Some(s) && (s.trim_view().is_empty() || s.len() > 1024) { fail ProviderError.Metadata }

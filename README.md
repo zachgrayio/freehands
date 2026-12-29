@@ -25,7 +25,7 @@ Additionally, we introduce a simple, low-overhead collaboration protocol that al
 
 - **[Pluggable Code Mode Protocol](docs/code-mode-protocol.md)** lets you add a new interpreter as a standalone executable without modifying the host.
 - **[Peering](docs/peering.md)** coordinates concurrent edits through path reservations and change tracking, rejecting stale writes so agents revise plans against current files **eliminating the need for worktrees**, unless you prefer them, in which case they're fully supported.
-- **[Code Modes](docs/code-modes.md)** give the agent multiple language runtimes (OCaml, JavaScript, Starlark, C++, Blood, SQL and Bash). Persistent modes (`persistent = true`) use a collaborative notebook model that empowers the model to keep state and build abstractions across turns—while letting you follow its work or run your own cells in the same live session.
+- **[Code Modes](docs/code-modes.md)** let the agent choose among seven bundled runtimes, including [Blood](code_modes/blood/README.md), and optional providers such as [Python](code_modes/optional/python/README.md). In persistent modes, you and the agent can run cells and reuse each other’s variables and helpers in the same notebook.
 - **[Collaborative Context Management](#view-and-edit-context)** lets you inspect the model's working transcript and surgically edit items without changing chat history.
 
 The architecture behind all of this is described in the [Visual Guide to Freehands](docs/visual-guide.md).
@@ -48,7 +48,7 @@ The architecture behind all of this is described in the [Visual Guide to Freehan
 
 Download the archive for your platform (`freehands-linux-x86_64.tar.gz`, `freehands-macos-arm64.tar.gz`, or `freehands-windows-x64.zip`) from [GitHub Releases](https://github.com/zachgrayio/freehands/releases), extract it to a private directory, and add that directory to `PATH`. Keep the `freehands` binary alongside its workers, `code_modes/`, `optional_code_modes/`, and `clang_resources/`.
 
-Every release bundles the terminal, desktop GUI and all seven code modes (Bash, [Blood](code_modes/blood/README.md), C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)). None require an external language runtime or compiler.
+Every release bundles the terminal, desktop GUI and seven code modes (Bash, [Blood](code_modes/blood/README.md), C++, JavaScript, OCaml, Starlark and [SQL](code_modes/sql/README.md)). None require an external language runtime or compiler.
 
 #### Windows support
 
@@ -86,9 +86,9 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ### Pluggable Code Mode Protocol
 
-Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [Python example](code_modes/examples/python/README.md) and the [protocol v1 reference](docs/code-mode-protocol.md).
+Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [protocol v1 reference](docs/code-mode-protocol.md).
 
-Freehands also ships optional [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
+Freehands also ships optional [Python](code_modes/optional/python/README.md) (NumPy and Polars), [Babashka](code_modes/optional/babashka/README.md) (Clojure) and [nbb](code_modes/optional/nbb/README.md) (ClojureScript) modes with locked runtime provisioning via [mise](https://mise.jdx.dev/)—see [Optional code modes & mise](docs/optional-code-modes-mise.md) for `/code`, Settings, CLI, and drop-in provider setup.
 
 ### Peering
 
@@ -98,13 +98,19 @@ Open **Peers** (`/peers`) to follow concurrent sessions in the same checkout—l
 
 ### Code Modes
 
-In [Auto mode](docs/code-modes.md#auto-mode) (default), the agent chooses the right code mode for each step. Persistent modes ([OCaml](docs/images/ocaml.png), [Starlark](docs/images/starlark.png), [JavaScript](docs/images/code.png), [C++](code_modes/cpp/README.md), [Blood](code_modes/blood/README.md) and [SQL](code_modes/sql/README.md)) keep their own variables and helpers across turns, while [Bash](docs/images/bash.png) starts a fresh shell for each command.
+In [Auto mode](docs/code-modes.md#auto-mode), the agent picks a language for each step. The seven bundled modes are enabled by default. To add **Python** with NumPy and Polars, select it under `auto_providers` in `/settings`, choose **Apply** and approve the [mise installation](docs/optional-code-modes-mise.md).
+
+| Session behavior | Code modes |
+|---|---|
+| Persistent, bundled | [Blood](docs/images/notebook/blood.png), [C++](docs/images/notebook/cpp.png), [JavaScript](docs/images/code.png), [OCaml](docs/images/ocaml.png), [SQL](docs/images/notebook/sql.png), [Starlark](docs/images/starlark.png) |
+| Persistent, optional | [Python](docs/images/notebook/python.png), [Babashka](code_modes/optional/babashka/README.md), [nbb](code_modes/optional/nbb/README.md) |
+| Fresh shell per call, bundled | [Bash](docs/images/bash.png) |
 
 **Chat opens as a [notebook](docs/code-modes.md#inline-notebook) by default** in both the terminal and desktop app. Open a cell to inspect its code and output, use **Environment** and **Cells** in the right pane to inspect live bindings or jump to earlier steps, or choose a language from **Ask ▾** and press **Enter** to run your own cell locally without another model request. Use `/notebook` to switch to classic Chat and back without changing the agent's tools or resetting live bindings, or `/code` for a dedicated worksheet with language tabs.
 
-![Default terminal notebook: six collapsed cells across all bundled code modes, with live bindings on the right and Auto · 6/6 below the prompt](docs/images/notebook/default.png)
+![Auto · 8/8 in the terminal notebook: Blood counts weather stations and Python calculates the mean temperature with Polars. Both sets of bindings are visible in Environment.](docs/images/notebook/feature.png)
 
-[See the same notebook with all six cells expanded](docs/images/notebook/overview.png) · [View the four-column SQL result](docs/images/notebook/sql.png)
+[All eight cells in this scripted example](docs/images/notebook/overview.png) · [Desktop view](docs/images/auto.png) · [SQL results](docs/images/notebook/sql.png)
 
 ### View and Edit Context
 
@@ -118,7 +124,7 @@ Single-run comparisons with GPT-6.3-Astra (high reasoning effort). Times exclude
 
 ### Code modes vs Codex (14 shared SWE-bench Verified & SWE-Gen Rust completions)
 
-All columns cover the 14 tasks completed by every configuration (excluding two tasks with single-run timeouts or provider refusals; full 16-task outcomes are in [docs/benchmarks.md](docs/benchmarks.md#single-agent-tasks)). Blood, Bash and Codex ran at commit `29ffa7c`; the other five modes come from earlier runs.
+The table covers the 14 tasks completed by every configuration. [Full 16-task outcomes](docs/benchmarks.md#single-agent-tasks) include timeouts and refusals. Freehands [Python](code_modes/optional/python/README.md) used the worker at `10da908`; [Blood](code_modes/blood/README.md), Bash and Codex ran at `29ffa7c`. The other five configurations come from earlier runs.
 
 | Code mode | Pass rate | Total time | Model calls | Input tokens | Est. cost |
 |---|---:|---:|---:|---:|---:|
@@ -128,32 +134,32 @@ All columns cover the 14 tasks completed by every configuration (excluding two t
 | JavaScript | 10/14 (71.4%) | 2275.6 s | 239 | 7.29M | $9.72 |
 | C++ | 10/14 (71.4%) | 2385.9 s | 252 | 6.53M | $8.78 |
 | Blood | 10/14 (71.4%) | 2355.8 s | 269 | 6.59M | $8.81 |
-| Auto | 10/14 (71.4%) | 2259.7 s | 226 | **6.11M** | **$8.66** |
+| Python | 10/14 (71.4%) | 2228.8 s | 250 | **6.09M** | **$8.17** |
+| Auto | 10/14 (71.4%) | 2259.7 s | 226 | 6.11M | $8.66 |
 | Codex | 10/14 (71.4%) | 2716.0 s | 344 | 15.34M | $14.33 |
 
-- **[SQL data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all six configurations passed 8/9 questions; Auto was fastest (**224.1 s** vs 273.7 s for Codex), Blood had the lowest estimated cost (**$0.91** vs $1.43), and Freehands modes cut input tokens by 51–69%.
+- **[Data analysis (DABstep pilot)](docs/benchmarks.md#dabstep):** all eight configurations passed 8/9 questions. Freehands Python had the lowest total time (**210.9 s**) and estimated cost (**$0.90**). OCaml used the fewest calls (**45**) and SQL the fewest output tokens (**5,428**).
 - **[Peering on vs off (5 CooperBench pairs)](docs/benchmarks.md#peering-on-vs-off):** peering cut wall time by **21.8%** in OCaml and **29.0%** in Auto, and cut reasoning tokens by **14–27%** across all five modes (OCaml, C++, Auto, Bash and Blood).
 - **[Multi-agent PeerBench vs Codex](docs/benchmarks.md#peerbench):** all eight modes passed 9/10 checks; Blood was fastest (**1149.5 s** vs 1296.5 s for Codex) and OCaml cut input tokens by **54.8%** and estimated cost by **27.5%** vs Codex.
 
 ## Code Mode Overhead
 
-Interpreters and JIT have overhead, one of the tradeoffs of code mode, but when managed carefully, it's negligible against long API calls.
+These timings measure the worker, not the model. Startup includes launching the worker and completing its handshake. Warm `eval` measures a small arithmetic expression after initialization. Bash still starts a new shell for each call. A dash means the host does not prewarm that mode’s inspectors.
 
-Persistent code modes keep their runtime resident in memory avoidiing per-call process spawn and compiler startup, and speculative pooling prepares disposable instances where needed while waiting on the model.
-
-Wire-protocol medians (`-c opt` release workers, Windows x64, Intel Core i9-14900K):
+Wire-protocol medians for Freehands **v0.2.0** (`-c opt`, Linux x86-64, Intel Core i9-12900H):
 
 | Code mode | Runtime | Startup | Warm `eval` | Prewarmed `inspect` | Cold `inspect` |
 |---|---|---:|---:|---:|---:|
-| **Starlark** | Resident interpreter | 5.40 ms | **208 µs** | **409 µs** | 5.85 ms |
-| **JavaScript** | Resident V8 | 7.12 ms | **265 µs** | 1.82 ms | 9.02 ms |
-| **OCaml** | Resident bytecode toplevel | 140 ms | **929 µs** | 960 µs | 146 ms |
-| **SQL** | Resident DuckDB | 23.4 ms | **14.6 ms** | — | 28.2 ms |
-| **[C++](code_modes/cpp/README.md)** | In-process Clang + LLVM ORC JIT | 403 ms | **15.0 ms** | 13.5 ms | 414 ms |
-| **Bash** | Fresh Git Bash shell per call | 2.99 ms | 20.7 ms | — | 23.2 ms |
+| [Starlark](code_modes/starlark/README.md) | Resident interpreter | 3.10 ms | 52.8 µs | 238 µs | 3.85 ms |
+| [JavaScript](code_modes/javascript/README.md) | V8 | 6.61 ms | 67.9 µs | 1.99 ms | 8.81 ms |
+| [SQL](code_modes/sql/README.md) | DuckDB | 15.7 ms | 290 µs | — | 16.1 ms |
+| [Python](code_modes/optional/python/README.md) | CPython 3.13 (optional) | 29.8 ms | 297 µs | — | 30.4 ms |
+| [Blood](code_modes/blood/README.md) | Typed bytecode VM | 25.2 ms | 843 µs | — | 26.6 ms |
+| [OCaml](code_modes/ocaml/README.md) | Bytecode toplevel | 143 ms | 1.20 ms | 953 µs | 140 ms |
+| [C++](code_modes/cpp/README.md) | Clang + LLVM ORC JIT | 295 ms | 4.53 ms | 4.90 ms | 318 ms |
+| [Bash](code_modes/bash/README.md) | Fresh shell per call | 0.440 ms | 30.6 ms | — | 30.6 ms |
 
-
-See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for full latency, throughput, and inspector-pool results (plus reproduction commands), and [code_modes/cpp/README.md](code_modes/cpp/README.md) for the portable zero-SDK C++ JIT design.
+See [Protocol benchmarks](docs/code-mode-protocol.md#protocol-benchmarks) for file reads, throughput, the earlier Windows measurements and reproduction steps.
 
 ## Providers and Integrations
 

@@ -96,6 +96,6 @@ priv fn finish_check(mut e: Dispatcher, mut s: Chat, stage: str, error: str, mov
             if first { s.startup_error = problem; return .Quit }
             preparation_error(mut s, problem)
         }
-    } else { finish_install(mut e, mut s, stage, error) }
+    } else { finish_install(mut e, mut s, mut job, error) }
     .Redraw
 }

@@ -53,17 +53,23 @@ priv fn read_range(input: str) -> str needs { std.sys.Fs } fails { blood.eval.Ga
     text
 }
 
-priv fn read_many_helper(arg: str) -> str needs { std.sys.Fs } fails { blood.eval.Gap } {
-    let paths = std.json.decode<Vec<str>>(arg) ?? fail gap("Expected JSON array of paths")
-    let out = ""
-    for path in paths {
-        let result = match try read_helper(path) { .Ok(text) => text, .Err(e) => e.what }
-        if out.len() + path.len() + result.len() + 10 > text_limit { fail gap("Combined files exceed 16 MiB; use read_lines") }
-        out.push("--- $path ---\n")
-        out.push(result)
-        if !result.ends_with("\n") { out.push("\n") }
+/// Printed output is bounded across the whole cell, including loops and files.
+priv fn emit(mut host: Host, text: str) fails { blood.eval.Gap } {
+    if text.len() > stream_limit - host.printed.len() {
+        host.printed = ""
+        fail gap("Cell output exceeds 4 MiB")
     }
-    out
+    host.printed.push(text)
+}
+
+priv fn read_many_helper(mut host: Host, arg: str) needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let paths = std.json.decode<Vec<str>>(arg) ?? fail gap("Expected JSON array of paths")
+    for path in paths {
+        emit(mut host, "--- $path ---\n")?
+        let result = match try read_helper(path) { .Ok(text) => text, .Err(e) => e.what }
+        emit(mut host,result)?
+        if !result.ends_with("\n") { emit(mut host,"\n")? }
+    }
 }
 
 priv fn command_args(input: str) -> Vec<str> fails { blood.eval.Gap } {
@@ -208,7 +214,7 @@ priv fn capture_one(move cmd: std.sys.Command) -> Result<Capture, blood.eval.Gap
     try capture_command(cmd, true)
 }
 
-priv fn batch(mut host: Host, args: Vec<Vec<str>>, formatted: bool) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Process } fails { blood.eval.Gap } {
+priv fn batch(mut host: Host, args: Vec<Vec<str>>, op: str) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Process } fails { blood.eval.Gap } {
     for argv in args { if argv.is_empty() { fail gap("parallel: empty command") } }
     let results: Vec<str> = []
     let total = 0u64
@@ -234,9 +240,13 @@ priv fn batch(mut host: Host, args: Vec<Vec<str>>, formatted: bool) -> str needs
                 record_launch(mut host, cmds[i], r.pid)
                 total += r.out.len
                 if total > text_limit { fail gap("Parallel commands exceed 16 MiB combined output") }
-                if formatted {
+                if op == "fh_capture" {
+                    // Length-prefix in bytes: output may contain NUL and arbitrary UTF-8.
+                    results.push("${r.code}:${r.out.len}:${r.out}")
+                } else if op == "parallel" || op == "fh_parallel" {
                     let nl = if r.out.is_empty() || r.out.ends_with("\n") { "" } else { "\n" }
-                    results.push("[${at+i+1}: exit ${r.code}]\n${r.out}$nl")
+                    let text = "[${at+i+1}: exit ${r.code}]\n${r.out}$nl"
+                    if op == "fh_parallel" { emit(mut host, text)? } else { results.push(text) }
                 } else {
                     results.push("[${r.code},${std.json.encode(r.out)}]")
                 }
@@ -244,14 +254,16 @@ priv fn batch(mut host: Host, args: Vec<Vec<str>>, formatted: bool) -> str needs
         }
         at = stop
     }
-    if formatted { std.text.join(results, "") } else { "[${std.text.join(results, ",")}]" }
+    if op == "parallel_capture" { "[${std.text.join(results, ",")}]" } else { std.text.join(results, "") }
 }
 
 priv fn helper(mut host: Host, op: str, arg: str) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } fails { blood.eval.Gap } {
     match op {
         "read" => read_helper(arg)?
-        "fh_lines" => read_range(arg)?
-        "read_many" => read_many_helper(arg)?
+        "fh_read_lines" => read_range(arg)?
+        "fh_read_many" => { read_many_helper(mut host,arg)?; "" }
+        "fh_quote" => std.json.encode(arg)
+        "print" => { emit(mut host,arg)?; emit(mut host,"\n")?; "" }
         "fh_field" => {
             if arg.contains("\x00") { fail gap("NUL in path or timeout") }
             "$arg\x00"
@@ -276,9 +288,9 @@ priv fn helper(mut host: Host, op: str, arg: str) -> str needs { std.os.Libc, st
             if result.code != 0 { fail gap("exit ${result.code}: ${result.out}${result.err}") }
             result.out
         }
-        "parallel" | "parallel_capture" => {
+        "parallel" | "parallel_capture" | "fh_parallel" | "fh_capture" => {
             let args = std.json.decode<Vec<Vec<str>>>(arg) ?? fail gap(r#"Expected JSON argv lists like [["git","status"],["ls"]]; escape backslashes as \\ and newlines as \n"#)
-            batch(mut host, args, op == "parallel")?
+            batch(mut host, args, op)?
         }
         _ => request_job(op, arg)?
     }
