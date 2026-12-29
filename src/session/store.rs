@@ -50,7 +50,7 @@ pub(super) fn load_transcript(dir: &Path) -> Result<Transcript> {
     } else if let Some((items, hash)) = live {
         // Both files normally have identical bytes. Only parse the second
         // one when it can provide an independent recovery prefix.
-        let good = document::changed(&recovery, Some(hash))
+        let good = document::changed(&recovery, Some(hash), None)
             .ok()
             .flatten()
             .and_then(|bytes| parse_document(&bytes).ok());
@@ -80,6 +80,7 @@ pub(super) fn load_transcript(dir: &Path) -> Result<Transcript> {
         fallback,
         anchor: None,
         mirrored: false,
+        cache: None,
     })
 }
 
@@ -237,6 +238,36 @@ impl super::EventLog {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Save {
+    Complete,
+    BeforeTools,
+    AfterTools,
+}
+
+impl Transcript {
+    fn stage(
+        self,
+        dir: &Path,
+        save: Save,
+    ) -> Result<(document::Checkpoint, Option<Arc<document::Mirror>>)> {
+        use document::Checkpoint;
+        if matches!(save, Save::BeforeTools) {
+            let pending = super::pending::stage(dir, &self)?;
+            return Ok((Checkpoint::Pending(pending), None));
+        }
+        let retain = matches!(save, Save::AfterTools);
+        if self.fallback.is_none() && (retain || self.cache.is_some()) {
+            let (stage, cache) = Checkpoint::append(dir, &self.items, self.cache)?;
+            return Ok((stage, cache.filter(|_| retain)));
+        }
+        Ok((
+            Checkpoint::stage(dir, &self.items, self.fallback.as_ref())?,
+            None,
+        ))
+    }
+}
+
 impl Session {
     pub(crate) async fn commit_summary(
         &mut self,
@@ -312,7 +343,7 @@ impl Session {
         next.fingerprint = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             ensure!(
-                document::changed(&dir.join("transcript.json"), Some(revision))?.is_none(),
+                document::changed(&dir.join("transcript.json"), Some(revision), None)?.is_none(),
                 "The transcript changed on disk. Reopen the session."
             );
             checkpoint.commit(&dir)
@@ -333,7 +364,10 @@ impl Session {
         let items = Arc::clone(&t.items);
         let prefix = t.saved_len;
         let saved = t.fingerprint;
-        let bytes = tokio::task::spawn_blocking(move || document::changed(&path, saved)).await?;
+        let mirror = t.cache.clone();
+        let bytes =
+            tokio::task::spawn_blocking(move || document::changed(&path, saved, mirror.as_deref()))
+                .await?;
         let bytes = match bytes {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(None),
@@ -383,7 +417,7 @@ impl Session {
     }
     /// Atomically persist session metadata and local transcript state to disk.
     pub async fn save(&mut self) -> Result<()> {
-        self.save_state(false).await
+        self.save_state(Save::Complete).await
     }
 
     // Persist a local preference without committing stale transcript content
@@ -403,10 +437,14 @@ impl Session {
     }
 
     pub(crate) async fn save_before_tools(&mut self) -> Result<()> {
-        self.save_state(true).await
+        self.save_state(Save::BeforeTools).await
     }
 
-    async fn save_state(&mut self, pending_tools: bool) -> Result<()> {
+    pub(crate) async fn save_after_tools(&mut self) -> Result<()> {
+        self.save_state(Save::AfterTools).await
+    }
+
+    async fn save_state(&mut self, save: Save) -> Result<()> {
         self.meta.updated = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -414,28 +452,18 @@ impl Session {
         let meta = serde_json::to_vec_pretty(&self.meta)?;
         let dir = self.dir.clone();
         let t = &mut self.transcript;
-        let checkpoint = if self.meta.mode == Mode::Local {
-            let items = Arc::clone(&t.items);
-            let fallback = t.fallback.clone();
-            let base = t.fingerprint.filter(|_| t.mirrored);
-            let through = t.saved_len;
+        let (checkpoint, cache) = if self.meta.mode == Mode::Local {
+            let snapshot = t.clone();
+            // A pending save still needs its base for the subsequent edit
+            // check. Otherwise transfer ownership to the staging job.
+            if !matches!(save, Save::BeforeTools) {
+                t.cache = None;
+            }
             let dir = dir.clone();
-            Some(
-                crate::runtime::cpu(move || {
-                    if pending_tools {
-                        let rollback_through = fallback
-                            .as_ref()
-                            .map(|f| f.prefix.len() + (through - f.tail));
-                        super::pending::stage(&dir, base, through, rollback_through, &items)
-                            .map(document::Checkpoint::Pending)
-                    } else {
-                        document::Checkpoint::stage(&dir, &items, fallback.as_ref())
-                    }
-                })
-                .await??,
-            )
+            let (stage, cache) = crate::runtime::cpu(move || snapshot.stage(&dir, save)).await??;
+            (Some(stage), cache)
         } else {
-            None
+            (None, None)
         };
         // No CPU permit during fsync and rename. Keep the session lock
         // through publication even if the caller stops waiting.
@@ -451,6 +479,7 @@ impl Session {
         })
         .await??;
         if let Some(hash) = published {
+            t.cache = cache;
             t.mirrored = t.fallback.is_none();
             t.fingerprint = Some(hash);
             t.saved_len = t.items.len();

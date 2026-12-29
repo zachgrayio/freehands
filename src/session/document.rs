@@ -8,19 +8,50 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, BufWriter, Read, Seek, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
     path::Path,
+    sync::Arc,
 };
 use tempfile::NamedTempFile;
 
 pub(super) type Fingerprint = [u8; 32];
 
-pub(super) fn changed(path: &Path, saved: Option<Fingerprint>) -> io::Result<Option<Vec<u8>>> {
+// A cached digest is only a shortcut for a byte-identical file. Check EOF too:
+// tools can replace or rewrite either file without changing its timestamp.
+pub(super) fn fingerprint(file: &mut File, mirror: Option<&Mirror>) -> io::Result<Fingerprint> {
+    if let Some(mirror) = mirror {
+        let mut reader = BufReader::with_capacity(64 << 10, &mut *file);
+        let mut remaining = mirror.bytes();
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                if remaining.is_empty() {
+                    return Ok(mirror.digest());
+                }
+                break;
+            }
+            let Some(rest) = remaining.strip_prefix(chunk) else {
+                break;
+            };
+            remaining = rest;
+            let n = chunk.len();
+            reader.consume(n);
+        }
+        file.rewind()?;
+    }
+    let mut hash = Sha256::new();
+    io::copy(file, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+pub(super) fn changed(
+    path: &Path,
+    saved: Option<Fingerprint>,
+    mirror: Option<&Mirror>,
+) -> io::Result<Option<Vec<u8>>> {
     let mut file = File::open(path)?;
     if let Some(saved) = saved {
-        let mut hash = Sha256::new();
-        io::copy(&mut file, &mut hash)?;
-        if saved == Fingerprint::from(hash.finalize()) {
+        if saved == fingerprint(&mut file, mirror)? {
             return Ok(None);
         }
         file.rewind()?;
@@ -84,6 +115,65 @@ fn encode(writer: impl Write, items: Items<'_>) -> Result<()> {
     Ok(())
 }
 
+// Only retained between successive tool batches. The digest stops before
+// CLOSE so the next append hashes just the comma and newly encoded items.
+pub(super) struct Mirror {
+    buffer: memmap2::MmapMut,
+    len: usize,
+    through: usize,
+    hash: Sha256,
+}
+impl Mirror {
+    const LIMIT: usize = 12 << 20;
+    const CLOSE: &[u8] = b"\n  ]\n}";
+
+    // Anonymous only: files edited by a tool may be truncated at any time.
+    // Unmap at turn end rather than leaving a large allocation on a worker heap.
+    fn new() -> Option<Self> {
+        Some(Self {
+            buffer: memmap2::MmapMut::map_anon(Self::LIMIT).ok()?,
+            len: 0,
+            through: 0,
+            hash: Sha256::new(),
+        })
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.buffer[..self.len]
+    }
+    fn digest(&self) -> Fingerprint {
+        self.hash
+            .clone()
+            .chain_update(Self::CLOSE)
+            .finalize()
+            .into()
+    }
+
+    fn append(mut self, items: &[Value]) -> Option<Self> {
+        const OPEN: &[u8] = b"{\n  \"items\": [";
+        if self.through >= items.len() {
+            return None;
+        }
+        let start = self.len.saturating_sub(Self::CLOSE.len());
+        // Encode just the tail at the original nesting depth. Any framing
+        // change or overflow falls back to the ordinary streaming serializer.
+        let tail = Items(&items[self.through..], &[]);
+        let mut out = &mut self.buffer[start..];
+        encode(&mut out, tail).ok()?;
+        self.len = Self::LIMIT - out.len();
+        self.buffer[start..self.len].strip_prefix(OPEN)?;
+        if start != 0 {
+            self.buffer[start] = b',';
+            self.buffer
+                .copy_within(start + OPEN.len()..self.len, start + 1);
+            self.len -= OPEN.len() - 1;
+        }
+        self.hash
+            .update(self.buffer[start..self.len].strip_suffix(Self::CLOSE)?);
+        self.through = items.len();
+        Some(self)
+    }
+}
+
 pub(super) enum Checkpoint {
     Pending(NamedTempFile),
     Full {
@@ -94,6 +184,34 @@ pub(super) enum Checkpoint {
 }
 
 impl Checkpoint {
+    pub(super) fn append(
+        dir: &Path,
+        items: &[Value],
+        previous: Option<Arc<Mirror>>,
+    ) -> Result<(Self, Option<Arc<Mirror>>)> {
+        let cache = previous.and_then(Arc::into_inner).or_else(|| {
+            // Size is just a hint to avoid attempting an oversized cache on
+            // every batch. It is never used as proof of file identity.
+            if dir
+                .join("transcript.json")
+                .metadata()
+                .is_ok_and(|m| m.len() > Mirror::LIMIT as u64)
+            {
+                return None;
+            }
+            Mirror::new()
+        });
+        let Some(cache) = cache.and_then(|m| m.append(items)) else {
+            return Ok((Self::stage(dir, items, None)?, None));
+        };
+        let mut live = NamedTempFile::new_in(dir)?;
+        let mut good = NamedTempFile::new_in(dir)?;
+        live.write_all(cache.bytes())?;
+        good.write_all(cache.bytes())?;
+        let hash = cache.digest();
+        Ok((Self::Full { good, live, hash }, Some(Arc::new(cache))))
+    }
+
     pub(super) fn stage(dir: &Path, items: &[Value], fallback: Option<&Fallback>) -> Result<Self> {
         let mut live = NamedTempFile::new_in(dir)?;
         let mut good = NamedTempFile::new_in(dir)?;
@@ -137,8 +255,32 @@ fn oversized_checkpoint_is_rejected_by_direct_and_edit_readers() -> io::Result<(
         io::ErrorKind::InvalidData
     );
     assert_eq!(
-        changed(file.path(), None).expect_err("over limit").kind(),
+        changed(file.path(), None, None)
+            .expect_err("over limit")
+            .kind(),
         io::ErrorKind::InvalidData
     );
+    Ok(())
+}
+
+#[test]
+fn mirror_checks_both_ends_and_eof() -> Result<()> {
+    let mirror = Mirror::new()
+        .expect("memory map")
+        .append(&[serde_json::json!({"text":"z".repeat(140_000)})])
+        .expect("cache");
+    let file = NamedTempFile::new()?;
+    for index in [0, 65536, mirror.len - 1, mirror.len, mirror.len + 1] {
+        let mut bytes = mirror.bytes().to_vec();
+        match index.cmp(&bytes.len()) {
+            std::cmp::Ordering::Less => bytes[index] ^= 1,
+            std::cmp::Ordering::Equal => {
+                bytes.pop();
+            }
+            std::cmp::Ordering::Greater => bytes.push(b' '),
+        }
+        std::fs::write(file.path(), &bytes)?;
+        assert!(changed(file.path(), Some(mirror.digest()), Some(&mirror))? == Some(bytes));
+    }
     Ok(())
 }

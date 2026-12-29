@@ -303,7 +303,7 @@ impl<R: shell::Runner> Agent<R> {
                 c.emit(Event::Steered(display)).await;
             }
         }
-        self.session.save().await?;
+        self.session.save_after_tools().await?;
         // Host-only help neither consumes nor invalidates the last read prediction.
         if help_only {
             return Ok(());
