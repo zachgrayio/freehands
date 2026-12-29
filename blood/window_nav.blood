@@ -11,7 +11,8 @@ priv struct WindowNav {
     priv rows: Vec<WindowRow> = []
     priv browsing: bool = true
     priv leftovers: bool = false
-    priv filter: tui.TextInputState = tui.TextInputState.single_line()
+    priv filter: ui.TextField = ui.TextField {}
+    priv editing_filter: bool = false
     priv cursor: u64 = 0
     priv top: u64 = 0
     priv page: u64 = 1
@@ -55,7 +56,7 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
     if ev is .Paste { span } {
         let at = span.off.to_u64()
         let size = span.len.to_u64()
-        if at <= rx.len() && size <= rx.len() - at && nav.filter.paste(single(std.text.from_utf8_lossy(rx[at..at+size]))) { return .Filter }
+        if at <= rx.len() && size <= rx.len() - at && nav.filter.paste(std.text.from_utf8_lossy(rx[at..at+size])) is .Changed { nav.editing_filter = true; return .Filter }
     }
     if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
         if code == terminal.KEY_F1 + 9 && kind == terminal.KEY_PRESS { open_window_menu(mut nav); return .Stay }
@@ -64,18 +65,14 @@ priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: O
             return .Filter
         }
         if code == terminal.KEY_ESCAPE {
-            if !nav.filter.is_empty() { nav.filter.clear(); return .Filter }
+            if !nav.filter.value.is_empty() { nav.filter.set(""); return .Filter }
+            nav.editing_filter = false
             if selected is .None { return .Close }
             nav.browsing = false
         }
         if code == terminal.KEY_UP { nav.cursor = nav.cursor.saturating_sub(1) }
         if code == terminal.KEY_DOWN { nav.cursor = std.num.min(nav.rows.len().saturating_sub(1), nav.cursor + 1) }
         if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS && nav.cursor < nav.rows.len() { return nav.rows[nav.cursor].action.clone() }
-        if code != terminal.KEY_ESCAPE && code != terminal.KEY_UP && code != terminal.KEY_DOWN && code != terminal.KEY_ENTER {
-            let previous = nav.filter.text()
-            let _ = nav.filter.handle_editor_key(tui.KeyEvent { code, mods, kind },true)
-            if nav.filter.text() != previous { return .Filter }
-        }
         nav_reveal(mut nav)
     }
     .Stay

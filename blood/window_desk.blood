@@ -59,7 +59,7 @@ priv fn desk_rebuild(mut d: WindowDesk, scan: bool) needs { std.sys.Fs, std.os.L
     let live: Vec<WindowEntry> = []
     for tab in d.tabs.view_linear() { live.push(window_entry(tab)) }
     let previous: Option<WindowAction> = if d.nav.browsing && d.nav.cursor < d.nav.rows.len() { .Some(d.nav.rows[d.nav.cursor].action.clone()) } else { .None }
-    d.nav.rows = catalog_rows(d.nav.catalog, live, d.nav.filter.text(), d.nav.leftovers)
+    d.nav.rows = catalog_rows(d.nav.catalog, live, d.nav.filter.value, d.nav.leftovers)
     d.nav.cursor = 0
     for i in 0..d.nav.rows.len() {
         let action = d.nav.rows[i].action
@@ -79,7 +79,8 @@ priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs, std.os.Libc }
         d.tabs.push_linear(move tab)
     }
     d.selected = .Some(id)
-    d.nav.filter.clear()
+    d.nav.filter.set("")
+    d.nav.editing_filter = false
     d.nav.browsing = false
     d.nav.error = ""
     desk_rebuild(mut d, false)

@@ -101,19 +101,57 @@ priv fn sidebar_mark(mut f: ChromeFrame) {
     }
 }
 
+priv fn filter_viewport(rail: f32) -> ui.Rect {
+    ui.Rect { x: 21.0, y: 101.0, w: rail-42.0, h: 20.0 }
+}
+
+/// Share shaped grapheme stops between hit-testing, horizontal scroll, selection
+/// and caret. A steady caret keeps the idle desktop asleep, even while focused.
+priv fn shell_filter(mut sh: ui.Window,mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,face: u8,focused: bool,colors: [u32;10]) needs { ui.WindowHost } {
+    let w = c.rail
+    if w < 90.0 { return }
+    let active = focused && nav.browsing && nav.editing_filter && nav.menu is .None && !c.popup
+    let r = filter_viewport(w)
+    if active { slab(mut f,5.0,91.0,w-10.0,40.0,colors[5],19.0,0.18) }
+    slab(mut f,8.0,94.0,w-16.0,34.0,if active { colors[5] } else { colors[2] },16.0)
+    let inset = if active { 2.0f32 } else { 1.0f32 }
+    slab(mut f,8.0+inset,94.0+inset,w-16.0-2.0*inset,34.0-2.0*inset,if active { colors[0] } else { colors[1] },16.0-inset)
+    chrome_button(mut c,mut f,.Filter,9.0,95.0,w-18.0,32.0,colors[4])
+    nav.filter.layout(sh.host_handle(),ui.FieldFont { size: 14.0,face },r.w-3.0)
+    let _ = sh.set_ime_cursor(if active { nav.filter.ime_cursor(r) } else { ui.ImeCursor.inactive() })
+    filter_text(mut f,nav.filter,r,active,colors)
+}
+
+priv fn filter_text(mut f: ChromeFrame,field: ui.TextField,r: ui.Rect,active: bool,colors: [u32;10]) {
+    let text = if field.marked_line.is_empty() { field.value } else { field.marked_line }
+    if text.is_empty() {
+        glyph(mut f,r.x+4.0,r.y,r.w-4.0,"Filter sessions",colors[4])
+    } else {
+        // Keep whole graphemes at the edges; an ellipsis would hide the caret.
+        let lo = field.hit(0.0)
+        let hi = field.hit(r.w)
+        let start = std.num.min(lo,hi)
+        let end = std.num.max(lo,hi)
+        let x = field.byte_x(start) ?? 0.0
+        glyph(mut f,r.x+x,r.y,r.w-x+8.0,text[start..end].clone(),colors[3])
+    }
+    if !active { return }
+    if field.selection.is_empty() || !field.marked_line.is_empty() {
+        let x = field.caret_x()
+        slab(mut f,r.x+x-(if x == 0.0 && !text.is_empty() { 2.0f32 } else { 0.0f32 }),r.y,2.0,r.h,colors[5])
+    } else {
+        let a = std.num.clamp(field.byte_x(field.selection.anchor) ?? 0.0,0.0f32,r.w)
+        let b = std.num.clamp(field.caret_x(),0.0f32,r.w)
+        slab(mut f,r.x+std.num.min(a,b),r.y,std.f32.abs(a-b),r.h,colors[5],2.0,0.38)
+    }
+}
+
 priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected: Option<u64>,h: f32,colors: [u32;10]) {
     let w = c.rail
     if w < 90.0 { return }
     slab(mut f,0.0,0.0,w,h,colors[1])
     slab(mut f,w-1.0,0.0,1.0,h,colors[2],0.0,0.75)
     sidebar_mark(mut f)
-    let active = nav.browsing && !nav.filter.is_empty()
-    let edge = if active { colors[5] } else { colors[2] }
-    slab(mut f,8.0,94.0,w-16.0,34.0,edge,16.0)
-    slab(mut f,9.0,95.0,w-18.0,32.0,colors[1],15.0)
-    chrome_button(mut c,mut f,.Filter,9.0,95.0,w-18.0,32.0,colors[4])
-    let query = if nav.filter.is_empty() { "Filter sessions" } else { single(nav.filter.text()) }
-    glyph(mut f,21.0,102.0,w-40.0,query,if nav.filter.is_empty() { colors[4] } else { colors[3] })
     slab(mut f,8.0,136.0,w-16.0,1.0,colors[2])
     glyph(mut f,16.0,152.0,w-32.0,"Workspaces",colors[4],12.0)
     let y = 178.0f32
@@ -123,13 +161,13 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
     let required = 0.0f32
     for i in nav.top..nav.rows.len() {
         let row = nav.rows[i]
-        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.is_empty() { continue }
+        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.value.is_empty() { continue }
         required += if row.folder { 58.0f32 } else { 32.0f32 }
         if required > available { break }
     }
     while nav.top > 0 && required < available {
         let row = nav.rows[nav.top-1]
-        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.is_empty() { nav.top -= 1; continue }
+        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.value.is_empty() { nav.top -= 1; continue }
         let delta = if row.folder { 58.0f32 } else { 32.0f32 }
         if required+delta > available { break }
         required += delta
@@ -140,7 +178,7 @@ priv fn shell_rows(mut c: Chrome,mut f: ChromeFrame,mut nav: WindowNav,selected:
     let digits = std.num.max(8u64,((w-102.0)/7.7).to_u64())
     for i in first..nav.rows.len() {
         let row = nav.rows[i]
-        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.is_empty() { count += 1; continue }
+        if !row.folder && c.hidden.contains(row.entry.cwd) && nav.filter.value.is_empty() { count += 1; continue }
         let height = if row.folder { 58.0f32 } else { 32.0f32 }
         if y+height > h-56.0 { break }
         count += 1
@@ -292,7 +330,7 @@ priv fn chrome_input(mut c: Chrome,mut d: WindowDesk,move hit: ChromeAction,menu
             }
         }
         .Fold => ()
-        .Filter => { d.nav.browsing = true; return .Refresh }
+        .Filter => { d.nav.browsing = true; d.nav.editing_filter = true }
         .Tools { page,owner } => {
             if owner is .Some(id) { return .View { id,page } }
             // No agent/session is needed for the global settings and process

@@ -21,6 +21,7 @@ priv struct ChatWindow {
     priv sidebar: SidebarRail = SidebarRail {}
     priv faces: DeskFaces = DeskFaces {}
     priv hovering: bool = false
+    priv focused: bool = true
     priv hint: str = ""
     priv font: u8 = 15
     priv advance: f32 = 0.0
@@ -135,7 +136,11 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
     let frame = ChromeFrame {}
     slab(mut frame,0.0,0.0,w.width,w.height,colors[0])
     shell_header(mut c,mut frame,desk,w.width,theme,colors)
-    if !cleanup { shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors) }
+    if !cleanup {
+        shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors)
+        shell_filter(mut sh,mut c,mut frame,mut desk.nav,w.faces.normal,w.focused,colors)
+    }
+    let _ = sh.set_cursor(if c.hover == .Some(.Filter) && desk.nav.menu is .None && !c.popup { .Text } else { .Default })
     let popup = if desk.nav.menu.take() is .Some(menu) {
         let overlay = context_popover(mut menu,w.width,w.height,colors)
         desk.nav.menu = .Some(move menu)
@@ -310,12 +315,13 @@ priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.E
         if cmd && (code == 113 || code == 81) { return .Quit }
         if code == terminal.KEY_F1 + 7 {
             d.nav.browsing = !d.nav.browsing || d.selected is .None
+            d.nav.editing_filter = d.nav.browsing
             if d.nav.browsing { desk_rebuild(mut d, true) }
             return .Redraw
         }
         if code == terminal.KEY_F1 + 8 { return desk_action(mut d, .Refresh, sh.waker()) }
         // A focused editor owns Ctrl+N (down) and Ctrl+W (kill word).
-        let workspace = d.nav.browsing || d.selected is .None
+        let workspace = !d.nav.editing_filter && (d.nav.browsing || d.selected is .None)
         if workspace && cmd && (code == 110 || code == 78) {
             let path = d.launch.clone()
             if d.selected is .Some(id) && desk_index(d, id) is .Some(i) { path = d.tabs.view_linear()[i].panel.app.chat.cwd.clone() }
@@ -323,7 +329,7 @@ priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.E
         }
         if workspace && cmd && (code == 119 || code == 87) && d.selected is .Some(id) { return desk_action(mut d, .Stop { id }, sh.waker()) }
     }
-    if d.selected is .None && d.nav.preferences.take() is .Some(form) {
+    if !d.nav.editing_filter && d.selected is .None && d.nav.preferences.take() is .Some(form) {
         let p = form
         match field_input(mut p,event,rx,d.nav.columns) {
             .Close => { d.nav.browsing = true; return .Redraw }
@@ -341,7 +347,7 @@ priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.E
         d.nav.preferences = .Some(move p)
         return .Redraw
     }
-    if d.selected is .None && d.nav.processes.open {
+    if !d.nav.editing_filter && d.selected is .None && d.nav.processes.open {
         if event is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
             if code == terminal.KEY_F1 + 4 { start_desk_scan(mut d,sh.waker()) }
             else { process_key(mut d.nav.processes,code) }
@@ -391,8 +397,8 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
-    if ev.kind == ui.engine.EV_FOCUS { desk_rebuild(mut d, true); return .Redraw }
-    if ev.kind == ui.engine.EV_BLUR { w.hovering = false; w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
+    if ev.kind == ui.engine.EV_FOCUS { w.focused = true; desk_rebuild(mut d, true); return .Redraw }
+    if ev.kind == ui.engine.EV_BLUR { w.focused = false; d.nav.filter.blur(); w.chrome.hover = .None; w.hovering = false; w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
     if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return .None
         let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
@@ -400,6 +406,29 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
         d.tabs.push_linear(move tab)
     }
     if ev.kind == ui.engine.EV_BLUR { return .Redraw }
+    let filter_blur = false
+    if d.nav.cleanup is .None && d.nav.menu is .None && !w.chrome.popup {
+        let pressed = ev.kind == ui.engine.EV_DOWN
+        let over = pressed && hit_chrome(w.chrome,ev.a.to_f32()/16.0,ev.b.to_f32()/16.0) == .Some(.Filter)
+        if (over || d.nav.editing_filter && !pressed) && d.nav.filter.pointer_event(filter_viewport(w.chrome.rail),ev) {
+            d.nav.browsing = true
+            d.nav.editing_filter = true
+            return .Redraw
+        }
+        if pressed && d.nav.editing_filter {
+            d.nav.filter.blur()
+            d.nav.editing_filter = false
+            filter_blur = true
+            if d.selected is .Some(_) { d.nav.browsing = false }
+        }
+        if d.nav.browsing && (d.nav.editing_filter || d.nav.preferences is .None && !d.nav.processes.open) {
+            match d.nav.filter.handle(sh.host_handle(),ev) {
+                .Changed => { d.nav.editing_filter = true; return desk_action(mut d,.Filter,sh.waker()) }
+                .Pass => ()
+                _ => { d.nav.editing_filter = true; return .Redraw }
+            }
+        }
+    }
     let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
     if input is .Resize { width, height } {
         if width <= 0.0 || height <= 0.0 { return .None }
@@ -449,7 +478,7 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
     }
     if event is .Mouse { kind,button,mods,.. } {
         w.hovering = kind == terminal.MOUSE_MOVE
-        let hint_changed = window_hint(w,d) != w.hint
+        let hint_changed = filter_blur || window_hint(w,d) != w.hint
         let x = w.pointer.x
         let y = w.pointer.y
         let left = w.chrome.rail

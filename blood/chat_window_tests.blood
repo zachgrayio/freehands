@@ -37,6 +37,24 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         desk_rebuild(mut d, false)
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
         assert d.tabs.is_empty_linear() && hit_chrome(w.chrome,246.0,192.0) == .Some(.Add {cwd: "/work"})
+        // Clicking an empty filter must focus immediately, before typing.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 27*16,b: 110*16,t_ns: 1 }
+            assert window_input(sh,mut w,mut scene,mut d,click) is .Redraw
+        }
+        assert d.nav.editing_filter && d.nav.filter.value.is_empty()
+        let marks = ChromeFrame {}
+        shell_filter(mut sh,mut w.chrome,mut marks,mut d.nav,w.faces.normal,true,palette_rgb(w.theme))
+        let bar = marks.fills[marks.fills.len()-1].at
+        assert bar.x == 21.0 && bar.w == 2.0 && bar.h == 20.0
+        let text = ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 120,t_ns: 2 }
+        assert window_input(sh,mut w,mut scene,mut d,text) is .Redraw
+        assert d.nav.filter.value == "x" && d.nav.rows.is_empty()
+        let clear = ui.engine.HostEvent { kind: ui.engine.EV_KEY,mods: 0,a: 27,b: 0,t_ns: 3 }
+        assert window_input(sh,mut w,mut scene,mut d,clear) is .Redraw
+        assert d.nav.filter.value.is_empty() && d.nav.editing_filter && !d.nav.rows.is_empty()
+        let blank = ui.engine.HostEvent { kind: ui.engine.EV_DOWN,mods: 0,a: 336*16,b: 335*16,t_ns: 4 }
+        assert window_input(sh,mut w,mut scene,mut d,blank) is .Redraw && !d.nav.editing_filter
         // Right click a folder. The desktop rail and header must remain
         // present; the popup owns pointer events, including over chat.
         for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
@@ -181,9 +199,9 @@ test "desktop filter matches paths or titles, retaining a running tab by id acro
     assert same_destination(group[2].action, sorted[1].action) && !same_destination(group[2].action, sorted[2].action)
     let nav = WindowNav { catalog: c, rows: sorted }
     let paste = terminal.Event.Paste { span: std.bytes.Span { off: 1, len: 6 } }
-    assert nav_choose(mut nav, paste, b"/colors", .None) is .Filter && nav.filter.text() == "colors"
+    assert nav_choose(mut nav, paste, b"/colors", .None) is .Filter && nav.filter.value == "colors"
     let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, key: terminal.KEY_ESCAPE, us_key: .None, mods: 0, kind: terminal.KEY_PRESS }
-    assert nav_choose(mut nav, esc, b"", .None) is .Filter && nav.filter.is_empty()
+    assert nav_choose(mut nav, esc, b"", .None) is .Filter && nav.filter.value.is_empty()
     assert nav_choose(mut nav, esc, b"", .None) is .Close
 }
 
