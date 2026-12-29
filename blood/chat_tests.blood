@@ -253,11 +253,12 @@ test "settings select all, replace and undo retain original JSON, not a cleared 
 
 test "collapsed results retain compact exact output and expand only on disclosure" {
     let f = ChatFeed {}
-    let text = "résumé 🧠
-".repeat(800)
+    // The terminal removes CR before storage. Exercise worker CRLF explicitly,
+    // independently of the line endings of this source file.
+    let text = "résumé 🧠\n".repeat(800)
+    let raw = "résumé 🧠\r\n".repeat(800)
     feed_start(mut f, "a", "Bash", "Read", "cat file")
-    feed_complete(mut f, "a", "Read", "${text}END
-[eval 0]", .None)
+    feed_complete(mut f, "a", "Read", "${raw}END\r\n[eval 0]", .None)
     let rows: Vec<str> = []
     feed_layout(mut f, true, 80, mut rows)
     assert f.cells[0].body.is_empty()
@@ -282,8 +283,7 @@ test "notebook source keeps syntax across reflow; success is muted and errors ar
     let f = ChatFeed {}
     for i in 0..2 {
         feed_start(mut f,"x","Bash","Read","echo 'red blue green'")
-        feed_complete(mut f,"x","Read · exit $i · 0.2s","result
-[eval $i]",.None)
+        feed_complete(mut f,"x","Read · exit $i · 0.2s","result\n[eval $i]",.None)
         f.cells[i].expanded = true
     }
     for width in [80u64,15,60] {
