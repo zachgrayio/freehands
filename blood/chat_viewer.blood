@@ -7,6 +7,8 @@ priv struct DocumentView {
     priv id: u64
     priv name: str
     priv picture: Option<Picture> = .None
+    // A new crop is still the same document (and resident texture).
+    priv decode: Option<u64> = .None
     priv body: Body = Body {}
     priv loading: bool = true
     priv width: u64 = 0
@@ -29,8 +31,9 @@ priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
 
 priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>, move encoded: Vec<u8>) {
     let doc = s.viewer.take() ?? return
-    if doc.id == id && doc.loading {
+    if doc.id == id && doc.loading || doc.decode == .Some(id) {
         doc.loading = false
+        doc.decode = .None
         match move bitmap {
             .Some(img) => {
                 if doc.picture.take() is .Some(p) {

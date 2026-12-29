@@ -91,12 +91,62 @@ test "desktop releases fit pixels without reopening the file or losing pan on re
         let data = p.encoded.clone()
         assert offset > 0 && data.len() == svg.len()
         doc.picture = .Some(move p)
-        doc.id = 8
-        doc.loading = true
+        doc.decode = .Some(8)
         s.viewer = .Some(move doc)
         show_picture(mut s,7,.None,[])
-        assert s.viewer is .Some(d) && d.loading
+        assert s.viewer is .Some(d) && d.decode == .Some(8)
         show_picture(mut s,8,decode_picture(data.view_of(),true),move data)
-        assert s.viewer is .Some(d) && d.picture is .Some(pic) && pic.zoom == 100 && pic.x.pan == offset && pic.source.pixels.len() == 800*600*4
+        assert s.viewer is .Some(d) && d.id == 7 && d.decode is .None && d.picture is .Some(pic) && pic.zoom == 100 && pic.x.pan == offset && pic.source.pixels.len() == 800*600*4
+    }
+}
+
+// The test owns the receiver so the queue stays full until explicitly drained.
+priv fn idle_image_reader(move _arg: u64) {}
+
+test "a busy desktop image lane preserves the fit texture and retries the same document once" {
+    provide {
+        terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native,
+        std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs,
+        UiOutput, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
+    } {
+        let sh = ui.Window.headless(.Dark)
+        let defaults = EditorDefaults {
+            home: "/home", options: ExecOptions {}, cfg: std.json.object().finish(),
+            modes: Route { auto: false, interactive: true, modes: [] }, endpoint: ApiEndpoint { port: 0, token: "", base: "" },
+        }
+        let queue = std.sync.Channel.new<PageRequest>(1)
+        defer std.sync.Channel.release(move queue)
+        let panel = start_panel(defaults, "/work", .None, false, false, .Desktop(sh.waker()))?
+        let tab = WindowTab { id: 2, panel: move panel }
+        defer { let WindowTab { panel, .. } = move tab; close_panel(move panel) }
+        let thread = match std.sys.Thread.spawn(0u64, std.sys.Thread.Options {}, idle_image_reader) {
+            .Ok(t) => move t
+            .Err(err) => fail err.error
+        }
+        tab.panel.app.editor.pages.push_linear(PageReader { lane: .Image, input: queue.sink(), thread: move thread })
+        let busy = request_page(mut tab.panel.app.editor, .Decode { bytes: [], svg: false })?
+        let p = Picture { source: image.Image { w: 800, h: 400, pixels: [] }, encoded: [1,2,3], zoom: 100 }
+        project_picture(mut p, 200, 200)
+        let key = TextureKey { tab: 2, request: 7, left: 0, top: 0, width: 800, height: 400 }
+        let handle = ui.ImageId.external(ui.ExternalSlot.new(1) ?? fail std.NotFound {})
+        let img = WindowPicture { key: .Some(key), handle }
+        let other = key
+        other.tab = 3
+        assert resident_picture(img, other, p, 20.0) is .None
+        other.tab = 2
+        other.request = 8
+        assert resident_picture(img, other, p, 20.0) is .None
+        tab.panel.app.chat.viewer = .Some(DocumentView { id: 7, name: "a.png", loading: false, picture: .Some(move p) })
+        for i in 0..3 {
+            let pos = upload_picture(mut sh,mut img,mut tab,20.0) ?? fail std.NotFound {}
+            assert pos.key == key && pos.handle == handle && pos.top == 70.0 && pos.height == 100.0
+            assert tab.panel.app.chat.viewer is .Some(doc) && doc.id == 7 && doc.picture is .Some(pic) && pic.encoded.len() == 3
+            if i == 0 {
+                assert tab.panel.app.chat.viewer is .Some(doc) && doc.decode is .None
+                assert queue.try_recv() is .Ok(req) && req.id == busy
+            }
+            if i == 1 { assert queue.try_recv() is .Ok(req) && tab.panel.app.chat.viewer is .Some(doc) && doc.decode == .Some(req.id) }
+            if i == 2 { assert queue.try_recv() is .Err(.Empty) }
+        }
     }
 }

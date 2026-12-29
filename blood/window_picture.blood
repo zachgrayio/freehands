@@ -56,14 +56,25 @@ priv fn discard_bitmap(mut p: Picture) {
     if !p.encoded.is_empty() { p.source.pixels = [] }
 }
 
+/// While decoding a new crop, keep the old pixels centered at their own
+/// aspect ratio. A texture from another tab or a later document is never
+/// a valid placeholder, even if it has identical dimensions.
+priv fn resident_picture(img: WindowPicture, key: TextureKey, p: Picture, step: f32) -> Option<TexturePlacement> {
+    let old = img.key ?? return .None
+    if old.tab != key.tab || old.request != key.request || img.handle.is_none() { return .None }
+    let scale = std.num.min(p.width.to_f64()/old.width.to_f64(), p.height.to_f64()/old.height.to_f64())
+    let x = picture_axis(old.width, p.width, scale, 0)
+    let y = picture_axis(old.height, p.height, scale, 0)
+    .Some(TexturePlacement { key: old, handle: img.handle, left: x.start.to_f32(), top: step+y.start.to_f32(), width: x.size.to_f32(), height: y.size.to_f32() })
+}
+
 priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, mut tab: WindowTab, step: f32) -> Option<TexturePlacement> needs {
     ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } {
     let doc = tab.panel.app.chat.viewer.take() ?? return .None
     defer { tab.panel.app.chat.viewer = .Some(move doc) }
     let p = doc.picture.take() ?? return .None
-    let keep = true
-    defer { if keep { doc.picture = .Some(move p) } }
+    defer { doc.picture = .Some(move p) }
     if p.x.size > 0 && p.y.size > 0 {
         let sw = p.source.w.to_u64()
         let sy = p.source.h.to_u64()
@@ -74,30 +85,26 @@ priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, mut tab: Windo
             if p.source.pixels.is_empty() {
                 // A fit texture covers every pixel. Only a new crop or a
                 // released texture needs another decode, never an idle paint.
-                if !doc.loading {
+                if doc.decode is .None {
+                    // A full image lane will wake the next paint when a
+                    // thumbnail or earlier decode completes. Retry then.
                     let read = ReadPage.Decode { bytes: p.encoded.clone(), svg: doc.name.lower().ends_with(".svg") }
-                    doc.id = request_page(mut tab.panel.app.editor, move read) ?? {
-                        keep = false
-                        doc.width = 0
-                        doc.body = Body { text: "Image reader unavailable." }
-                        return .None
-                    }
-                    doc.loading = true
+                    doc.decode = (try request_page(mut tab.panel.app.editor, move read)).ok()
                 }
-                return .None
+                return resident_picture(img, key, p, step)
             }
-            release_picture(mut sh, mut img)
             let rgba = p.source.pixels.view_of()
-            if sw == width { img.handle = sh.upload_image(rgba[top*sw*4..(top+height)*sw*4], width, height) }
+            let handle = if sw == width { sh.replace_image(img.handle, rgba[top*sw*4..(top+height)*sw*4], width, height) }
             else {
                 let clip = Vec.with_capacity_u8(width*height*4)
                 for y in top..top+height {
                     let at = (y*sw+left)*4
                     clip.push_bytes(rgba[at..at+width*4])
                 }
-                img.handle = sh.upload_image(clip.view_of(), width, height)
+                sh.replace_image(img.handle, clip.view_of(), width, height)
             }
-            if img.handle.is_none() { return .None }
+            if handle.is_none() { return resident_picture(img, key, p, step) }
+            img.handle = handle
             img.key = .Some(key)
         }
         // Keep raw pixels while zoomed: continuous pan must never decode per frame.
