@@ -65,7 +65,7 @@ Interactive sessions in the same directory [coordinate edits](peering.md#try-it)
 
 The terminal interface reports whether it is working, finished, failed or waiting for folder trust with the [program status protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501). Terminals that support it, such as Rex, can show this on background tabs.
 
-With `freehands --tool bash exec`, each command runs in a fresh shell. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
+With `freehands --tool bash exec`, each command runs in a fresh shell. On Unix, if your environment is already set up, `FREEHANDS_NOTEBOOK_LOGIN=0` skips the startup profile probe and avoids sourcing login profiles for each Bash command. Leave it unset if your commands rely on those profiles. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
 
 ## Fork a conversation
 

@@ -1,5 +1,7 @@
 # Comparing the Rust and Blood hosts on Linux
 
+**Latest runtime results:** [active desktop and terminal CPU, 44 paired workloads and checkpoint controls](host-cpu.md) on 9f49e69. The earlier launch, memory and cold-build measurements below retain their original revisions.
+
 Paired measurements of the Rust reference (`//evals:rust_host`) and Blood (`//blood:host`) executables on identical fixtures and worker binaries. This compares the two host applications—not model answer quality (see [docs/benchmarks.md](../docs/benchmarks.md)).
 
 ## Live agent memory (Linux, b59b00a)

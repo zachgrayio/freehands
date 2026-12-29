@@ -16,7 +16,7 @@ import sys
 import tempfile
 import termios
 import threading
-from time import monotonic
+from time import monotonic, sleep
 
 from websockets.sync.server import serve
 
@@ -57,7 +57,51 @@ def terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def trial(binary, root, case):
+def cpu(pid, group):
+    # /proc/<pid>/stat includes every host thread but not reaped children.
+    # Also capture the cgroup, including short-lived or detached helpers.
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    ticks = int(fields[11]) + int(fields[12])
+    counters = dict(row.split() for row in (group / "cpu.stat").read_text().splitlines())
+    tree = [int(counters[k]) / 1000 for k in ("usage_usec", "user_usec", "system_usec")]
+    return [ticks * 1000 / os.sysconf("SC_CLK_TCK"), *tree]
+
+
+def desktop_window(proc):
+    # Never type into the focused window: address only our child's X11 ID.
+    # X_QueryTree can report BadWindow if an unrelated window disappears
+    # during discovery. Retry discovery only, never the measured turn.
+    deadline = monotonic() + 20
+    while True:
+        found = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)],
+            text=True, capture_output=True, timeout=5,
+        )
+        if not found.returncode:
+            window, = found.stdout.splitlines()
+            break
+        if proc.poll() is not None or monotonic() >= deadline:
+            raise RuntimeError(f"cannot locate desktop: {found.stderr}")
+        sleep(0.1)
+    subprocess.run(["xdotool", "windowsize", window, "3684", "2032"], check=True)
+    # Exclude shader warmup and layout from active CPU. This is a manual probe.
+    sleep(1)
+    geometry = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window], text=True)
+    if not {"WIDTH=3684", "HEIGHT=2032"}.issubset(geometry.splitlines()):
+        raise RuntimeError(f"unexpected desktop size: {geometry}")
+    return window
+
+
+def desktop_turn(window, proc, journal, marker):
+    subprocess.run(["xdotool", "key", "--window", window, "w", "o", "r", "k", "Return"], check=True)
+    deadline = monotonic() + 120
+    while marker not in journal.read_bytes():
+        if proc.poll() is not None or monotonic() >= deadline:
+            raise RuntimeError(f"missing desktop journal marker {marker!r}")
+        sleep(0.02)
+
+
+def trial(binary, root, case, group=None, no_login=False, desktop=False):
     home, cwd = root / "home", root / "project"
     home.mkdir()
     cwd.mkdir()
@@ -125,17 +169,29 @@ def trial(binary, root, case):
             OPENAI_API_KEY="fixture",
             OPENAI_BASE_URL=f"http://127.0.0.1:{port}/v1",
         )
+        if desktop:
+            for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            env["XDG_CACHE_HOME"] = str(Path.home() / ".cache")
+        if no_login:
+            env["FREEHANDS_NOTEBOOK_LOGIN"] = "0"
         args = [
             binary,
             "--auth",
             "api",
             "--model",
             "gpt-5.4",
-            "tui",
+            "--gui" if desktop else "tui",
             "--tool",
             "bash",
             "-c",
         ]
+        if group:
+            args = [
+                "/bin/sh", "-ec", 'echo 0 > "$1"; shift; exec "$@"',
+                "bench", group / "cgroup.procs", *args,
+            ]
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
         try:
@@ -151,13 +207,23 @@ def trial(binary, root, case):
                 listener = threading.Thread(target=server.serve_forever)
                 listener.start()
                 try:
-                    wait_for(master, b"Resumed")
+                    if desktop:
+                        window = desktop_window(proc)
+                    else:
+                        wait_for(master, b"Resumed")
+                    before = cpu(proc.pid, group) if group else []
                     start = monotonic()
                     for turn in (1, 2):
-                        os.write(master, b"run my task\r")
-                        wait_for(master, f"MARKDONE{turn}".encode())
+                        marker = f"MARKDONE{turn}".encode()
+                        if desktop:
+                            desktop_turn(window, proc, session / "journal.jsonl", marker)
+                        else:
+                            os.write(master, b"run my task\r")
+                            wait_for(master, marker)
                     elapsed = round(1000 * (monotonic() - start))
-                    return [*memory(proc.pid), elapsed]
+                    after = cpu(proc.pid, group) if group else []
+                    delta = [round(b - a, 3) for a, b in zip(before, after)]
+                    return [*memory(proc.pid), elapsed, *delta]
                 finally:
                     measured.set()
                     proc.terminate()
@@ -174,7 +240,16 @@ def main():
     parser.add_argument("blood", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--cpu", action="store_true", help="Linux: run in a delegated user unit with PYTHONPATH=evals")
+    parser.add_argument("--no-login", action="store_true", help="pass FREEHANDS_NOTEBOOK_LOGIN=0 to all hosts")
+    parser.add_argument("--desktop", action="store_true", help="visible X11 GPU session, needs xdotool")
+    parser.add_argument("--cases", nargs="+", choices=list(CASES), default=list(CASES))
     args = parser.parse_args()
+    extra = []
+    if args.cpu:
+        from host_bench import delegate, trial_group
+        parent = delegate()
+        extra = ["host_cpu_ms", "tree_cpu_ms", "tree_user_ms", "tree_system_ms"]
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
         [
@@ -186,14 +261,20 @@ def main():
             "peak_rss_kib",
             "swap_kib",
             "elapsed_ms",
+            *extra,
         ]
     )
     hosts = ["rust", "blood"] + (["baseline"] if args.baseline else [])
     for rnd in range(args.runs):
-        for case in CASES:
+        for case in args.cases:
             for host in hosts:
                 with tempfile.TemporaryDirectory() as root:
-                    stats = trial(getattr(args, host).absolute(), Path(root), case)
+                    binary = getattr(args, host).absolute()
+                    if args.cpu:
+                        with trial_group(parent) as group:
+                            stats = trial(binary, Path(root), case, group, args.no_login, args.desktop)
+                    else:
+                        stats = trial(binary, Path(root), case, no_login=args.no_login, desktop=args.desktop)
                     writer.writerow([case, rnd, host, *stats])
                     sys.stdout.flush()
         hosts.append(hosts.pop(0))

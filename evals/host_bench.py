@@ -109,7 +109,8 @@ def exchange(ws, results):
                             content=[dict(type='output_text', text=answer)])
             else:
                 code = CELLS[name]
-                args = dict(command=code) if name == 'bash' else dict(action='eval', code=code)
+                args = (dict(command=code) if name == 'bash' and not task.startswith('peer-')
+                        else dict(action='eval', code=code))
                 if task.startswith(('snapshot:', 'undo:')):
                     require(name == 'bash', name)
                     args = dict(action='eval', description='Modify a tracked file and add a second file',
@@ -279,7 +280,7 @@ def measure(parent, binary, args, env, data):
         return (out.read() if raw is None else raw), dict(wall_ms=wall / 1e6, **stats, **metrics)
 
 
-def cases():
+def cases(controls=False):
     yield 'empty-list', ['sessions', 'list', '--all'], b'', b'No sessions yet.'
     yield 'list-256', ['sessions', 'list', '--all', '--limit', '256'], b'', b'trial-255'
     for fmt in ('md', 'html'):
@@ -310,6 +311,14 @@ def cases():
                           *((m, 1, m) for m in CELLS), ('javascript', 10, 'js-10')]:
         yield task, ['--auth', 'api', '--memory', 'self', '--model', 'gpt-5.4', '--tool', mode,
                      'exec', '--json', f'{task}:{n}'], b'', b'complete'
+    if controls:
+        # Keep the normal solo measurements. Compare the same payload with
+        # checkpointing guaranteed on both hosts, and separately with neither.
+        for mode, n, task in [*((m, 1, m) for m in CELLS), ('javascript', 10, 'js-10')]:
+            for prefix, flags in [('peer-', ['--peer']), ('no-snapshot-', [])]:
+                yield prefix + task, ['--auth', 'api', '--memory', 'self', '--model', 'gpt-5.4',
+                                      '--tool', mode, 'exec', *flags, '--json', f'{prefix}{task}:{n}'], b'', b'complete'
+        yield 'worktree-256', ['worktree', 'list'], b'', b'work'
 
 
 def check(name, args, raw, marker, results):
@@ -355,9 +364,13 @@ def run(opts, root, port, results, parent):
     with opts.out.open('x', newline='') as stream:
         writer = None
         os.chdir(work)
-        for name, args, data, marker in cases():
+        for name, args, data, marker in cases(opts.controls):
             if opts.only and name not in opts.only:
                 continue
+            if name.startswith('no-snapshot-'):
+                env['FREEHANDS_NO_SNAPSHOTS'] = '1'
+            else:
+                env.pop('FREEHANDS_NO_SNAPSHOTS', None)
             samples = {'rust': [], 'blood': []}
             for trial in range(opts.runs + 1):
                 for host in (('rust', 'blood') if trial % 2 else ('blood', 'rust')):
@@ -365,14 +378,14 @@ def run(opts, root, port, results, parent):
                         if name == 'mcp-100':
                             spec = dict(command='/usr/bin/python3', args=['-I', '-S', '-c', MCP_SERVER])
                             (Path(empty) / 'config.json').write_text(json.dumps({'mcp_servers': {'bench': spec}}))
-                        populated = name in ('list-256', 'export-md', 'export-html', 'acp-list')
+                        populated = name in ('list-256', 'export-md', 'export-html', 'acp-list', 'worktree-256')
                         env['FREEHANDS_HOME'] = str(root / 'populated') if populated else empty
                         if name == 'acp-load':
                             base = Path('sessions') / FIRST
                             shutil.copytree(root / 'populated' / base, Path(empty) / base)
                         # Copying this fresh repo, including Git metadata, and validating the
                         # on-disk results are outside the timed subtree and clock.
-                        if name in ('snapshot', 'undo', 'worktree-add'):
+                        if name in ('snapshot', 'undo', 'worktree-add') or name.startswith('peer-'):
                             env['FREEHANDS_HOME'] = str(Path(empty) / 'profile')
                             os.chdir(shutil.copytree(work, Path(empty) / 'project'))
                         try:
@@ -380,8 +393,12 @@ def run(opts, root, port, results, parent):
                             check(name, args, raw, marker, results)
                             if name == 'snapshot':
                                 require(Path('new.txt').read_text() == '42\n' and Path('255.txt').read_text() == 'changed\n', name)
+                            if '--peer' in args or name.startswith('no-snapshot-'):
                                 checkpoints = list(Path(env['FREEHANDS_HOME']).glob('sessions/*/snapshots.json'))
-                                require(len(checkpoints) == 1 and json.loads(checkpoints[0].read_text()), checkpoints)
+                                if '--peer' in args:
+                                    require(len(checkpoints) == 1 and json.loads(checkpoints[0].read_text())[-1].get('end'), checkpoints)
+                                else:
+                                    require(not checkpoints, checkpoints)
                         finally:
                             os.chdir(work)
                     if not trial:
@@ -402,9 +419,12 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--workers', type=Path, default=Path('bazel-bin/src/bin'))
     parser.add_argument('--runs', type=int, default=10)
-    parser.add_argument('--only', nargs='+', choices=[c[0] for c in cases()])
+    parser.add_argument('--controls', action='store_true', help='also run matched tool protection and populated worktrees')
+    parser.add_argument('--only', nargs='+', choices=[c[0] for c in cases(True)])
     opts = parser.parse_args()
     require(opts.runs > 0, 'runs must be positive')
+    if opts.only and not set(opts.only).issubset(c[0] for c in cases(opts.controls)):
+        parser.error('use --controls to select additional workloads')
     parent = delegate()
     results = queue.Queue()
     old = Path.cwd()
