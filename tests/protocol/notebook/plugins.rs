@@ -1316,7 +1316,8 @@ fn python_notebook_failed_wheel_install_discards_private_runtime() -> Result<()>
         home.join("code_modes/python/requirements.txt"),
         "--no-index\nfreehands-not-a-wheel==0.0.0\n",
     )?;
-    let err = install_shipped(home, "python", &python, None).unwrap_err();
+    let err = install_shipped(home, "python", &python, None)
+        .expect_err("pip should reject the nonexistent offline wheel");
     ensure!(
         err.to_string().contains("Installing Python runtime wheels"),
         "{err}"
@@ -1336,7 +1337,7 @@ fn python_notebook_removal_preserves_an_unmarked_venv() -> Result<()> {
     } else {
         dir.join("bin/python")
     };
-    fs::create_dir_all(python.parent().unwrap())?;
+    fs::create_dir_all(python.parent().expect("venv interpreter directory"))?;
     fs::write(&python, "leave intact")?;
     let root = home.join("code_modes");
     fs::create_dir(&root)?;
