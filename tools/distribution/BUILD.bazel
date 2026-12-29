@@ -64,10 +64,10 @@ pkg_files(
 
 pkg_files(
     name = "linux_gpu_notices",
-    srcs = ["@blood_wgpu_license//file", "@blood_harfbuzz//:COPYING"],
+    srcs = ["@blood_wgpu_linux//:LICENSE.MIT", "@blood_harfbuzz//:COPYING"],
     prefix = "notices",
     renames = {
-        "@blood_wgpu_license//file": "wgpu-native/LICENSE.MIT",
+        "@blood_wgpu_linux//:LICENSE.MIT": "wgpu-native/LICENSE.MIT",
         "@blood_harfbuzz//:COPYING": "harfbuzz/COPYING",
     },
     target_compatible_with = ["@platforms//os:linux"],

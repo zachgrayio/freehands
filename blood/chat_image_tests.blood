@@ -60,3 +60,43 @@ test "image title hits commit on matching release and only visible pixels upload
     project_picture(mut p, 0, 0)
     assert p.x.size == 0 && p.y.size == 0
 }
+
+test "desktop releases fit pixels without reopening the file or losing pan on re-decode" {
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let root = std.os.temp_dir(std.sys.temp_dir(), "backing")?
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        let file = child_path(root,"diagram.svg")
+        let svg = "<svg width='800' height='600'><rect width='800' height='600' fill='#ff0000'/></svg>"
+        std.sys.write_text(file,svg)?
+        let s = Chat { cwd: root.clone(), folder: Project { trusted: .Some(true), root: root.clone(), git: false } }
+        for desktop in [false,true] {
+            s.viewer = .Some(DocumentView { id: 7, name: "diagram.svg" })
+            match read_document_picture(7,root,"diagram.svg",desktop) {
+                .Picture { id, bitmap, encoded } => {
+                    assert encoded.is_empty() != desktop
+                    show_picture(mut s,id,move bitmap,move encoded)
+                }
+                _ => { assert false }
+            }
+            park_pictures(mut s)
+            assert s.viewer is .Some(doc) && doc.picture is .Some(p) && p.source.pixels.is_empty() == desktop
+        }
+        std.sys.write_text(file,"no longer an image")?
+        let doc = s.viewer.take() ?? fail std.NotFound {}
+        let p = doc.picture.take() ?? fail std.NotFound {}
+        project_picture(mut p,100,100)
+        picture_key(mut p,49)
+        picture_key(mut p,terminal.KEY_RIGHT)
+        let offset = p.x.pan
+        let data = p.encoded.clone()
+        assert offset > 0 && data.len() == svg.len()
+        doc.picture = .Some(move p)
+        doc.id = 8
+        doc.loading = true
+        s.viewer = .Some(move doc)
+        show_picture(mut s,7,.None,[])
+        assert s.viewer is .Some(d) && d.loading
+        show_picture(mut s,8,decode_picture(data.view_of(),true),move data)
+        assert s.viewer is .Some(d) && d.picture is .Some(pic) && pic.zoom == 100 && pic.x.pan == offset && pic.source.pixels.len() == 800*600*4
+    }
+}

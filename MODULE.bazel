@@ -361,11 +361,11 @@ crate.annotation(
 )
 
 # One pinned fork and release seed for the host compiler and notebook VM.
-blood_revision = "b914fca17310ea9ca957217ce593d7cc58b26633"
+blood_revision = "ec2cc126eb11e92ff6e0dde0c3fea90e1b652a6f"
 http_file(
     name = "blood_source",
     urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
-    sha256 = "d28d40f3a6751cb4fe70f37853205b89fda6ba0ea12146f1ae4f70457678fd30",
+    sha256 = "13160ed15191c5b8b35c8f13da6347a79b8f741a8530a92099e0d37fe5ddc464",
     downloaded_file_path = "blood.tar.gz",
 )
 [http_file(
@@ -403,23 +403,31 @@ filegroup(
     "windows": ("x86_64-windows", "0f35d0413736b377e32ed0e7f32020fec65275518244db1f8d47fd960d3015c0"),
 }.items()]
 
-# pkg/ui's Linux host probes for the renderer and text headers at compile time.
-# Absent headers otherwise produce a successful build with a stub window.
+# The v29 binary release predates wgpu-native #619 (device memory hints).
+# Build just the Linux Vulkan/WGSL C ABI from its own pinned Cargo.lock until
+# a release includes it. Use the exact webgpu-headers submodule revision.
+wgpu_rev = "b83eb6454f908f179a06e149ba212d57a1468ad0"
 http_archive(
     name = "blood_wgpu_linux",
-    urls = ["https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"],
-    sha256 = "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a",
-    build_file_content = """
-exports_files(["lib/libwgpu_native.a"])
-filegroup(name = "headers", srcs = glob(["include/webgpu/*.h"]), visibility = ["//visibility:public"])
-""",
+    urls = ["https://codeload.github.com/gfx-rs/wgpu-native/tar.gz/" + wgpu_rev],
+    sha256 = "6f5769e474f92be3a301a7fbd4bd5ae9a5ad3775c39c47fdb002c4bd005c85c1",
+    strip_prefix = "wgpu-native-" + wgpu_rev,
+    type = "tar.gz",
+    remote_file_urls = {"ffi/webgpu.h": ["https://raw.githubusercontent.com/webgpu-native/webgpu-headers/673658bc2bd70ec39fc55ebe6bb0173cf6d0a603/webgpu.h"]},
+    remote_file_integrity = {"ffi/webgpu.h": "sha256-pIMDHD/tBepd0cdAgqcWdsRsWyuCDMyhDaUVwDPvyZc="},
+    build_file = "//blood/wgpu:sdk.BUILD.bazel",
+    patches = ["//blood/wgpu:sdk.patch"],
+    patch_strip = 1,
 )
-http_file(
-    name = "blood_wgpu_license",
-    urls = ["https://raw.githubusercontent.com/gfx-rs/wgpu-native/v29.0.1.1/LICENSE.MIT"],
-    sha256 = "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4",
-    downloaded_file_path = "LICENSE.MIT",
+crate.from_cargo(
+    name = "wgpu_crates",
+    cargo_lock = "@blood_wgpu_linux//:Cargo.lock",
+    cargo_toml = "@blood_wgpu_linux//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = ["x86_64-unknown-linux-gnu"],
 )
+use_repo(crate, "wgpu_crates")
 http_archive(
     name = "blood_harfbuzz",
     urls = ["https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/2.7.4"],

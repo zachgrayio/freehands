@@ -121,7 +121,8 @@ priv fn thumbnail(root: str, base: str, source: str, svg: bool, width: u64, heig
         let data = read_local(root, name, 512 << 10) ?? return .None
         return decode_picture(data.view_of(),true,width,height)
     }
-    let bitmap = read_picture(root, name) ?? return .None
+    let bytes = read_local(root, name, 8 << 20) ?? return .None
+    let bitmap = decode_picture(bytes.view_of(), false) ?? return .None
     let scale = std.num.min(width.to_f64()/bitmap.w.to_f64(), height.to_f64()/bitmap.h.to_f64())
     if scale >= 1.0 { return .Some(move bitmap) }
     let w = std.num.max(1u32, std.f64.round(bitmap.w.to_f64()*scale).to_u32())
@@ -139,6 +140,15 @@ priv fn finish_thumbnail(mut g: Gallery, id: u64, move bitmap: Option<image.Imag
         g.items[i].rows = std.f64.ceil(pic.h.to_f64()/g.pitch.1).to_u64()
         g.items[i].image = move bitmap
     } else { g.items[i].failed = true }
+}
+
+// Only visible slots retain pixels. Preserve the measured rows and link
+// targets across tab switches, but invalidate any in-flight thumbnail ID.
+priv fn park_gallery(mut g: Gallery) {
+    for a in g.visible { g.items[a.slot].image = .None }
+    g.visible.clear()
+    g.visible_frame = false
+    g.pending = .None
 }
 
 priv fn visible_images(mut g: Gallery, first: u64, last: u64, top: u64) -> Option<u64> {

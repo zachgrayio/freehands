@@ -7,10 +7,14 @@ priv fn picture_kind(path: str) -> bool {
     match path[i+1..path.len()].lower() { "png" | "jpg" | "jpeg" | "webp" | "svg" => true, _ => false }
 }
 
-priv fn read_picture(root: str, name: str) -> Option<image.Image> needs { std.sys.Fs, std.os.Libc } {
+priv fn read_document_picture(id: u64, root: str, name: str, desktop: bool) -> TurnEvent needs { std.sys.Fs, std.os.Libc } {
     let vector = name.lower().ends_with(".svg")
-    let bytes = read_local(root, name, if vector { 512 << 10 } else { 8 << 20 }) ?? return .None
-    decode_picture(bytes.view_of(), vector)
+    let bytes = read_local(root, name, if vector { 512 << 10 } else { 8 << 20 }) ?? return .Picture { id, bitmap: .None, encoded: [] }
+    let bitmap = decode_picture(bytes.view_of(), vector)
+    let encoded: Vec<u8> = if desktop && bitmap is .Some(img) && img.pixels.len() >= 256 << 10 && bytes.len() < img.pixels.len()/2 {
+        std.bytes.Bytes.into_vec(move bytes)
+    } else { [] }
+    .Picture { id, bitmap: move bitmap, encoded: move encoded }
 }
 
 /// The rasterizer is deliberately permissive about incomplete XML. Require
@@ -101,6 +105,9 @@ priv fn picture_axis(source: u64, viewport: u64, scale: f64, pan: i64) -> Axis {
 }
 
 priv struct Picture {
+    // The desktop can drop a large decoded frame once the texture is
+    // resident. Keep the *original* bounded file, not a path to re-open.
+    priv encoded: Vec<u8> = []
     priv source: image.Image
     priv zoom: u64 = 0
     priv fit: u64 = 100

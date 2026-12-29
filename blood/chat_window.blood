@@ -164,7 +164,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
             clipboard_done(mut tab.panel.app.chat, if sh.clipboard_write(text) { .None } else { .Some("Clipboard unavailable: write failed") })
             rt.mark_dirty()
         }
-        placement = upload_picture(mut sh, mut w.image, tab, metrics.height)
+        placement = upload_picture(mut sh, mut w.image, mut tab, metrics.height)
         if tab.panel.app.chat.viewer is .Some(doc) {
             gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, doc.gallery, metrics)
         } else { gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, tab.panel.app.chat.feed.gallery, metrics) }

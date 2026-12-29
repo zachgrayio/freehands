@@ -414,3 +414,22 @@ test "idle scenes reuse images but invalidate on pan, GPU slot reuse and removal
     next[0].key.request = 8
     assert !same_textures(old,next) && !same_textures(old,[])
 }
+
+test "cold multiline code keeps its classic summary and restores the exact highlighted source" {
+    let f = ChatFeed {}
+    let source = "echo first\n${"echo résumé 🧠\n".repeat(300)}echo last"
+    feed_start(mut f, "c", "bash", "Review", source)
+    feed_complete(mut f, "c", "Review", "done", .None)
+    assert f.cells[0].source_tail is .Some(block) && block.data.len() < source.len()/4
+    assert feed_snapshot(mut f, false).contains("▸ echo first…")
+    assert f.cells[0].code == "echo first\n"
+    for notebook in [true, false] {
+        if notebook { f.cells[0].expanded = true } else { f.cells[0].classic = true }
+        let _ = feed_snapshot(mut f, notebook)
+        assert f.cells[0].code == source && f.cells[0].source_style is .Some(_)
+        f.cells[0].expanded = false
+        f.cells[0].classic = false
+        pack_output(mut f.cells[0], mut f.compressor)
+        assert f.cells[0].source_style is .None && f.cells[0].code == "echo first\n"
+    }
+}

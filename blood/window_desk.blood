@@ -70,12 +70,26 @@ priv fn desk_rebuild(mut d: WindowDesk, scan: bool) needs { std.sys.Fs, std.os.L
     nav_reveal(mut d.nav)
 }
 
+priv fn park_pictures(mut s: Chat) {
+    park_gallery(mut s.feed.gallery)
+    if s.viewer.take() is .Some(doc) {
+        park_gallery(mut doc.gallery)
+        if doc.picture.take() is .Some(pic) {
+            discard_bitmap(mut pic)
+            doc.picture = .Some(move pic)
+        }
+        s.viewer = .Some(move doc)
+    }
+}
+
 priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs, std.os.Libc } {
     if desk_index(d, id) is .None { return }
     if d.selected is .Some(old) && old != id && desk_index(d, old) is .Some(i) {
         let tab = d.tabs.swap_remove(i) ?? return
         let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
         cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
+        park_pictures(mut tab.panel.app.chat)
+        tab.panel.app.chat.feed.compressor = lz4.CompressScratch.new()
         d.tabs.push_linear(move tab)
     }
     d.selected = .Some(id)
@@ -149,15 +163,18 @@ priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std
         let tab = d.tabs.swap_remove(i) ?? break
         let before = window_entry(tab)
         let previous_theme = tab.panel.app.chat.theme.clone()
+        let background_image = false
         for n in 0..128 {
             let msg = match tab.panel.inbox.try_recv() { .Ok(value) => value, .Err(_) => break }
             if n == 127 { more = true }
+            if d.selected != .Some(tab.id) && msg is .Picture { .. } { background_image = true }
             match chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, move msg) {
                 .Quit => { stopped.push(tab.id); dirty = true; break }
                 .Redraw => { if d.selected == .Some(tab.id) { dirty = true } }
                 .None => ()
             }
         }
+        if background_image { park_pictures(mut tab.panel.app.chat) }
         if tab.rename is .Some(_) && tab.panel.app.editor.ready.len_linear() > 0 {
             if (try apply_tab_rename(mut tab)) is .Err(err) { d.nav.error = single(err.path) }
             scan = true

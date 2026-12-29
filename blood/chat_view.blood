@@ -102,7 +102,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
                 s.viewer = .Some(move doc)
             }
         }
-        .Picture { id, bitmap } => show_picture(mut s, id, move bitmap)
+        .Picture { id, bitmap, encoded } => show_picture(mut s, id, move bitmap, move encoded)
         .Document { id, body } => show_document(mut s, id, move body)
         .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
         .Compared { id, result } => {

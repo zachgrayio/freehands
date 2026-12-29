@@ -115,18 +115,6 @@ HOST_SOURCES = [src for src in SOURCES if not src.endswith("_tests.blood")]
     visibility = ["//tools/distribution:__pkg__"],
 ) for item in ["static", "licenses"]]
 
-# The two upstream staticlibs carry different Rust standard libraries. Rename
-# the personality definition *and its references* only inside wgpu. Do not allow
-# multiply-defined symbols or route exceptions across those runtimes.
-genrule(
-    name = "wgpu_static",
-    srcs = ["@blood_wgpu_linux//:lib/libwgpu_native.a"],
-    outs = ["libwgpu_native.a"],
-    cmd = "$(location @llvm//tools:llvm-objcopy) --redefine-sym rust_eh_personality=wgpu_rust_eh_personality $< $@",
-    tools = ["@llvm//tools:llvm-objcopy"],
-    target_compatible_with = ["@platforms//os:linux"],
-)
-
 pkg_files(
     name = "webgpu_headers",
     srcs = ["@blood_wgpu_linux//:headers"],
@@ -149,7 +137,7 @@ genrule(
 
 pkg_files(
     name = "gpu_libs",
-    srcs = [":wgpu_static", ":harfbuzz_link"],
+    srcs = ["@blood_wgpu_linux//:wgpu_native", ":harfbuzz_link"],
     prefix = "pkg/ui/linux/lib",
     target_compatible_with = ["@platforms//os:linux"],
 )

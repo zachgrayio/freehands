@@ -52,14 +52,40 @@ priv fn release_picture(mut sh: ui.Window, mut img: WindowPicture) needs { ui.Wi
     img.key = .None
 }
 
-priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, tab: WindowTab, step: f32) -> Option<TexturePlacement> needs { ui.WindowHost } {
-    if tab.panel.app.chat.viewer is .Some(doc) && doc.picture is .Some(p) && p.x.size > 0 && p.y.size > 0 {
+priv fn discard_bitmap(mut p: Picture) {
+    if !p.encoded.is_empty() { p.source.pixels = [] }
+}
+
+priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, mut tab: WindowTab, step: f32) -> Option<TexturePlacement> needs {
+    ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let doc = tab.panel.app.chat.viewer.take() ?? return .None
+    defer { tab.panel.app.chat.viewer = .Some(move doc) }
+    let p = doc.picture.take() ?? return .None
+    let keep = true
+    defer { if keep { doc.picture = .Some(move p) } }
+    if p.x.size > 0 && p.y.size > 0 {
         let sw = p.source.w.to_u64()
         let sy = p.source.h.to_u64()
         let (left,width) = source_region(p.x, sw)
         let (top,height) = source_region(p.y, sy)
         let key = TextureKey { tab: tab.id, request: doc.id, left, top, width, height }
         if img.key != .Some(key) {
+            if p.source.pixels.is_empty() {
+                // A fit texture covers every pixel. Only a new crop or a
+                // released texture needs another decode, never an idle paint.
+                if !doc.loading {
+                    let read = ReadPage.Decode { bytes: p.encoded.clone(), svg: doc.name.lower().ends_with(".svg") }
+                    doc.id = request_page(mut tab.panel.app.editor, move read) ?? {
+                        keep = false
+                        doc.width = 0
+                        doc.body = Body { text: "Image reader unavailable." }
+                        return .None
+                    }
+                    doc.loading = true
+                }
+                return .None
+            }
             release_picture(mut sh, mut img)
             let rgba = p.source.pixels.view_of()
             if sw == width { img.handle = sh.upload_image(rgba[top*sw*4..(top+height)*sw*4], width, height) }
@@ -74,6 +100,8 @@ priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, tab: WindowTab
             if img.handle.is_none() { return .None }
             img.key = .Some(key)
         }
+        // Keep raw pixels while zoomed: continuous pan must never decode per frame.
+        if p.zoom == 0 { discard_bitmap(mut p) }
         return .Some(TexturePlacement { key, handle: img.handle, left: p.x.start.to_f32(), top: step+p.y.start.to_f32(), width: p.x.size.to_f32(), height: p.y.size.to_f32() })
     }
     .None

@@ -129,3 +129,19 @@ test "desktop thumbnails preserve fractional pitch across layout, bounds and pix
     assert img.w == 600 && img.h == 300
     assert img.pixels[0] == 255 && img.pixels[3] == 255
 }
+
+test "backgrounding a gallery evicts decoded pixels and cancels pending readers without losing layout" {
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f,"![](one.png)\n\n![](two.png)")
+    assert preview_frame(mut f,44,40,mut rows) == .Some(0u64)
+    f.gallery.pending = .Some((7,0))
+    finish_thumbnail(mut f.gallery,7,decode_picture(test_diagram(),true))
+    assert preview_frame(mut f,44,40,mut rows) == .Some(1u64)
+    f.gallery.pending = .Some((8,1))
+    let height = rows.len()
+    park_gallery(mut f.gallery)
+    finish_thumbnail(mut f.gallery,8,decode_picture(test_diagram(),true))
+    assert f.gallery.items[0].image is .None && f.gallery.items[1].image is .None
+    assert preview_frame(mut f,44,40,mut rows) == .Some(0u64) && rows.len() == height
+}

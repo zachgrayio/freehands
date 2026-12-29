@@ -10,7 +10,8 @@ priv enum ReadPage {
     Rows { request: GridRead },
     Browser { cmd: std.sys.Command },
     Thumbnail { root: str, base: str, source: str, svg: bool, width: u64, height: u64 },
-    Document { root: str, name: str },
+    Document { root: str, name: str, desktop: bool },
+    Decode { bytes: Vec<u8>, svg: bool },
     Git { index: u64, repo: Snapshots, update: GitUpdate },
 }
 priv struct PageRequest { priv id: u64, priv read: ReadPage }
@@ -51,8 +52,9 @@ priv fn load_pages(move task: PageTask) needs { std.sys.Fs, std.sys.Clock, std.s
                 .BrowserError
             }
             .Thumbnail { root, base, source, svg, width, height } => .Thumbnail { id: req.id, bitmap: thumbnail(root, base, source, svg, width, height) }
-            .Document { root, name } if picture_kind(name) => .Picture { id: req.id, bitmap: read_picture(root, name) }
-            .Document { root, name } => .Document { id: req.id, body: load_document(root, name) }
+            .Decode { bytes, svg } => .Picture { id: req.id, bitmap: decode_picture(bytes.view_of(), svg), encoded: move bytes }
+            .Document { root, name, desktop } if picture_kind(name) => read_document_picture(req.id, root, name, desktop)
+            .Document { root, name, .. } => .Document { id: req.id, body: load_document(root, name) }
             .Git { index, repo, update } => .GitPatch { id: req.id, index, text: git_patch(repo, update) ?? "" }
             .Rows { request } => .Rows { id: req.id, reply: try read_grid(request) }
             .Compare { basis } => .Compared { id: req.id, result: try workspace_changes(basis) }
@@ -90,7 +92,7 @@ priv fn request_page(mut e: Dispatcher, move read: ReadPage) -> u64 needs {
     // request or an interactive table scroll. Keep each queue bounded.
     let lane: ReadLane = match read {
         .Git { .. } | .Compare { .. } => .Git
-        .Thumbnail { .. } => .Image
+        .Thumbnail { .. } | .Decode { .. } => .Image
         .Rows { .. } => .Table
         .Processes { .. } => .Process
         .Browser { .. } => .Browser

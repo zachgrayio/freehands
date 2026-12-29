@@ -27,13 +27,20 @@ priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
     s.viewer = .Some(move doc)
 }
 
-priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>) {
+priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>, move encoded: Vec<u8>) {
     let doc = s.viewer.take() ?? return
     if doc.id == id && doc.loading {
         doc.loading = false
         match move bitmap {
-            .Some(img) => doc.picture = .Some(Picture { source: move img })
-            .None => doc.body = Body { text: "Cannot preview image." }
+            .Some(img) => {
+                if doc.picture.take() is .Some(p) {
+                    // A pan/zoom may have changed while the reader decoded.
+                    p.source = move img
+                    p.encoded = move encoded
+                    doc.picture = .Some(move p)
+                } else { doc.picture = .Some(Picture { source: move img, encoded: move encoded }) }
+            }
+            .None => { doc.picture = .None; doc.body = Body { text: "Cannot preview image." } }
         }
     }
     s.viewer = .Some(move doc)
@@ -125,7 +132,7 @@ priv fn follow_link(mut e: Dispatcher, mut s: Chat, target: str) needs {
     if s.viewer is .Some(doc) && (try doc.name.rfind("/")).ok() is .Some(i) { base = doc.name[0..i].clone() }
     let name = local_link(s.cwd, base, target) ?? { s.notice = "Not a workspace file or HTTP(S) link"; return }
     if !s.images && picture_kind(name) { s.notice = "Image previews are disabled"; return }
-    let read = ReadPage.Document { root: s.cwd.clone(), name: name.clone() }
+    let read = ReadPage.Document { root: s.cwd.clone(), name: name.clone(), desktop: s.desktop }
     let id = request_page(mut e, move read) ?? { s.notice = "History reader busy"; return }
     s.viewer = .Some(DocumentView { id, name })
 }
