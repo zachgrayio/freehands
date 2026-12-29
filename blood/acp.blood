@@ -216,12 +216,12 @@ priv fn serve_editor(login: Vec<(str,str)>, home: str, options: ExecOptions, end
     let progress = writing.sink()
     let priority = std.sync.Shared.new_mutex<Priority>(Priority {})
     defer std.sync.Shared.release_mutex(move priority)
-    let monitor = EditorWatch { priority: priority.share(), writing: move writing, stop: output.share() }
+    let monitor = EditorWatch { home: endpoint.home.clone(), priority: priority.share(), writing: move writing, stop: output.share() }
     let watchdog = match std.sys.Thread.spawn(move monitor, std.sys.Thread.Options {}, watch_editor) {
         .Ok(handle) => handle
         .Err(error) => {
             let std.sys.Thread.SpawnError { arg, .. } = move error
-            let EditorWatch { writing, stop, priority: shared } = move arg
+            let EditorWatch { writing, stop, priority: shared, .. } = move arg
             std.sync.Shared.release_mutex(move shared)
             std.sync.Sink.release(move stop)
             std.sync.Sink.release(move progress)

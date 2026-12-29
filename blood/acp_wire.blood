@@ -21,6 +21,7 @@ priv linear struct EditorWriter {
 }
 
 priv linear struct EditorWatch {
+    priv home: str
     priv priority: std.sync.Shared<std.sync.Mutex<Priority>>
     priv writing: std.sync.Channel<()>
     priv stop: std.sync.Sink<TurnEvent>
@@ -29,8 +30,8 @@ priv linear struct EditorWatch {
 /// There is no portable way to interrupt a blocking stdout pipe write on
 /// all three hosts. Stop producers first so turn cleanup can save history.
 /// The final hard stop applies only to the dedicated ACP process.
-priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc } {
-    let EditorWatch { writing, stop, priority } = move task
+priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let EditorWatch { home, writing, stop, priority } = move task
     defer std.sync.Shared.release_mutex(move priority)
     defer std.sync.Channel.release(move writing)
     defer std.sync.Sink.release(move stop)
@@ -41,7 +42,15 @@ priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc } {
             .Err(.Timeout) => {
                 priority.with_mutex(|mut q: Priority| { q.stalled = true })
                 stop.close()
-                if writing.recv_timeout(15_000_000_000) is .Err(.Timeout) { std.os.exit(1) }
+                if writing.recv_timeout(15_000_000_000) is .Err(.Timeout) {
+                    // Unlike normal shutdown this bypasses join_turn. A single-use
+                    // refresh may already be in flight; drain its bounded exchange
+                    // and atomic publication. Keep the lock through process exit.
+                    if !home.is_empty() && (try auth_guard(home)) is .Ok(lock) {
+                        defer release(move lock)
+                        std.os.exit(1)
+                    } else { std.os.exit(1) }
+                }
                 break
             }
         }

@@ -22,7 +22,7 @@ priv fn warning_report(log: str, providers: Vec<str>) -> str {
 
 priv fn warning_labels(width: u64, providers: bool, top: bool) -> (str, str) {
     let label = if top {
-        if width >= 50 && !providers { " Warnings · stdout / stderr " } else { " Warnings " }
+        if width >= 55 && !providers { " Warnings · Blood stdout / stderr " } else { " Warnings " }
     } else if width >= 56 { " ↑↓ scroll · End latest · F5/Esc close " } else if width >= 28 { " Esc close " } else { "" }
     let button = if !top { " Submit Issue " } else if width >= 32 { " Copy to clipboard " } else { " Copy " }
     (label.clone(), if std.text.str_width(label) + button.len + 2 <= width { button.clone() } else { "" })
