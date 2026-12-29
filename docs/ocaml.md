@@ -89,6 +89,6 @@ await tests;;
 
 At startup, Freehands reports whether `.git` exists in the current directory or an ancestor and which of a fixed set of commands are on `PATH` (without running them or sending `PATH` values).
 
-On Unix, Freehands probes the user's Bash login profile once per process to inherit `PATH`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`, `JAVA_HOME` and `GOPATH` for notebook workers (preserving any existing virtualenv or Conda activation). Set `FREEHANDS_NOTEBOOK_LOGIN=0` to use only the inherited environment; Windows always uses the inherited environment.
+On Unix, Freehands probes the user's Bash login profile once per process to inherit `PATH`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PYTHONPATH`, `JAVA_HOME` and `GOPATH` for notebook workers (preserving any existing virtualenv or Conda activation). Set `FREEHANDS_NOTEBOOK_LOGIN=0` to use only the inherited environment. This also runs Bash cells with `bash -c` rather than `bash -lc`, avoiding profile startup on every command. Non-interactive Bash still honors `BASH_ENV`. Windows always uses the inherited environment.
 
 See the [notebook prompt](../code_modes/ocaml/prompt.txt) for the agent's instructions and the [provider build guide](../code_modes/ocaml/README.md) for the pinned toolchain.
