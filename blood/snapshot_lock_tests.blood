@@ -64,6 +64,40 @@ test "read-only boundaries have distinct commits; tracked modifications and dele
     }
 }
 
+test "command fast path requires a clean private tree and no intervening peer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let a = child_path(p.repo.root, "a")
+        std.sys.write_text(a, "before")?
+        let base = snapshot_commit(p.repo, "base")?
+        let first = command_commit(p.repo, .None)?
+        assert base != first && clean_parent(p.repo) == .Some(git.Oid.parse(first)?)
+        assert command_commit(p.repo, .Some(first.clone()))? == first
+        let peer = snapshot_commit(p.repo, "peer")?
+        let end = command_commit(p.repo, .Some(first.clone()))?
+        assert peer != end && first != end
+        std.sys.write_text(a, "change")?
+        assert clean_parent(p.repo) is .None
+        let changed = command_commit(p.repo, .Some(end.clone()))?
+        assert snapshot_parts(p.repo, end, changed)?[0].text.contains("+change")
+        std.sys.write_text(child_path(p.repo.root, "b"), "added")?
+        assert clean_parent(p.repo) is .None
+        let _ = snapshot_git(p.repo, ["add", "b"])?
+        assert clean_parent(p.repo) is .None
+        let added = command_commit(p.repo, .None)?
+        assert snapshot_parts(p.repo, changed, added)?[0].status == "A"
+        std.sys.Fs.remove(a)?
+        assert clean_parent(p.repo) is .None
+        let deleted = command_commit(p.repo, .Some(added.clone()))?
+        assert snapshot_parts(p.repo, added, deleted)?[0].status == "D"
+        assert snapshot_git(p.repo, ["fsck", "--strict"])?.trim().is_empty()
+    }
+}
+
 test "retry only transient private staging errors" {
     assert vanished_during_add("add", "fatal: unable to stat 'case1/adapter0.sh.new': No such file or directory")
     assert vanished_during_add("add", "error: open(\"temp\"): No such file or directory\nfatal: adding files failed")

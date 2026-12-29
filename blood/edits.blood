@@ -58,6 +58,7 @@ priv fn adopt_edit(mut prefix: SavedPrefix, bytes: [u8]) -> Edit {
 
 /// Rolling summaries and user edits share exactly one original rollback base.
 priv fn install_edit(mut prefix: SavedPrefix, move edited: Vec<std.json.Value>, through: u64, tail: u64) {
+    prefix.mirror = Mirror {}
     let old = std.mem.replace(mut prefix.items, move edited)
     old.truncate(through)
     let original = if prefix.fallback.take() is .Some(prior) {
@@ -70,7 +71,8 @@ priv fn install_edit(mut prefix: SavedPrefix, move edited: Vec<std.json.Value>, 
 }
 
 priv fn apply_edits(dir: str, mut prefix: SavedPrefix) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if fingerprint(dir, "transcript.json")? == prefix.live { return false }
+    if fingerprint(dir, "transcript.json", prefix.mirror.bytes.view_of(), prefix.live)? == prefix.live { return false }
+    prefix.mirror = Mirror {}
     // An editor may replace the file between the probe and the read. Only
     // publish the digest of the bytes actually being considered for adoption.
     let raw = checkpoint(dir, "transcript.json") ?? fail std.sys.io(.Invalid, "transcript.json")
@@ -93,6 +95,7 @@ priv fn apply_edits(dir: str, mut prefix: SavedPrefix) -> bool needs { std.sys.F
 
 priv fn rollback_edit(mut prefix: SavedPrefix) -> bool {
     let old = prefix.fallback.take() ?? return false
+    prefix.mirror = Mirror {}
     let items = old.items
     append_from(mut items, prefix.items, old.tail)
     let _ = repair(mut items)

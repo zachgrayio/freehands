@@ -4,12 +4,14 @@ namespace freehands
 
 priv linear struct ChatTask {
     priv stop: std.sync.Sink<()>
+    priv wake: Option<std.sys.Waker> = .None
     priv thread: std.sys.Thread<()>
 }
 
 priv fn stop_task(move w: ChatTask) {
-    let ChatTask { stop, thread } = move w
+    let ChatTask { stop, wake, thread } = move w
     stop.close()
+    if move wake is .Some(signal) { signal.wake(); std.sys.Waker.release(move signal) }
     std.sync.Sink.release(move stop)
     std.sys.Thread.join(move thread)
 }

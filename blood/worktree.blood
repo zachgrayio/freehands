@@ -77,15 +77,17 @@ priv fn worktree_report(home: str, cwd: str) -> str needs { std.sys.Fs, std.os.L
     if repo.bare { fail std.sys.io(.Invalid, "Bare repository") }
     let trees = repo.worktrees()?
     trees.sort_by(|a, b| std.Ord.cmp(a.root, b.root))
-    let rows = matching_sessions(home, .None)?
+    // Read the inventory once, not once per checkout. Filtering this sorted
+    // list gives the same recent order and a consistent view across trees.
+    let rows = inventory(home, .None)?
     let lines: Vec<str> = []
     for tree in trees {
         let root = std.os.physical_path(tree.root) ?? fail std.sys.io(.Invalid, tree.root)
         let name = (git.refs.head_branch(tree) ?? .None) ?? "detached"
         let ids = active_under(home, root, rows)
         let recent: Vec<str> = []
-        for m in inventory(home, .Some(root.clone()))? {
-            if ids.contains(m.id) || m.calls == 0 && m.title.is_empty() { continue }
+        for m in rows {
+            if m.cwd != root || ids.contains(m.id) || m.calls == 0 && m.title.is_empty() { continue }
             recent.push(m.id[0..8].clone())
             if recent.len() == 3 { break }
         }

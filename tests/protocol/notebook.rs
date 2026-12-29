@@ -553,6 +553,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
             format!("http://{}/v1", server.local_addr()?),
         )
         .env("FREEHANDS_HOME", dir.path().join("home"))
+        .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
         .env("BASH_ENV", "./init.bash")
         .env_remove("RIPGREP_CONFIG_PATH")
         .current_dir(dir.path())
@@ -583,7 +584,7 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
     let env = first["input"][1].to_string();
     assert!(env.contains("cwd:") && !env.contains("On PATH:"));
     assert!(!prompt.contains("Description field") && !prompt.contains("Bias towards action"));
-    let args = json!({"command": r#"[[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
+    let args = json!({"command": r#"! shopt -q login_shell && [[ $(type -t rg) == function ]] && printf '%s\n' skip 'a b$' | rg -nF 'a b$' | rg -P '(?<=2:)a'"#});
     let calls = json!([{"type":"function_call", "name":"bash", "call_id":"rg", "arguments":args.to_string()}]);
     send(&mut ws, done("search", calls)).await;
     let next = recv(&mut ws).await;

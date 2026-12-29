@@ -59,6 +59,49 @@ test "new session lock excludes another writer until close and metadata publishe
     }
 }
 
+test "append cache stays byte exact across chunk boundaries and rejects a duplicate call id" {
+    provide { std.sys.MemFs } {
+        let p = SavedPrefix { items: [message("user", "a".repeat(66000))] }
+        let call = std.json.Value.parse(r#"{"type":"function_call","name":"bash","arguments":"{}","call_id":"x"}"#)?
+        for i in 0..6 {
+            p.items.push(message("developer", "猫 \" \n 🧠 $i"))
+            if i == 2 { p.items.push(call.clone()); p.items.push(tool_output("x", "42")) }
+            publish_history("/", mut p, true)?
+            let full = doc_bytes(p.items)?
+            assert p.mirror.bytes.len() == full.len()
+            assert std.sys.Fs.read_text("/transcript.json")? == full
+            assert std.sys.Fs.read_text("/last_good.json")? == full
+            assert p.live == p.good && p.good == .Some(std.crypto.sha256(full))
+            assert !apply_edits("/", mut p)?
+        }
+        p.items.push(call)
+        p.items.push(tool_output("x", "again"))
+        assert (try publish_history("/", mut p, true)) is .Err(_)
+        assert fingerprint("/", "last_good.json")? == p.good
+    }
+}
+
+test "cached mirror observes same-length edits, rollback and external recovery replacement" {
+    provide { std.sys.MemFs } {
+        let first = message("user", "before")
+        let second = message("user", "edited")
+        let p = SavedPrefix { items: [first.clone()] }
+        publish_history("/", mut p, true)?
+        let edit = doc_bytes([second.clone()])?
+        std.sys.write_text("/transcript.json", edit)?
+        assert apply_edits("/", mut p)? && p.items[0] == second && p.mirror.bytes.is_empty()
+        publish_history("/", mut p, true)?
+        assert p.mirror.bytes.is_empty() && p.live != p.good
+        assert rollback_edit(mut p) && p.items[0] == first
+        publish_history("/", mut p, true)?
+        let good = std.sys.Fs.read_text("/last_good.json")?
+        std.sys.write_text("/last_good.json", good.replace("before", "edited"))?
+        p.items.push(message("developer", "late"))
+        assert (try publish_history("/", mut p, true)) is .Err(_)
+        assert std.sys.Fs.read_text("/transcript.json")? == good
+    }
+}
+
 test "recorded calls recover once before dispatch and across both mirror renames" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let writer = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "hi")?

@@ -207,6 +207,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     let recovered = false
     let empty_count = 0u64
     let retries = RetryBudget {}
+    defer { prefix.mirror = Mirror {} }
     let checkpoint_pending = jobs.editor is .None && !o.peer
     let calls: u64 = 0
     while steps < o.max_turns {
@@ -347,9 +348,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
             for i in first..std.num.max(first + 1, end) {
                 let call = accepted.calls[i]
                 let (output, _) = dispatch(mut jobs, mut books, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
-                if (modes.interactive || modes.peered) && !stored {
-                    for j in 0..output.len() { if boundary(output, j) { chars += 1 } }
-                }
+                if (modes.interactive || modes.peered) && !stored { chars += output.char_count() }
                 prefix.items.push(tool_output(call.id, output))
             }
             if !patch.text.is_empty() { save_inline(r, jobs, patch, "Workspace during parallel reads")? }
@@ -376,7 +375,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 show_instruction(jobs, text)?
             }
         }
-        finish_response(r, mut prefix, usage)?
+        finish_response(r, mut prefix, usage, true)?
         if pending { predict_inspectors(jobs, r, modes, pending_calls, limit) }
         if !pending {
             recorded(jobs, accepted.recorded)
