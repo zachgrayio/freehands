@@ -42,6 +42,8 @@ To include the pre-fix column, pass `--baseline /path/to/old/freehands` with the
 
 ## Cold `-c opt` build (Linux x86-64)
 
+**Historical (`750de00`), not current build costs.** This run used a prebuilt Linux wgpu-native SDK. Since [`e55992c`](https://github.com/zachgrayio/freehands/commit/e55992c), Bazel builds the pinned Vulkan/WGSL subset of wgpu-native from source for [memory hints](https://github.com/gfx-rs/wgpu-native/pull/619). Cold Linux builds now also compile wgpu-core, wgpu-hal and naga. The times below exclude that work.
+
 One cold build per host, Bazel 9.4.0, Intel i9-12900H, `--jobs=12`, fresh source and output bases, no local/remote action cache. Includes compiler bootstrap for Blood. Downloads may be cached; worker builds are excluded. Physical lines count `src/**/*.rs` and `gui/src/**/*.rs` vs top-level `blood/*.blood`, including in-tree tests. This does not include the Blood fork, external dependencies or workers.
 
 | Metric | Rust | Blood |

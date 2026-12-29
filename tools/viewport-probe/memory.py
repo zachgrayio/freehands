@@ -27,6 +27,7 @@ CASES = {
     "cells": (512, 100),
     "entropy": (512, 100),
     "large": (8192, 5),
+    "artifacts": (512, 100),
 }
 
 
@@ -106,6 +107,14 @@ def trial(binary, root, case, group=None, no_login=False, desktop=False):
     home.mkdir()
     cwd.mkdir()
     subprocess.run(["git", "init", "-qb", "main"], cwd=cwd, check=True)
+    if case == "artifacts":
+        # Same payload as cells, but exercise the private snapshot's ignore
+        # rules and the checkout's .gitignore rather than an empty tree.
+        (cwd / ".gitignore").write_text("target/\nbazel-*\n")
+        for name in ("target/debug", "node_modules/lib", ".venv", "bazel-out", "__pycache__"):
+            folder = cwd / name
+            folder.mkdir(parents=True)
+            (folder / "generated").write_text("content")
     seed(home, cwd, "chat")
     session = next((home / "sessions").iterdir())
     size, count = CASES[case]
@@ -243,7 +252,7 @@ def main():
     parser.add_argument("--cpu", action="store_true", help="Linux: run in a delegated user unit with PYTHONPATH=evals")
     parser.add_argument("--no-login", action="store_true", help="pass FREEHANDS_NOTEBOOK_LOGIN=0 to all hosts")
     parser.add_argument("--desktop", action="store_true", help="visible X11 GPU session, needs xdotool")
-    parser.add_argument("--cases", nargs="+", choices=list(CASES), default=list(CASES))
+    parser.add_argument("--cases", nargs="+", choices=list(CASES), default=["cells", "entropy", "large"])
     args = parser.parse_args()
     extra = []
     if args.cpu:

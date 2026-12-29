@@ -111,7 +111,7 @@ All columns are **Rust / Blood** medians. The median user and kernel components 
 
 Linux `perf` samples of the optimized host showed repeated full transcript hashing and formatting. SELF now appends paired items using a turn-local canonical JSON buffer (at most 12 MiB of retained serialized content) and a running digest before the array suffix. The host still checks **all** on-disk bytes before publication, rejects cross-batch duplicate call IDs and uses both atomic renames. Edits, compaction, rollback and leaving the turn discard the cache. Whole-file writes still cost O(history size); this is not an append-only log.
 
-`strace -f -e execve` on a separate 200-command replay counted **811 → 211** successful Git launches (Rust: 21). A clean boundary now writes the immutable commit with Blood Git, advances the private ref through Git's compare-and-swap, and reuses that start for its unchanged end only when no other commit intervened. Git remains responsible for staging changed files and ambiguous cases. Rust uses libgit2 for more of this path. The new checkout listener parks on Linux inotify and an explicit cancellation handle; the prior timed wait repeatedly opened `/proc/self/fdinfo` while idle. Worktree listing also reads one session inventory instead of rescanning it per checkout.
+`strace -f -e execve` on a separate 200-command replay **in an empty checkout with no ignored artifacts** counted **811 → 211** successful Git launches (Rust: 21). A clean boundary now writes the immutable commit with Blood Git, advances the private ref through Git's compare-and-swap, and reuses that start for its unchanged end only when no other commit intervened. Git remains responsible for staging changed files and ambiguous cases. Rust uses libgit2 for more of this path. The new checkout listener parks on Linux inotify and an explicit cancellation handle; the prior timed wait repeatedly opened `/proc/self/fdinfo` while idle. Worktree listing also reads one session inventory instead of rescanning it per checkout.
 
 ### Reproduce
 
@@ -132,6 +132,7 @@ probe() {
 }
 probe
 probe --cases cells --no-login
+probe --cases artifacts --no-login  # ignored build/cache directories, same model and commands
 probe --cases cells --desktop  # local X11 session with xdotool and room for 3684×2032
 "$out/live-env/bin/python" tools/viewport-probe/latency.py "$bundle/rust" "$bundle/blood"
 ```
