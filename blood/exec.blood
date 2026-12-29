@@ -82,7 +82,10 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell, command_only(modes))? }
             }
             let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
+            let unrestricted = user || jobs.peering.client is .None || !jobs.peering.advertise
             let timed = read ?? {
+                let preview = follow_command(jobs, before, tool_id, cell.editing, unrestricted)
+                defer { if move preview is .Some(task) { stop_task(move task) } }
                 let start = std.sys.Clock.now()
                 let outcome = try { invoke_cell(mut jobs, mut books, index, p, cell, seconds, r, path, user)? } catch {
                     ModelError.Interrupted => {
@@ -115,7 +118,6 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             """
             event_row(r.dir, "tool_call", data.trim())?
             if !batch {
-                let unrestricted = user || jobs.peering.client is .None || !jobs.peering.advertise
                 let capture = verify_interval(mut jobs, before, cell.editing, unrestricted)
                 finish_cell(mut jobs, capture, user)?
                 row.edits = capture.edits

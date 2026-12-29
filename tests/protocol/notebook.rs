@@ -623,6 +623,69 @@ async fn job_session(
 }
 
 #[tokio::test]
+async fn peered_exec_rejects_stale_write_with_only_the_exact_modified_hunk() -> Result<()> {
+    let (dir, home, mut a, mut first) =
+        start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
+    let (dir, _home, mut b, mut second) =
+        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+    let call = |id: &str, code: &str, paths: &[&str]| {
+        let args = json!({"action":"eval", "code":code, "editing":paths});
+        json!([{"type":"function_call", "name":"starlark", "call_id":id, "arguments":args.to_string()}])
+    };
+    std::fs::write(dir.path().join("shared"), "original")?;
+    std::fs::write(dir.path().join("other"), "private")?;
+    send(
+        &mut first,
+        done("read", call("read", "read('shared')", &[])),
+    )
+    .await;
+    recv(&mut first).await;
+    send(
+        &mut second,
+        done(
+            "update",
+            call(
+                "update",
+                "write('shared', 'changed')\nwrite('other', 'unrelated')",
+                &["shared", "other"],
+            ),
+        ),
+    )
+    .await;
+    recv(&mut second).await;
+    send(
+        &mut first,
+        done(
+            "edit",
+            call("edit", "write('shared', 'stale')", &["shared"]),
+        ),
+    )
+    .await;
+    let next = recv(&mut first).await;
+    let text = next["input"].to_string();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("shared"))?,
+        "changed"
+    );
+    ensure!(
+        text.contains("[conflict]")
+            && text.contains("untrusted snapshot")
+            && text.contains("-original")
+            && text.contains("+changed"),
+        "{text}"
+    );
+    ensure!(
+        !text.contains("+unrelated") && !text.contains("-private"),
+        "{text}"
+    );
+    for (ws, child) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        send(ws, done("finish", say("done"))).await;
+        ensure!(child.wait().await?.success());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     let (dir, home, mut a, mut first) =
         start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;

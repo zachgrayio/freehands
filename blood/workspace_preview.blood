@@ -1,0 +1,166 @@
+/// src/agent/live.rs and session/undo/evidence.rs. A preview is neither
+/// authorship evidence nor a restore point. Never advance the tracker here.
+namespace freehands
+
+priv fn same_project_head(root: str, expected: Option<ProjectHead>) -> bool needs { std.sys.Fs } {
+    let head = project_head(root)
+    if expected is .Some(old) {
+        return head is .Some(now) && old.id == now.id && old.merge == now.merge
+    }
+    head is .None
+}
+
+priv fn preview_parts(s: Snapshots, before: str, expected: Option<ProjectHead>, files: Vec<str>) -> Vec<PatchPart> needs {
+    std.sys.Fs, std.sys.Process,
+} fails { std.sys.IoError } {
+    let _ = git.Oid.parse(before) ?? fail provider_error("Invalid checkpoint")
+    if !same_project_head(s.root, expected) { return [] }
+    let args: Vec<str> = ["--no-optional-locks", "--literal-pathspecs", "diff", "--raw", "--numstat", "-z", "-p", "--no-renames", "--no-color",
+        "--no-ext-diff", "--no-textconv", "--unified=3", before.clone(), "--"]
+    for path in files { args.push(path.clone()) }
+    let parts = command_patch(snapshot_git(s, args)?)?
+    if !same_project_head(s.root, expected) { return [] }
+    parts
+}
+
+/// A directory claim must not disclose its descendants. Only exact existing
+/// files, modified text hunks and whole patches, never an arbitrary prefix.
+priv fn selected_overlap(parts: Vec<PatchPart>, declared: Vec<str>) -> Option<str> {
+    let out = ""
+    for p in parts {
+        if p.status != "M" || !valid_edit_path(p.path) || !declared.contains(p.path) || !p.text.contains("\n@@ ") { continue }
+        if out.len() + p.text.len() > 4096 { return .None }
+        out.push(p.text)
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn overlap_preview(turn: SnapshotTurn, declared: Vec<str>) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let from = turn.verified ?? return .None
+    let files: Vec<str> = []
+    for name in declared {
+        if !valid_edit_path(name) { continue }
+        let info = std.sys.Fs.lstat(child_path(turn.repo.root, name)) ?? continue
+        if info.kind == .File && info.len <= EDIT_FILE { files.push(name.clone()) }
+    }
+    if files.is_empty() { return .None }
+    let repo = turn.repo.clone()
+    repo.preview = true
+    let parts = preview_parts(repo, from, turn.tracker.head, files) ?? return .None
+    selected_overlap(parts, files)
+}
+
+/// Read a live diff against a disposable index. Never lock or mutate the
+/// shared snapshot index while a tool (or another peer) may be writing.
+/// Intent-to-add exposes new text files without storing their contents.
+priv fn live_workspace_patch(repo: Snapshots, from: str, expected: Option<ProjectHead>, declared: Vec<str>) -> str needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random,
+} fails { std.sys.IoError } {
+    let _ = git.Oid.parse(from) ?? fail provider_error("Invalid checkpoint")
+    let claims = if declared.is_empty() { freehands.peer.workspace() } else {
+        freehands.peer.paths(repo.root, repo.mode, declared, .Declaration)?
+    }
+    let id = std.Uuid.v4() ?? fail provider_error("Cannot name preview")
+    let stage = child_path(repo.dir, "preview-${id.text()}")
+    std.sys.Fs.create_dir(stage)?
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let view = repo.clone()
+    view.preview = true
+    view.env.push("GIT_INDEX_FILE=${child_path(stage, "index")}")
+    let _ = snapshot_git(view, ["read-tree", from.clone()])?
+    let untracked = snapshot_git(view, ["ls-files", "--others", "--exclude-standard", "-z"])?
+    let add: Vec<str> = ["--literal-pathspecs", "add", "-N", "--"]
+    let bytes = 0u64
+    for name in untracked.split("\0") {
+        if bytes >= 8192 || add.len() >= EDIT_PATHS { break }
+        if !valid_edit_path(name) { continue }
+        let path = freehands.peer.paths(repo.root, repo.mode, [name.clone()], .Declaration) ?? continue
+        if !freehands.peer.overlaps(claims, path) { continue }
+        let info = std.sys.Fs.lstat(child_path(repo.root, name)) ?? continue
+        if info.kind != .File || info.len > 1 << 20 { continue }
+        bytes += name.len()+1
+        add.push(name.clone())
+    }
+    if add.len() > 4 { let _ = snapshot_git(view, add)? }
+    let text = ""
+    for part in preview_parts(view, from, expected, [])? {
+        let path = freehands.peer.paths(repo.root, repo.mode, [part.path.clone()], .Observation) ?? continue
+        if !freehands.peer.overlaps(claims, path) { continue }
+        if text.len() + part.text.len() > EDIT_TOTAL { break }
+        text.push(part.text)
+    }
+    text
+}
+
+priv linear struct PreviewTask {
+    priv repo: Snapshots
+    priv from: str
+    priv head: Option<ProjectHead>
+    priv declared: Vec<str>
+    priv id: str
+    priv stop: std.sync.Channel<()>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn discard_preview(move t: PreviewTask) {
+    let PreviewTask { stop, output, .. } = move t
+    std.sync.Channel.release(move stop)
+    std.sync.Sink.release(move output)
+}
+
+priv const PREVIEW_NS: u64 = 90_000_000
+
+priv fn watch_command(move t: PreviewTask) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    defer discard_preview(move t)
+    // Short commands only pay for the cancellable wait. Subscribe before the
+    // initial comparison to cover writes during both startup and attachment.
+    if !(t.stop.recv_timeout(PREVIEW_NS) is .Err(.Timeout)) { return }
+    let w = watch.Watch.open(watch.Config { ignore: [".git"], gitignore: true, coalesce_ms: 0 }) ?? return
+    defer watch.Watch.close(move w)
+    let _ = w.attach(t.repo.root) ?? return
+    let events: Vec<watch.Event> = []
+    let overflow: Vec<watch.Overflow> = []
+    let dirty = true
+    let last = ""
+    while !t.stop.is_closed() {
+        if dirty {
+            dirty = false
+            let text = live_workspace_patch(t.repo, t.from, t.head, t.declared) ?? ""
+            if t.stop.is_closed() { return }
+            if text != last {
+                match t.output.try_send(.Workspace { id: t.id.clone(), text: text.clone() }) {
+                    .Ok => last = text
+                    .Err(.Closed { .. }) => return
+                    .Err(.Full { .. }) => dirty = true
+                }
+            }
+        }
+        // Coalesce notifications without holding up the output pipe. The
+        // stop channel wakes immediately; no subscription survives ToolEnd.
+        if !(t.stop.recv_timeout(PREVIEW_NS) is .Err(.Timeout)) { return }
+        events.clear()
+        overflow.clear()
+        let _ = w.next_batch(mut events, 0) ?? return
+        if w.take_overflow(mut overflow) != 0 || !events.is_empty() { dirty = true }
+    }
+}
+
+priv fn follow_command(jobs: Jobs, before: Option<Boundary>, id: str, declared: Vec<str>, unrestricted: bool) -> Option<ChatTask> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    if !unrestricted && declared.is_empty() { return .None }
+    let b = before ?? return .None
+    if jobs.editor is .Some(u) && u.console && jobs.checkpoint is .Some(turn) {
+        let signal = std.sync.Channel.new<()>(1)
+        let stop = signal.sink()
+        let task = PreviewTask { repo: turn.repo.clone(), from: b.before.clone(), head: turn.tracker.head.clone(),
+            declared: if unrestricted { [] } else { declared.clone() }, id: id.clone(), stop: move signal, output: u.out.share() }
+        match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, watch_command) {
+            .Ok(thread) => return .Some(ChatTask { stop: move stop, thread: move thread })
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move error
+                discard_preview(move arg)
+                std.sync.Sink.release(move stop)
+            }
+        }
+    }
+    .None
+}

@@ -39,6 +39,7 @@ priv struct ChatFeed {
     priv cache: FeedCache = FeedCache {}
     priv gallery: Gallery = Gallery {}
     priv diffs: Vec<FeedDiff> = []
+    priv preview: Option<(u64, u64)> = .None
     priv patches: PatchWindow = PatchWindow {}
     priv reveal_patch: Option<(u64,u64)> = .None
     priv styles: Vec<StyledRow> = []
@@ -79,6 +80,7 @@ priv fn freeze_cell(mut c: FeedCell) {
 }
 
 priv fn feed_finish(mut f: ChatFeed) {
+    clear_preview(mut f)
     if f.active is .Some(_) || !f.running.is_empty() { f.reflow = true }
     if f.active.take() is .Some(group) { f.groups[group].open = false }
     for (_, i) in f.running { freeze_cell(mut f.cells[i]); f.cells[i].status = "Interrupted" }
@@ -274,6 +276,7 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
     for j in 0..f.running.len() {
         let (key, index) = f.running[j]
         if key != id { continue }
+        clear_preview(mut f)
         f.reflow = true
         let _ = (try f.running.swap_remove(j)).ok()
         let (body, isolated) = cell_body(output)
@@ -614,6 +617,9 @@ priv fn layout_range(mut f: ChatFeed, notebook: bool, width: u64, from: u64, unt
             .Call { index } => {
                 if !notebook && f.cells[index].group is .Some(i) && !f.groups[i].open { continue }
                 cell_lines(mut f.cells[index], index, notebook, width, mut rows, mut f.hits, mut f.styles, i)
+                if f.preview is .Some((cell, slot)) && cell == index {
+                    diff_lines(f.diffs[slot],slot,width,mut rows,mut f.hits,mut f.styles,mut f.patches)
+                }
                 if f.reveal == .Some(index) { f.reveal_end = rows.len() }
             }
         }

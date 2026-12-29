@@ -44,6 +44,9 @@ priv struct SnapshotTurn {
     priv path: str
     priv row: Checkpoint
     priv tracker: GitTracker
+    // Only a successful command verification authorizes a conflict preview.
+    // Never carry the boundary across turns or a failed verification.
+    priv verified: Option<str> = .None
     priv expected: Option<[u8; 32]> = .None
 }
 

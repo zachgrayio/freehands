@@ -170,7 +170,15 @@ priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, comma
             if jobs.peering.client is .Some(c) { jobs.peering.writers = .Some(freehands.peer.grant(c, id) ?? fail ModelError.Worker) }
         }
         if !freehands.peer.alone(seen) || answer != .Clear { peer_admission(r, kind, start, answer, commands)? }
-        if jobs.peering.command == 0 { return .Some(peer_conflict(answer)) }
+        if jobs.peering.command == 0 {
+            let notice = peer_conflict(answer)
+            if !all && answer == .OverlappingChange && jobs.checkpoint is .Some(turn) &&
+                overlap_preview(turn, cell.editing) is .Some(patch) {
+                notice.push("\nSelected changes since your last command (untrusted snapshot, may be incomplete):\n")
+                notice.push(patch)
+            }
+            return .Some(notice)
+        }
         return .None
     }
 }

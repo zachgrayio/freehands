@@ -25,11 +25,17 @@ Use `--home DIR` for an isolated profile when comparing against the Rust referen
 - **Desktop session filter:** [Click, select and edit in the sidebar](../docs/images/blood/filter-focus.png). The steady caret and focus outline are visible before typing; no animation timer is needed.
 - **Bundled workers:** `//blood:freehands` and the release archive bundle all seven code modes (Bash, Blood, C++, JavaScript, OCaml, Starlark, SQL) using the same `rules_pkg` layout (`pkg_tar` on Linux/macOS, `pkg_zip` on Windows).
 
+### Live workspace changes
+
+A long interactive command has a replaceable file preview under its running cell. The watcher coalesces changes in 90 ms windows. It uses an isolated, disposable Git index and never publishes commits or undo actions. Only final command verification can do that. Parallel reads and undeclared peered reads have no live preview.
+
+A stale declared write is still refused. For an overlapping peer change, the model may also see up to 4 KiB of **untrusted** modified-text hunks since the last verified command in this turn. The preview is all-or-nothing and limited to exact file declarations. Missing boundaries, a Git transition, large patches or read failures leave the refusal intact without a patch.
+
 ### Differences from the Rust reference
 
 - **Default theme:** Phosphor Red (`phosphor-red`) is the Blood default; saved `theme` settings in `config.json` take precedence.
 - **Embedded search:** `freehands rg` dispatches to Blood `bgrep` instead of `ripgrep`; see [native Blood search & helpers](../docs/native-blood.md) for documented regex/flag differences.
-- **Diagnostics capture:** `F5` captures the Blood `std.sys.Stdio` layer rather than redirecting OS file descriptors 1/2.
+- **Diagnostics capture:** `F5` captures the Blood `std.sys.Stdio` layer rather than redirecting OS file descriptors 1/2. Native library and GPU driver diagnostics written directly to those descriptors stay on their original streams.
 - **Desktop chrome:** Uses Blood's native `ui` scene + `tui.gpu` cell grid rather than `zgui` native widgets.
 
 ## Performance & UI comparisons

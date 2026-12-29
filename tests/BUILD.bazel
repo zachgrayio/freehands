@@ -70,6 +70,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",
         "notebook::javascript_checkpoints_restore_bindings_without_replaying_effects",
         "notebook::starlark_checkpoints_inspect_and_managed_jobs",
+        "notebook::peered_exec_rejects_stale_write_with_only_the_exact_modified_hunk",
         "notebook::peered_exec_invalidates_only_observed_paths",
         "notebook::sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof",
         "notebook::jobs::peered_bash_drains_detached_writers_before_returning",

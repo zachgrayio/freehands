@@ -26,6 +26,7 @@ priv fn before_interval(mut jobs: Jobs, declared: Vec<str>) -> Option<Boundary> 
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } {
     let turn = jobs.checkpoint.take() ?? return .None
+    turn.verified = .None
     let captured = (try command_boundary(mut turn, declared)).ok()
     jobs.checkpoint = .Some(turn)
     captured
@@ -318,6 +319,7 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, 
         turn.row.ignored.sort_by(|a, b| a.cmp(b))
         save_checkpoint(mut turn)?
     }
+    turn.verified = .Some(interval.after.clone())
     let result = CommandDiff { verified: true, observed, declared: claimed, before: interval.before, after: interval.after, patch }
     if !edits.paths.is_empty() || !edits.ignored.is_empty() || edits.omitted != 0 { result.edits = .Some(edits) }
     result

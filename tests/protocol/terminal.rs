@@ -627,6 +627,29 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
 }
 
 #[tokio::test]
+async fn live_workspace_preview_updates_before_a_blocked_command_finishes() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("keep.txt"), "original\n")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("edit files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    // Neither filename appears verbatim in the source. The second write
+    // happens only after observing the first comparison on the actual PTY.
+    let hold = blocked_tool(&mut ws, "edit", "printf changed >keep'.'txt").await?;
+    term.until_visible("keep.txt").await;
+    fs::write(dir.path().join("added.txt"), "new\n")?;
+    term.until_visible("added.txt").await;
+    drop(hold);
+    recv(&mut ws).await;
+    send(&mut ws, done("ready", say("Finished edits"))).await;
+    term.until_visible("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
 async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_back()
 -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};

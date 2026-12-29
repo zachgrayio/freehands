@@ -28,6 +28,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .FirstResponse { ms, http } => { s.latency = .Some(ms); s.timing = .None; s.http = http }
         .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
         .Frame { .. } => return .None
+        .Workspace { id, text } => feed_workspace_preview(mut s.feed, id, text)
         .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions)
         .Installing { stage, progress } => {
             if !(e.checking is .Some(job) && job.stage == stage) { return .None }

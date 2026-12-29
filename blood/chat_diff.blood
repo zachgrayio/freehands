@@ -401,3 +401,32 @@ priv fn flush_peer_changes(e: Dispatcher, mut s: Chat) needs { std.sys.Random, s
         save_diff(r, patch, item.title, true) ?? { s.notice = "Cannot save peer changes" }
     }
 }
+
+/// Ephemeral diff under one running cell. Never append to the journal or
+/// grant a restore action until final verification has completed.
+priv fn clear_preview(mut f: ChatFeed) {
+    if f.preview.take() is .Some((_, slot)) {
+        if slot + 1 == f.diffs.len() { f.diffs.truncate(slot) }
+        else { f.diffs[slot].files.clear() }
+        f.reflow = true
+    }
+}
+
+priv fn feed_workspace_preview(mut f: ChatFeed, id: str, text: str) {
+    if f.running.len() != 1 || f.running[0].0 != id { return }
+    let diff = parse_diff("Workspace", text, false, true, Map.new())
+    if diff.files.is_empty() { clear_preview(mut f); return }
+    if f.preview is .Some((_, slot)) {
+        for i in 0..diff.files.len() {
+            if i < f.diffs[slot].files.len() && f.diffs[slot].files[i].path == diff.files[i].path {
+                diff.files[i].expanded = f.diffs[slot].files[i].expanded
+            }
+        }
+        diff.expanded = f.diffs[slot].expanded
+        f.diffs[slot] = move diff
+    } else {
+        f.preview = .Some((f.running[0].1, f.diffs.len()))
+        f.diffs.push(move diff)
+    }
+    f.reflow = true
+}
