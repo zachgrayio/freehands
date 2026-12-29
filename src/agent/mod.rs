@@ -569,8 +569,20 @@ impl<R: shell::Runner> Agent<R> {
         let mut turn = c.clone();
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
-        let r = Box::pin(self.run(text, images, &turn)).await;
+        let mut solo = None;
+        let r = Box::pin(self.run(text, images, &turn, &mut solo)).await;
         let cleanup = self.runner.finish_turn().await;
+        // As with a frontend-owned checkpoint, finalize even on cancellation,
+        // after managed writers have stopped, before reporting an error.
+        if let Some(snapshot) = solo
+            && let Err(error) = snapshot.finish().await
+        {
+            c.emit(Event::SnapshotWarning {
+                reason: error.to_string(),
+                impact: "Cannot finalize solo exec undo.",
+            })
+            .await;
+        }
         if let Err(error) = &cleanup
             && let Err(e) = self
                 .session
@@ -620,7 +632,15 @@ impl<R: shell::Runner> Agent<R> {
         }
         Ok(())
     }
-    async fn run(&mut self, text: String, images: Vec<String>, c: &Control) -> Result<Outcome> {
+    async fn run(
+        &mut self,
+        text: String,
+        images: Vec<String>,
+        c: &Control,
+        solo: &mut Option<std::sync::Arc<crate::session::undo::Turn>>,
+    ) -> Result<Outcome> {
+        let mut label = (self.solo_exec() && c.workspace.is_none())
+            .then(|| text.chars().take(200).collect::<String>());
         self.edits(c).await?;
         if self.settings.tool.is_auto() {
             ensure!(
@@ -683,7 +703,27 @@ impl<R: shell::Runner> Agent<R> {
                             live = Some(live::Live::new(&self.session, turn).await);
                         }
                     }
-                    self.execute_tools(calls, c, live.as_mut()).await?;
+                    let batch = self.prepare_tools(calls)?;
+                    // Do not install a peer gate: that would change the model's schema.
+                    // Only the first executable batch can establish a baseline.
+                    if batch.executable()
+                        && let Some(label) = label.take()
+                    {
+                        match live::Live::solo(&self.session, &label).await {
+                            Ok((tracker, snapshot)) => {
+                                live = Some(tracker);
+                                *solo = Some(snapshot);
+                            }
+                            Err(error) => {
+                                c.emit(Event::SnapshotWarning {
+                                    reason: error.to_string(),
+                                    impact: "This exec turn cannot be undone.",
+                                })
+                                .await
+                            }
+                        }
+                    }
+                    self.execute_batch(batch, c, live.as_mut()).await?;
                 }
             }
         }

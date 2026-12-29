@@ -623,6 +623,53 @@ async fn job_session(
 }
 
 #[tokio::test]
+async fn solo_text_exec_does_not_snapshot_the_workspace() -> Result<()> {
+    let (_root, home, mut child, mut ws) =
+        start_exec("bash", tempfile::tempdir()?, false, &[]).await?;
+    send(&mut ws, done("finish", say("no tools"))).await;
+    ensure!(child.wait().await?.success());
+    ensure!(
+        !home.path().join("snapshots").exists(),
+        "text-only answer scanned the workspace"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn solo_exec_edits_can_be_undone_after_resume() -> Result<()> {
+    use freehands::session::{self, undo::Snapshots};
+    use std::fs;
+    let (root, home, mut child, mut ws) =
+        start_exec("bash", tempfile::tempdir()?, false, &[]).await?;
+    let file = root.path().join("document");
+    // An outside change during the first model request belongs to the baseline.
+    fs::write(&file, "before")?;
+    for id in ["first", "second"] {
+        let args = json!({"command":format!("printf {id} > document")});
+        send(&mut ws, done(id, json!([{"type":"function_call","name":"bash","call_id":id,"arguments":args.to_string()}]))).await;
+        recv(&mut ws).await;
+        assert_eq!(fs::read_to_string(&file)?, id);
+    }
+    send(&mut ws, done("finish", say("changed"))).await;
+    ensure!(child.wait().await?.success());
+    let meta = session::all(home.path())?.pop().context("exec session")?;
+    let saved = Session::open(
+        home.path(),
+        &meta.cwd,
+        Mode::Local,
+        meta.model,
+        meta.effort,
+        Some(&meta.id),
+    )?;
+    let db = Snapshots::new(&saved)?;
+    let plan = db.preview(None).await?;
+    assert_eq!(plan.steps.len(), 1);
+    db.undo(&plan, false).await?;
+    assert_eq!(fs::read_to_string(file)?, "before");
+    Ok(())
+}
+
+#[tokio::test]
 async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     let (dir, home, mut a, mut first) =
         start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
