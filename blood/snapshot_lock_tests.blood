@@ -105,3 +105,88 @@ test "retry only transient private staging errors" {
     assert !vanished_during_add("add", "fatal: unable to stat 'locked': Permission denied")
     assert !vanished_during_add("add", "fatal: Unable to create 'index.lock': File exists")
 }
+
+test "command boundary ignores only artifacts excluded by the private Git repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "target/\n*.pyc\ncache/*\n!cache/save.txt\n")?
+        std.sys.write_text(child_path(p.repo.root, "a"), "before")?
+        let base = snapshot_commit(p.repo, "base")?
+        for folder in ["target", "cache", "__pycache__"] {
+            std.sys.Fs.make_dir_all(child_path(p.repo.root, folder))?
+            std.sys.write_text(child_path(p.repo.root, "$folder/temp.pyc"), "ignored")?
+        }
+        let excludes = child_path(p.repo.dir, "info/exclude")
+        let current = std.sys.Fs.read_text(excludes)?
+        std.sys.write_text(excludes, "$current\nprivate.tmp\n")?
+        std.sys.write_text(child_path(p.repo.root, "private.tmp"), "ignored")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        let first = command_commit(p.repo, .None)?
+        assert command_commit(p.repo, .Some(first.clone()))? == first
+        std.sys.write_text(child_path(p.repo.root, "cache/save.txt"), "not ignored")?
+        assert clean_parent(p.repo) is .None
+        let saved = command_commit(p.repo, .Some(first.clone()))?
+        let parts = snapshot_parts(p.repo, first, saved)?
+        assert parts.len() == 1 && parts[0].path == "cache/save.txt"
+        std.sys.write_text(child_path(p.repo.root, "a"), "after!")?
+        assert clean_parent(p.repo) is .None
+    }
+}
+
+test "Git confirms clean CRLF checkouts without hiding real edits or untracked paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let _ = snapshot_git(p.repo, ["config", "core.autocrlf", "true"])?
+        let a = child_path(p.repo.root, "a.txt")
+        std.sys.write_text(a, "line\r\n")?
+        let base = snapshot_commit(p.repo, "base")?
+        assert snapshot_git(p.repo, ["show", "HEAD:a.txt"])? == "line\n"
+        std.sys.write_text(a, "line\r\n")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        assert git_clean(p.repo)
+        std.sys.write_text(a, "edit\r\n")?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        std.sys.write_text(a, "line\r\n")?
+        std.sys.write_text(child_path(p.repo.root, "untracked"), "new")?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        let _ = snapshot_git(p.repo, ["add", "untracked"])?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        std.sys.write_text(child_path(p.repo.root, ".gitattributes"), "*.txt text eol=crlf\n")?
+        let attrs = snapshot_commit(p.repo, "attributes")?
+        assert command_commit(p.repo, .Some(attrs.clone()))? == attrs
+        std.sys.write_text(a, "edit\r\n")?
+        assert clean_parent(p.repo) is .None
+    }
+}
+
+test "over-budget private trees can reuse a clean boundary but not a stale one" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        // A tracked file can grow past the untracked-file size limit.
+        let file = child_path(p.repo.root, "large")
+        std.sys.write_text(file, "small")?
+        let _ = snapshot_commit(p.repo, "small")?
+        {
+            let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, (32 << 20) + 1)?
+        }
+        let base = snapshot_commit(p.repo, "grown")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        assert command_commit(p.repo, .Some(base.clone()))? == base
+        std.sys.Fs.remove(file)?
+        assert clean_parent(p.repo) is .None
+    }
+}

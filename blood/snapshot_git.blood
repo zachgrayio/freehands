@@ -83,7 +83,7 @@ priv fn vanished_during_add(operation: str, stderr: str) -> bool {
     false
 }
 
-priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true, reject_warnings: bool = false) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = s.root.clone()
     cmd.timeout_ns = 30_000_000_000
@@ -120,6 +120,9 @@ priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str 
     if private && !out.truncated && out.status != (.Code { code: 0 }) && args[0] == "add" && vanished_during_add(args[0], std.text.from_utf8_lossy(out.stderr.view_of())) {
         fail std.sys.io(.NotFound, "git add: vanished")
     }
+    // Git can exit successfully with a warning after skipping an unreadable
+    // directory. Never treat a partial status as proof of a clean checkout.
+    if reject_warnings && !out.stderr.is_empty() { fail std.sys.io(.Invalid, "Git reported warnings") }
     if out.truncated || out.status != (.Code { code: 0 }) { fail std.sys.io(.Invalid, "git ${args[0]}") }
     out.stdout.into_str() ?? fail std.sys.io(.Invalid, "Git output")
 }
