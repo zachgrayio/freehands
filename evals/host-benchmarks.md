@@ -2,6 +2,34 @@
 
 Paired measurements of the Rust reference (`//evals:rust_host`) and Blood (`//blood:host`) executables on identical fixtures and worker binaries. This compares the two host applications—not model answer quality (see [docs/benchmarks.md](../docs/benchmarks.md)).
 
+## Live agent memory (Linux, b59b00a)
+
+The cold-build peak below is **compiler** RSS. It is not the memory of a running agent. This separate test measures the optimized interactive host process (not workers, the model fixture, GPU allocations or the entire cgroup). Compared Rust and Blood from `b59b00a` against the pre-fix Blood executable from `332793d`. The Bash worker was byte-identical. [Raw results](results/live-memory-linux-b59b00a.csv) · [PTY driver](../tools/viewport-probe/memory.py).
+
+Each cell is **Rust / Blood before / Blood after**, median of three trials with rotated launch order. MiB from Linux `/proc/PID/status` at the second rendered completion marker: total resident memory includes file-backed code and shared pages, anonymous RSS mostly tracks heap/stack, and peak is the kernel's lifetime RSS high-water mark. Swap was zero. Wall time starts at the first prompt submission, after resume.
+
+| Two-turn workload | Total RSS (MiB) | Anonymous (MiB) | Peak RSS (MiB) | Elapsed (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 200 × 18 KB repetitive outputs | 44.8 / 65.5 / **32.4** | 15.9 / 45.8 / **12.6** | 44.8 / 65.5 / **39.6** | 6229 / 8275 / 8430 |
+| 200 × 18 KB high-entropy outputs | 44.9 / 65.6 / **37.3** | **16.0** / 46.0 / 17.6 | 44.9 / 65.6 / **44.1** | 8814 / 10886 / 10985 |
+| 8 MiB initial transcript, 10 × 18 KB outputs | 58.4 / 99.9 / **32.1** | 29.5 / 80.3 / **12.3** | 61.8 / 99.9 / **46.9** | 718 / 858 / 897 |
+
+The first two start with a 512 KiB SELF input. An isolated loopback Responses server checks every function-call output before acknowledging it. The high-entropy case uses deterministic Base64 to avoid giving compression an easy win. No provider credentials or actual conversations are used. These are memory workloads, not representative model latencies: Rust was faster on each, and anonymous memory was slightly lower for Rust with high-entropy data.
+
+As a separate **desktop spot check**, I replayed the same local ~51 MiB journal and telemetry in isolated profiles with the same workspace and 3684×2032 X11 windows. At 7 s, RSS was 295.4 / 333.1 / 279.5 MiB and PSS was 243.2 / 272.7 / 219.4 MiB. New Blood's peak RSS was still **316.5 vs Rust's 295.4 MiB**, and its anonymous RSS was 136.0 vs 130.3 MiB. These are single process samples, not GPU VRAM or a guarantee about every session. No private journal data is included in the fixtures.
+
+The Blood runtime normally raises glibc's mmap/trim thresholds to ~32/64 MiB for reuse. Repeated transient checkpoint and request buffers stayed in arenas after being freed. Freehands now opts into [lower retention](https://github.com/zachgrayio/blood/pull/15) at startup (512 KiB/1 MiB, Linux glibc, no child environment changes). More mappings and page faults are possible. All hosts using Blood also stream unchanged-file verification in 64 KiB windows, reuse the ordinary checkpoint across both mirrors, share file-index paths and compress large collapsed display outputs only when useful. Nothing changes on disk or on the wire.
+
+To reproduce on Linux, with Python 3.10+ and `pyte==0.8.2 websockets==15.0.1` installed, run:
+
+```sh
+bazel build -c opt //src/bin:freehands-rust //:freehands
+python3 tools/viewport-probe/memory.py \
+  bazel-bin/src/bin/freehands-rust bazel-bin/src/bin/freehands > live.csv
+```
+
+To include the pre-fix column, pass `--baseline /path/to/old/freehands` with the matching Bash worker next to it. This manual benchmark is not a test with a timing or resident-size threshold. CI checks the hash allocation budget, rollback, both chat expansion modes and keyboard handling directly.
+
 ## Summary findings (`5cc38fc`)
 
 - **Binary & source footprint:** The stripped Blood host is **66.4% smaller** (30.2 MB vs 89.9 MB) and **51.1% fewer physical lines** (35.5k vs 72.6k across `src/**/*.rs` + `gui/src/**/*.rs` vs `blood/*.blood`).

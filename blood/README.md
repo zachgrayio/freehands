@@ -31,6 +31,7 @@ Use `--home DIR` for an isolated profile when comparing against the Rust referen
 
 ## Performance & UI comparisons
 
+- **[Live agent memory](../evals/host-benchmarks.md#live-agent-memory-linux-b59b00a):** 200 tool calls, high-entropy output and large SELF transcripts
 - **Build, startup, CPU & memory (27 workloads):** [evals/host-benchmarks.md](../evals/host-benchmarks.md)
 - **Terminal parity atlas, desktop captures & PTY input latency:** [tools/viewport-probe/README.md](../tools/viewport-probe/README.md)
 - **Blood worker text helpers & `bgrep` benchmarks:** [docs/native-blood.md](../docs/native-blood.md)
