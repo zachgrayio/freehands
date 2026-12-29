@@ -8,7 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufWriter, Read, Seek, Write},
     path::Path,
     sync::Arc,
 };
@@ -20,10 +20,14 @@ pub(super) type Fingerprint = [u8; 32];
 // tools can replace or rewrite either file without changing its timestamp.
 pub(super) fn fingerprint(file: &mut File, mirror: Option<&Mirror>) -> io::Result<Fingerprint> {
     if let Some(mirror) = mirror {
-        let mut reader = BufReader::with_capacity(64 << 10, &mut *file);
+        let mut buffer = [0u8; 32 << 10];
         let mut remaining = mirror.bytes();
         loop {
-            let chunk = reader.fill_buf()?;
+            let n = match file.read(&mut buffer) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            let chunk = &buffer[..n];
             if chunk.is_empty() {
                 if remaining.is_empty() {
                     return Ok(mirror.digest());
@@ -34,8 +38,6 @@ pub(super) fn fingerprint(file: &mut File, mirror: Option<&Mirror>) -> io::Resul
                 break;
             };
             remaining = rest;
-            let n = chunk.len();
-            reader.consume(n);
         }
         file.rewind()?;
     }
@@ -123,6 +125,25 @@ pub(super) struct Mirror {
     through: usize,
     hash: Sha256,
 }
+impl Write for Mirror {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let end = self.len.saturating_add(bytes.len());
+        if end > Self::LIMIT {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        if end > self.buffer.len() {
+            let mut larger = memmap2::MmapMut::map_anon(end.next_power_of_two().min(Self::LIMIT))?;
+            larger[..self.len].copy_from_slice(self.bytes());
+            self.buffer = larger;
+        }
+        self.buffer[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 impl Mirror {
     const LIMIT: usize = 12 << 20;
     const CLOSE: &[u8] = b"\n  ]\n}";
@@ -131,7 +152,10 @@ impl Mirror {
     // Unmap at turn end rather than leaving a large allocation on a worker heap.
     fn new() -> Option<Self> {
         Some(Self {
-            buffer: memmap2::MmapMut::map_anon(Self::LIMIT).ok()?,
+            // Windows commits the whole section up front. Start small and
+            // grow geometrically there; Unix only faults the pages we write.
+            buffer: memmap2::MmapMut::map_anon(if cfg!(windows) { 64 << 10 } else { Self::LIMIT })
+                .ok()?,
             len: 0,
             through: 0,
             hash: Sha256::new(),
@@ -150,6 +174,9 @@ impl Mirror {
 
     fn append(mut self, items: &[Value]) -> Option<Self> {
         const OPEN: &[u8] = b"{\n  \"items\": [";
+        if self.through == items.len() && self.len != 0 {
+            return Some(self);
+        }
         if self.through >= items.len() {
             return None;
         }
@@ -157,9 +184,8 @@ impl Mirror {
         // Encode just the tail at the original nesting depth. Any framing
         // change or overflow falls back to the ordinary streaming serializer.
         let tail = Items(&items[self.through..], &[]);
-        let mut out = &mut self.buffer[start..];
-        encode(&mut out, tail).ok()?;
-        self.len = Self::LIMIT - out.len();
+        self.len = start;
+        encode(&mut self, tail).ok()?;
         self.buffer[start..self.len].strip_prefix(OPEN)?;
         if start != 0 {
             self.buffer[start] = b',';
@@ -282,5 +308,26 @@ fn mirror_checks_both_ends_and_eof() -> Result<()> {
         std::fs::write(file.path(), &bytes)?;
         assert!(changed(file.path(), Some(mirror.digest()), Some(&mirror))? == Some(bytes));
     }
+    Ok(())
+}
+
+#[test]
+fn small_mirror_grows_and_reuses_an_unchanged_prefix() -> Result<()> {
+    let mut m = Mirror::new().expect("memory map");
+    if cfg!(windows) {
+        assert_eq!(m.buffer.len(), 64 << 10);
+    }
+    // Exercise growth on Unix CI too.
+    m.buffer = memmap2::MmapMut::map_anon(64 << 10)?;
+    let items = [
+        serde_json::json!({"text":"small"}),
+        serde_json::json!({"text":"z".repeat(160_000)}),
+    ];
+    let small = m.append(&items[..1]).expect("small");
+    let grown = small.append(&items).expect("grown");
+    let same = grown.append(&items).expect("no-op save");
+    let expected = serde_json::to_vec_pretty(&serde_json::json!({"items":items}))?;
+    assert!(same.bytes() == expected);
+    assert_eq!(same.digest(), Fingerprint::from(Sha256::digest(expected)));
     Ok(())
 }

@@ -80,7 +80,9 @@ fn matching<'a>(
 pub(crate) fn active_under(home: &Path, root: &Path) -> Result<Vec<String>> {
     let mut ids = vec![];
     for m in matching(home, None, "")? {
-        if m.active_under(home, root) {
+        if m.active_under(home, root, || {
+            super::undo::resolved(&m.cwd).is_ok_and(|p| p.starts_with(root))
+        }) {
             ids.push(m.id);
         }
     }
@@ -155,9 +157,13 @@ pub fn browse(home: &Path, cwd: Option<&Path>) -> Result<Vec<Meta>> {
 }
 
 impl Meta {
-    pub(crate) fn active_under(&self, home: &Path, root: &Path) -> bool {
-        (self.cwd.starts_with(root)
-            || super::undo::resolved(&self.cwd).is_ok_and(|p| p.starts_with(root)))
+    pub(crate) fn active_under(
+        &self,
+        home: &Path,
+        root: &Path,
+        alias: impl FnOnce() -> bool,
+    ) -> bool {
+        (self.cwd.starts_with(root) || alias())
             && crate::lock(&home.join("sessions").join(&self.id).join("session.lock")).is_err()
     }
 

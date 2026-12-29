@@ -436,6 +436,10 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn release_tool_cache(&mut self) {
+        self.transcript.cache = None;
+    }
+
     pub(crate) async fn save_before_tools(&mut self) -> Result<()> {
         self.save_state(Save::BeforeTools).await
     }

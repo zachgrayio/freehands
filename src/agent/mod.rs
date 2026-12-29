@@ -570,7 +570,18 @@ impl<R: shell::Runner> Agent<R> {
         turn.cancel = c.cancel.child_token();
         let _guard = turn.cancel.clone().drop_guard();
         let mut solo = None;
-        let r = Box::pin(self.run(text, images, &turn, &mut solo)).await;
+        // The caller may drop this future while keeping the session open.
+        // Release the anonymous mapping even if interrupt() never runs.
+        struct Running<'a, R>(&'a mut Agent<R>);
+        impl<R> Drop for Running<'_, R> {
+            fn drop(&mut self) {
+                self.0.session.release_tool_cache();
+            }
+        }
+        let r = {
+            let active = Running(self);
+            Box::pin(active.0.run(text, images, &turn, &mut solo)).await
+        };
         let cleanup = self.runner.finish_turn().await;
         // As with a frontend-owned checkpoint, finalize even on cancellation,
         // after managed writers have stopped, before reporting an error.
