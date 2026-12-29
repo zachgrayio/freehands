@@ -433,3 +433,19 @@ test "cold multiline code keeps its classic summary and restores the exact highl
         assert f.cells[0].source_style is .None && f.cells[0].code == "echo first\n"
     }
 }
+
+test "branch watch tolerates drained queues and overflow but rejects lost roots and partial records" {
+    let data = [0u8; 48]
+    assert branch_watch_live(data[0..0])
+    std.bytes.store_u32_le_slice(mut data, 4, 0x4000)
+    std.bytes.store_u32_le_slice(mut data, 16+4, 0x80)
+    std.bytes.store_u32_le_slice(mut data, 16+12, 16)
+    assert branch_watch_live(data)
+    assert !branch_watch_live(data[0..47]) && !branch_watch_live(data[0..17])
+    std.bytes.store_u32_le_slice(mut data, 16+12, 0xffffffff)
+    assert !branch_watch_live(data)
+    for mask in [0x400u32,0x800,0x2000,0x8000] {
+        std.bytes.store_u32_le_slice(mut data, 4, mask)
+        assert !branch_watch_live(data[0..16])
+    }
+}

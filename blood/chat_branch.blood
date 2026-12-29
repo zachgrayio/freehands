@@ -44,13 +44,13 @@ priv fn poll_branch(t: BranchTask) needs { std.sys.Fs, std.sys.Clock } {
 /// signal together. Changes are hints only: read HEAD again after attaching
 /// and after every batch, including overflow. No timer on an idle checkout.
 priv fn linux_branch(t: BranchTask, mut poll: std.sys.Poller) needs { std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let handles = std.sys.pal_watch_linux_open()?
-    defer std.sys.pal_watch_linux_close(handles.ifd, handles.ep)
+    let ifd = std.sys.pal_watch_linux_open_inotify()?
+    defer std.sys.pal_watch_linux_close(ifd, -1)
     // CLOSE_WRITE, MOVED_FROM/TO, CREATE, DELETE, DELETE_SELF, MOVE_SELF,
     // ONLYDIR and DONT_FOLLOW. Git usually replaces HEAD by rename.
     let mask = 0x8u32 | 0xfc0u32 | 0x03000000u32
-    if std.sys.pal_watch_linux_add_watch(handles.ifd, t.repo.git_dir, mask) < 0 { fail std.sys.io(.Invalid, t.repo.git_dir) }
-    std.sys.Poll.register(mut poll, handles.ifd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    if std.sys.pal_watch_linux_add_watch(ifd, t.repo.git_dir, mask) < 0 { fail std.sys.io(.Invalid, t.repo.git_dir) }
+    std.sys.Poll.register(mut poll, ifd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     let data = [0u8; 4096]
     let sent: Option<str> = .None
@@ -67,15 +67,29 @@ priv fn linux_branch(t: BranchTask, mut poll: std.sys.Poller) needs { std.sys.Fs
             }
         }
         if std.sys.Poll.wait(mut poll, mut events, .None)? == 0 || t.stop.is_closed() { continue }
-        let n = std.sys.pal_watch_linux_read(handles.ifd, mut data)
-        if n <= 0 { fail std.sys.io(.Invalid, t.repo.git_dir) }
-        // An unmounted, renamed or deleted root needs the polling fallback.
-        let at = 0u64
-        while at + 16 <= n.to_u64() {
-            if std.bytes.load_u32_le(data, at+4) & 0xac00 != 0 { fail std.sys.io(.Invalid, t.repo.git_dir) }
-            at += 16 + std.bytes.load_u32_le(data, at+12).to_u64()
+        for ev in events {
+            if ev.token.raw != 1 { continue }
+            if ev.error || ev.hangup { fail std.sys.io(.Invalid, t.repo.git_dir) }
+            if !ev.readable { continue }
+            let n = std.sys.pal_watch_linux_read(ifd, mut data)
+            // Stale readiness is harmless. The next wait still covers HEAD and cancellation.
+            if n < 0 || !branch_watch_live(data[0..n.to_u64()]) { fail std.sys.io(.Invalid, t.repo.git_dir) }
         }
     }
+}
+
+/// IN_UNMOUNT, IN_IGNORED, IN_DELETE_SELF and IN_MOVE_SELF lose the root.
+/// IN_Q_OVERFLOW only needs a fresh HEAD read, like a normal notification.
+priv fn branch_watch_live(data: [u8]) -> bool {
+    let at = 0u64
+    while at < data.len() {
+        let left = data.len() - at
+        if left < 16 || std.bytes.load_u32_le(data, at+4) & 0xac00 != 0 { return false }
+        let step = 16 + std.bytes.load_u32_le(data, at+12).to_u64()
+        if step > left { return false }
+        at += step
+    }
+    true
 }
 
 priv fn listen_branch(move t: BranchTask) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Poll } {
