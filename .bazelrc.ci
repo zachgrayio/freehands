@@ -17,3 +17,6 @@ build:ci_linux --repository_cache=/cache/bkcache/bazel/repos
 build:ci_macos --repository_cache=/Users/Shared/freehands-repos
 # No shared repository mount on Windows. Limit progress during LLVM builds.
 common:ci_windows --show_progress_rate_limit=60
+# The two host suites each fan out into real ConPTY sessions and subprocesses.
+# Leave room for their internal parallelism and native compiler test workers.
+test:ci_windows --local_test_jobs=2
