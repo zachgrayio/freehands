@@ -155,7 +155,7 @@ priv fn exec_turn(login: Vec<(str,str)>, o: ExecOptions, policy: ModelPolicy, bu
     defer close_jobs(move jobs)
     close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut peer, Peering {})))
     defer close_peer(std.mem.replace(mut peer, std.mem.replace(mut jobs.peering, Peering {})))
-    if snapshots(r, jobs.env) is .Some(repo) { jobs.checkpoint = (try start_checkpoint(move repo, r, o.prompt)).ok() }
+    if o.peer { arm_snapshot(mut jobs, r, o.prompt, false) }
     if o.peer && jobs.checkpoint is .None {
         let reason = if setting_on(std.sys.Env.var("FREEHANDS_NO_SNAPSHOTS") ?? "") { "FREEHANDS_NO_SNAPSHOTS" } else { "cannot capture workspace" }
         std.sys.Stdio.eprintln("Warning: snapshots unavailable: $reason. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected.")
@@ -207,6 +207,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     let recovered = false
     let empty_count = 0u64
     let retries = RetryBudget {}
+    let checkpoint_pending = jobs.editor is .None && !o.peer
     let calls: u64 = 0
     while steps < o.max_turns {
         let results_only = socket_state.steer is .Some(_)
@@ -313,6 +314,18 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
         let pending_calls: Vec<Dispatch> = []
         let results: Vec<Option<TimedOutcome>> = []
         for call in accepted.calls { pending_calls.push(arguments(modes, call)); results.push(.None) }
+        // Only solo exec defers. Pure text, invalid requests and help cannot
+        // write. Take one baseline before *any* worker, including a parallel
+        // inspect batch: declarations alone never guarantee a read-only cell.
+        if checkpoint_pending {
+            for planned in pending_calls {
+                if planned is .Run { .. } {
+                    arm_snapshot(mut jobs,r,o.prompt,false)
+                    checkpoint_pending = false
+                    break
+                }
+            }
+        }
         let limit = o.parallel_reads ?? 4
         let chars = 0u64
         let first = 0u64

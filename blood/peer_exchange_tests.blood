@@ -31,6 +31,32 @@ test "stale introductions cannot establish a baseline or advance past a lost sam
     assert accept_sample(mut item, a, a, 4, e) is .None && item.notes.len() == 1
 }
 
+test "a repaired plan cannot regress when status or directed notes are still queued" {
+    let me = repeated(1)
+    let other = repeated(2)
+    let member = Member { session: other, instance: other, membership: .Active }
+    let remote = Published { instance: other, seq: 2, incomplete: true }
+    let e = Envelope { workspace: repeated(3), session: other, instance: other, seq: 7,
+        kind: .ContextRes { request: me, target: me, epoch: 1, generation: 0, latest_seq: 7,
+            snapshot: Snapshot { outbox_md: .Some("approved") }, active_paths: [], notes: [], excerpts: [] } }
+    assert refreshed(mut remote,me,member,e)
+    e.seq = 4
+    e.kind = .Status { snapshot: Snapshot { outbox_md: .Some("draft") } }
+    let _ = accept_sample(mut remote,me,me,1,e)
+    assert remote.info.outbox_md == .Some("approved") && !remote.incomplete
+    e.seq = 6
+    e.kind = .Note { to: .Some(me), text: "queued" }
+    let _ = accept_sample(mut remote,me,me,1,e)
+    assert remote.notes == ["queued"] && !remote.incomplete
+    e.seq = 8
+    e.kind = .Status { snapshot: Snapshot { phase: "thinking" } }
+    let _ = accept_sample(mut remote,me,me,1,e)
+    assert !remote.incomplete && remote.info.outbox_md == .Some("approved") && remote.info.phase == "thinking"
+    e.seq = 10
+    let _ = accept_sample(mut remote,me,me,1,e)
+    assert remote.incomplete && remote.info.outbox_md is .None
+}
+
 priv fn exchange_home() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.os.Errno, std.sys.IoError } {
     if !(std.os.target() is .Windows) { return std.os.physical_path(fixture_home()?)? }
     // Exercise the short socket path with the original Rust command too.

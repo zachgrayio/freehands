@@ -24,7 +24,7 @@ priv fn compare_workspace(mut e: Dispatcher, mut s: Chat, arg: str) needs {
 priv fn git_changes(cwd: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("git")
     cmd.cwd = cwd.clone()
-    cmd.args = ["-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "HEAD"]
+    cmd.args = ["-c", "core.fsmonitor=", "diff", "--no-ext-diff", "--no-textconv", "HEAD"]
     cmd.timeout_ns = 20_000_000_000
     let out = std.sys.run_bytes(cmd, 64 << 20)?
     if out.timed_out { fail provider_error("Git diff timed out") }

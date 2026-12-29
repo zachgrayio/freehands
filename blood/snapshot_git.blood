@@ -88,7 +88,9 @@ priv fn snapshot_git(s: Snapshots, args: Vec<str>, private: bool = true) -> str 
     cmd.cwd = s.root.clone()
     cmd.timeout_ns = 30_000_000_000
     cmd.env = .Some(s.env.clone())
-    for opt in ["core.fsmonitor=false", "core.quotePath=false", "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=",
+    // Before Git 2.36, "false" names an executable hook (two spawns per
+    // index read). An empty value disables the hook on both generations.
+    for opt in ["core.fsmonitor=", "core.quotePath=false", "filter.lfs.smudge=", "filter.lfs.clean=", "filter.lfs.process=",
         "filter.lfs.required=false", "core.hooksPath=/dev/null", "user.name=freehands", "user.email=freehands@localhost",
         "commit.gpgsign=false", "maintenance.auto=false"] {
         cmd.args.push("-c")

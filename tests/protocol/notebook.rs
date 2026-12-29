@@ -2347,6 +2347,19 @@ async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result
 /// Solo exec uses the same one-ticket protocol as peer stress, but does not
 /// create a roster. Verify the session.lock directly, including failed turns.
 #[tokio::test]
+async fn solo_text_exec_does_not_snapshot_the_workspace() -> Result<()> {
+    let (_root, home, mut child, mut ws) =
+        start_exec("bash", tempfile::tempdir()?, false, &[]).await?;
+    send(&mut ws, done("finish", say("no tools"))).await;
+    ensure!(child.wait().await?.success());
+    ensure!(
+        !home.path().join("snapshots").exists(),
+        "text-only answer scanned the workspace"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure() -> Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

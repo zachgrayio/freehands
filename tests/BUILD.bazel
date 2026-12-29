@@ -73,6 +73,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::peered_exec_invalidates_only_observed_paths",
         "notebook::sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof",
         "notebook::jobs::peered_bash_drains_detached_writers_before_returning",
+        "notebook::solo_text_exec_does_not_snapshot_the_workspace",
         "notebook::solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure",
         "notebook::exec_inspections_overlap_without_resetting_the_live_notebook",
         "notebook::peered_inspections_share_one_workspace_grant",
