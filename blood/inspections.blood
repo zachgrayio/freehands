@@ -114,7 +114,7 @@ priv fn run_inspections(pending: Vec<Dispatch>, first: u64, end: u64, commands: 
     finish_cell(mut jobs, capture, false)?
     if outcome is .Err(e) { fail e }
     if !capture.observed.is_empty() && jobs.editor is .Some(u) && u.console {
-        emit_live(u, .Line { text: read_wave_notice(capture.observed) })?
+        emit_live(u, .Diagnostic { text: read_wave_notice(capture.observed) })?
     }
     (.None, capture.patch)
 }

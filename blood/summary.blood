@@ -143,7 +143,7 @@ priv fn compact_local(pool: PlanPool, endpoint: ApiEndpoint, budget: EditorBudge
     }
     let _ = apply_edits(r.dir, mut prefix)?
     event_row(r.dir, "compaction_failed", "{\"reason\":\"$reason\",\"error\":\"$failure\"}")?
-    if jobs.editor is .Some(u) && u.console { emit_live(u, .Line { text: "Context not compacted: $failure" })? }
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Diagnostic { text: "Context not compacted: $failure" })? }
     save_meta(r, usage)?
     false
 }

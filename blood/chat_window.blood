@@ -91,7 +91,7 @@ priv fn desktop_runtime() -> tui.Runtime<TurnEvent> {
 }
 
 priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut rt: tui.Runtime<TurnEvent>,
-    mut rail: tui.Runtime<TurnEvent>, mut desk: WindowDesk, now: u64) needs { ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    mut rail: tui.Runtime<TurnEvent>, mut desk: WindowDesk, now: u64) needs { WarningLog, ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
     // Native text runs are ellipsized if even a fractional point too narrow.
     // Use a multi-glyph measurement to account for the host font and DPI.
     if w.advance == 0.0 {
@@ -541,12 +541,17 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
     window_dispatch(sh, mut d, move event, b"", w.rail)
 }
 
-priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs {
+priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs { OutputSys,
     terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
+    let capture = start_capture()?
+    defer stop_capture(move capture)
     let sh = open_window()?
     defer sh.close()
+    WarningLog.watch(.Some(.Desktop(sh.waker())))
+    defer WarningLog.watch(.None)
+    let revision = 0u64
     let nav = WindowNav { catalog: WindowCatalog { roots: [launch.clone()] } }
     let d = WindowDesk { defaults, launch: launch.clone(), tabs: Vec.new_linear<WindowTab>(), nav }
     defer close_desk(move d)
@@ -565,7 +570,9 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
     let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     loop {
         let (dirty, more) = desk_drain(mut d)
-        if dirty { rt.mark_dirty() }
+        let latest = WarningLog.revision()
+        if dirty || latest != revision { rt.mark_dirty() }
+        revision = latest
         let now = std.sys.Clock.now()
         let due = rt.view.redraw_deadline()
         if rt.is_dirty() || due != 0 && now >= due { window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, now) }

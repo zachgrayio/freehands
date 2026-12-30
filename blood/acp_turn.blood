@@ -98,7 +98,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         finish_notebooks(mut lane.books, defaults.modes)
         let stopped = stopping(jobs)
         if jobs.checkpoint.take() is .Some(turn) {
-            if (try finish_checkpoint(move turn)) is .Err(err) { let _ = output.send(.Line { text: "Snapshots: ${err.path}" }) }
+            if (try finish_checkpoint(move turn)) is .Err(err) { let _ = output.send(.Diagnostic { text: "Snapshots: ${err.path}" }) }
         }
         return_peer(mut lane, mut jobs)
         close_jobs(move jobs)
@@ -147,17 +147,17 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
                     for update in result.updates {
                         let row = DisplayRow { role: "git_update", text: std.json.encode(update), ts: now_ms() / 1000 }
                         if (try append_row(lane.record, row)) is .Err(_) {
-                            let _ = output.send(.Line { text: "Snapshots: could not save Git changes" })
+                            let _ = output.send(.Diagnostic { text: "Snapshots: could not save Git changes" })
                         }
                     }
                     updates = result.updates
                 }
                 if console && !result.patch.text.is_empty() {
                     if (try save_diff(lane.record, result.patch, "Turn edits", false, "diff")) is .Ok(_) { patch = result.patch }
-                    else { let _ = output.send(.Line { text: "Snapshots: could not save turn edits" }) }
+                    else { let _ = output.send(.Diagnostic { text: "Snapshots: could not save turn edits" }) }
                 } else if defaults.notices { file_notice(output, lane.record.meta.id, "External changes to", result.external) }
             }
-            .Err(err) => { if console { let _ = output.send(.Line { text: "Snapshots: ${err.path}" }) } }
+            .Err(err) => { if console { let _ = output.send(.Diagnostic { text: "Snapshots: ${err.path}" }) } }
         }
     }
     if lane.socket is .None { lane.socket_state = SocketState {} }

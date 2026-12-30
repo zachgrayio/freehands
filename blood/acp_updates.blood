@@ -15,6 +15,7 @@ priv enum TurnEvent {
     Workspace { id: str, text: str },
     Inline { title: str, patch: InlineDiff },
     Line { text: str },
+    Diagnostic { text: str },
     Steering { live: bool, notice: str },
     Steered { text: str },
     Text { text: str, thought: bool },

@@ -158,6 +158,6 @@ priv fn await_snapshot(mut jobs: Jobs) {
 priv fn warn_snapshot(jobs: Jobs) {
     if jobs.editor is .Some(u) && u.console {
         let text = "Snapshots unavailable. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected."
-        let _ = try emit_live(u, .Line { text })
+        let _ = try emit_live(u, .Diagnostic { text })
     }
 }

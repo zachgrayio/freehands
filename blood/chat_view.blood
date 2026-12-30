@@ -20,7 +20,15 @@ priv fn receive_cell(mut s: Chat, move result: SheetResult) {
     }
 }
 
-priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+/// Keep locally generated errors and warnings visible after their inline
+/// notice scrolls away. Never mirror a conversation, notebook or tool payload.
+priv fn chat_diagnostic(mut s: Chat, text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    end_stream(mut s.feed)
+    feed_push(mut s.feed, text)
+}
+
+priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     match move msg {
@@ -49,7 +57,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
                     s.models = models
                     if s.menu.models { suggest_prompt(e, mut s) }
                 }
-                .Err(err) => feed_push(mut s.feed, "Cannot load models: ${single(err.path)}")
+                .Err(err) => chat_diagnostic(mut s, "Cannot load models: ${single(err.path)}")
             }
         }
         .Branch { cwd, label } => {
@@ -62,6 +70,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             for item in move patches { s.deferred.push(move item) }
             if s.started is .None { flush_peer_changes(e, mut s) }
         }
+        .Diagnostic { text } => chat_diagnostic(mut s, text)
         .Line { text } => { end_stream(mut s.feed); feed_push(mut s.feed, text) }
         .Steering { live, notice } => { s.live = live; s.notice = notice }
         .Steered { text } => { end_stream(mut s.feed); feed_prompt(mut s.feed, text); s.notice = "" }
@@ -112,7 +121,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             s.notice = ""
             match move result {
                 .Ok(text) => show_comparison(mut s.feed, text)
-                .Err(e) => feed_push(mut s.feed, " ! Error: ${single(e.path)}")
+                .Err(e) => chat_diagnostic(mut s, " ! Error: ${single(e.path)}")
             }
         }
         .Checked { id, status } => {
@@ -137,6 +146,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             for update in updates { feed_git(mut s.feed, update) }
             if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions) }
+            if !stopped && !error.is_empty() { std.sys.Stdio.eprintln(error) }
             let failed = stopped || !error.is_empty()
             s.outcome = if stopped || direct is .Some(_) { .Idle } else if failed { .Error } else { .Done }
             let tenths = (std.sys.Clock.now().saturating_sub(s.started ?? 0)+50_000_000) / 100_000_000
@@ -197,7 +207,10 @@ priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
     }
 }
 
-priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { WarningLog, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    let revision = WarningLog.revision()
+    if s.warnings && revision != s.diagnostics.revision { s.diagnostics.log = WarningLog.text() }
+    s.diagnostics.revision = revision
     if s.armed > v.now() { v.request_redraw_at(s.armed) }
     else if s.notice == "Press Ctrl+C again to quit" { s.notice = "" }
     s.feed.gallery.visible_frame = false

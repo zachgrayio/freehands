@@ -115,10 +115,18 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         assert window_input(sh, mut w, mut scene, mut d, x) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         std.sys.Stdio.eprintln("editor warning")
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        assert window_row(rt.grid, rt.rows.to_u64()-3).contains("F5 warnings")
         let f5 = terminal.Event.Key { kind: terminal.KEY_PRESS, code: terminal.KEY_F1 + 4, mods: 0 }
         assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
         window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
         assert window_row(rt.grid, 1).contains("editor warning")
+        let tab = d.tabs.pop_linear()?
+        let _ = chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, .Line { text: "not a warning" })
+        let _ = chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, .Diagnostic { text: "new warning" })
+        d.tabs.push_linear(move tab)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 3)
+        assert window_row(rt.grid, 2).contains("new warning") && !WarningLog.text().contains("not a warning")
         assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
         // Check every label, then switch pages at their painted locations. This test

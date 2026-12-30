@@ -17,7 +17,7 @@ test "F5 scrolls and copies without committing the draft or attaching private di
 }
 
 test "interactive stdout and stderr share a 32 KiB tail without changing parent streams" {
-    provide { UiOutput } {
+    provide { terminal.TermWakeSys, ui.WindowWakeSys, UiOutput } {
         let large = ""
         for _ in 0..32769u64 { large.push("x") }
         std.sys.Stdio.write_out(large)?
@@ -26,5 +26,38 @@ test "interactive stdout and stderr share a 32 KiB tail without changing parent 
         let report = WarningLog.text()
         assert report.len == 32768 && report.ends_with("hidden out\nhidden err\n")
     }
-    provide { UiOutput } { assert WarningLog.text().is_empty() }
+    provide { terminal.TermWakeSys, ui.WindowWakeSys, UiOutput } { assert WarningLog.text().is_empty() }
+}
+
+// Nested redirects let us verify actual restoration without printing into the
+// test runner. Write through both native fds and the system layer (Win32 on
+// Windows), not UiOutput. Keep a writer open through teardown like a child.
+test "native F5 drain handles a flood, restores both streams and never waits for inherited writers" {
+    provide { terminal.TermWakeSys, ui.WindowWakeSys, std.sys.Threads.Live, std.os.Libc, OutputSys, UiOutput } {
+        let outer = start_capture()?
+        let report = {
+            defer stop_capture(move outer)
+            provide { UiOutput } {
+                let inner = start_capture()?
+                let held = saved_output(2) ?? -1i32
+                defer close_output(held)
+                let ok = {
+                    defer stop_capture(move inner)
+                    let large = [0x61u8; 4096]
+                    let wrote = true
+                    for _ in 0..65u64 { if !write_output(2,large) { wrote = false } }
+                    let direct = write_output(1,b"native out\n") && write_output(2,b"native err\n")
+                    let system = provide { std.sys.SystemStdio } {
+                        (try std.sys.Stdio.write_out(b"system out\n")).is_ok() && (try std.sys.Stdio.write_err_bytes(b"system err\n")).is_ok()
+                    }
+                    held >= 0 && wrote && direct && system
+                }
+                let text = WarningLog.text()
+                let restored = write_output(1,b"out restored\n") && write_output(2,b"err restored\n")
+                ok && restored && text.len == 32768 && text.ends_with("native out\nnative err\nsystem out\nsystem err\n")
+            }
+        }
+        assert report
+        assert WarningLog.text() == "out restored\nerr restored\n"
+    }
 }

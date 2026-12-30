@@ -100,7 +100,7 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>, show_
     let cost = meter_cost(s.meter,show_cost)
     let suffix_width = suffix.len()+std.text.str_width(cost)
     let key_width = std.text.str_width(keys)
-    let warnings = s.notice != "Press Ctrl+C again to quit" && (provider_warnings || !s.diagnostics.log.is_empty())
+    let warnings = s.notice != "Press Ctrl+C again to quit" && (provider_warnings || s.diagnostics.revision != 0)
     let badge = if warnings { "  F5 warnings" } else { "" }
     let model = if s.notice == "Press Ctrl+C again to quit" { s.notice.clone() } else if s.feed.scroll != 0 { "↓ Ctrl+End · latest" } else { model_badge(s.model) }
     let label = if s.api { "API-managed context 🧠" } else { "self-managed context 🧠" }

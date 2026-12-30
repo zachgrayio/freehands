@@ -66,7 +66,7 @@ priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
     out
 }
 
-priv fn run(o: Options, home: str) -> u8 needs { WarningLog, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys,
+priv fn run(o: Options, home: str) -> u8 needs { OutputSys, WarningLog, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys,
     std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys,
 } fails { std.sys.IoError } {

@@ -127,7 +127,7 @@ priv fn chat_selection(options: Options, home: str) -> Option<Meta> needs { std.
     .Some(row.clone())
 }
 
-priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
 } fails { std.sys.IoError } {
     let d = e.defaults
@@ -200,7 +200,7 @@ priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { freehan
     }
     if lane.peering.client is .Some(_) { attach_notices(mut lane, e.output, move watch, true) }
     else { std.sync.Channel.release(move watch) }
-    if !warning.is_empty() { feed_push(mut s.feed, warning) }
+    if !warning.is_empty() { chat_diagnostic(mut s, warning) }
     // The context inspector and every turn use the same registered prompt.
     // A route is scoped to one console session; refresh paths on resume.
     let prompt = solo_prompt(d.modes, lane.record.dir, notebook_env(d.login), lane.record.meta.mode, lane.peering.client is .None) ?? {
@@ -637,7 +637,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         if ctrl && code == 113 { return .Quit }
         if kind == terminal.KEY_PRESS && code == terminal.KEY_F1 + 4 && !s.sid.is_empty() && s.pending is .None {
             s.diagnostics.log = WarningLog.text()
-            s.warnings = !s.diagnostics.log.is_empty() || !e.defaults.modes.warnings.is_empty()
+            s.warnings = true
             return .Redraw
         }
         if ctrl && (code == 99 || code == 67 || code == 3) {
@@ -811,21 +811,27 @@ priv fn prepare_panel(mut p: ChatPanel) needs { std.sys.Threads, std.sys.Clock, 
     if p.app.chat.picker is .None { prepare_chat(mut p.app.editor, mut p.app.chat, p.app.editor.defaults.modes.clone(), .Startup)? }
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { WarningLog, ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { OutputSys, WarningLog, ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {
     let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
     let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout.clone() ?? here.clone() }
     let home = defaults.home.clone()
-    let config = tui.RunConfig { title: "Freehands" }
-    let term = std.sys.Env.var("TERM") ?? ""
-    let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && term.starts_with("screen")
-    let report = !screen && term != "linux" && term != "dumb"
-    let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
-    let wake = terminal.WakeChannel.open()
-    defer terminal.WakeChannel.close(move wake)
     let (status, sid, final_cwd) = {
+        let capture = start_capture()?
+        defer stop_capture(move capture)
+        let output = capture.out
+        let handle = if std.os.target() is .Windows { OutputSys.handle(output) } else { 0u64 }
+        let config = tui.RunConfig { title: "Freehands", output_fd: output, windows_output: handle, redraw_on_wake: true }
+        let term = std.sys.Env.var("TERM") ?? ""
+        let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && term.starts_with("screen")
+        let report = !screen && term != "linux" && term != "dumb"
+        let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        WarningLog.watch(.Some(.Terminal(wake.waker())))
+        defer WarningLog.watch(.None)
         let panel = start_panel(move defaults, cwd, resume, picker, fork, .Terminal(wake.waker()))?
         defer close_panel(move panel)
         rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
@@ -840,13 +846,13 @@ priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bo
             { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
             { mut state, ev, rx =>
                 let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
-                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text)) }
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text,output)) }
                 action
             },
             { mut state, mut grid =>
                 completed_draw(mut state.chat.paints, std.sys.Clock.now())
                 paint_drag(mut state.chat, mut grid, depth)
-                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text)); true } else { false }
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text,output)); true } else { false }
             },
             { mut state, mut grid, caps, form, mut out, closing =>
                 if caps.kitty_keyboard_queried && caps.kitty_keyboard { state.chat.modified_enter = true }

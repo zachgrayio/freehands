@@ -43,13 +43,13 @@ priv fn end_copy(mut f: ChatFeed) {
     f.scroll = 0
 }
 
-priv fn clipboard_error(text: str) -> Option<str> needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs } {
+priv fn clipboard_error(text: str, output: i32) -> Option<str> needs { OutputSys, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs } {
     if native_copy(text) { return .None }
     let caps = terminal.caps_from_env()
     if !caps.can_write_clipboard() { return .Some("Clipboard unavailable: no local clipboard or OSC 52 support") }
     let seq = terminal.clip_seq_for(text, caps.mux)
     if seq.is_empty() { return .Some("Clipboard unavailable: message too long") }
-    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(seq) ?? return .Some("Clipboard unavailable: write failed") }
+    if !write_output(output,seq) { return .Some("Clipboard unavailable: write failed") }
     .None
 }
 

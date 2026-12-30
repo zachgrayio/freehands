@@ -6,6 +6,7 @@ priv const NEW_ISSUE: str = "https://github.com/zachgrayio/freehands/issues/new"
 
 priv struct WarningView {
     priv offset: u64 = 0
+    priv revision: u64 = 0
     priv log: str = ""
 }
 
@@ -22,7 +23,7 @@ priv fn warning_report(log: str, providers: Vec<str>) -> str {
 
 priv fn warning_labels(width: u64, providers: bool, top: bool) -> (str, str) {
     let label = if top {
-        if width >= 55 && !providers { " Warnings · Blood stdout / stderr " } else { " Warnings " }
+        if width >= 50 && !providers { " Warnings · stdout / stderr " } else { " Warnings " }
     } else if width >= 56 { " ↑↓ scroll · End latest · F5/Esc close " } else if width >= 28 { " Esc close " } else { "" }
     let button = if !top { " Submit Issue " } else if width >= 32 { " Copy to clipboard " } else { " Copy " }
     (label.clone(), if std.text.str_width(label) + button.len + 2 <= width { button.clone() } else { "" })
@@ -64,6 +65,7 @@ priv fn draw_warnings(mut d: WarningView, providers: Vec<str>, t: tui.Theme, mut
     let page = v.height().to_u64().saturating_sub(2)
     let lines: Vec<str> = []
     let text = warning_report(d.log, providers)
+    if text.is_empty() { text.push("No warnings yet.") }
     chat_tail(text.replace("\t", "    "), std.num.max(1u64, width), mut lines)
     let last = lines.len().saturating_sub(page)
     d.offset = std.num.min(d.offset, last)
@@ -84,32 +86,58 @@ priv fn draw_warnings(mut d: WarningView, providers: Vec<str>, t: tui.Theme, mut
     }
 }
 
-/// Share one bounded output stream between all tabs on the UI thread.
-/// Do not replace OS descriptors: the terminal renderer, clipboard and
-/// worker protocols need to keep their original streams. Headless commands
-/// never install this layer.
+/// One process-wide tail. A revision suffices for the badge; only materialize
+/// the lossy UTF-8 view when a user actually opens or updates the report.
+priv struct WarningTail {
+    priv data: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv revision: u64 = 0
+    priv wake: Option<ChatWake> = .None
+    priv pending: bool = false
+}
+
 priv shareable service WarningLog {
     fn text() -> str
+    fn revision() -> u64
+    fn share() -> std.sync.Shared<std.sync.Mutex<WarningTail>>
+    fn watch(wake: Option<ChatWake>)
 }
 
 priv layer NoUiOutput: WarningLog {
     fn text() -> str { "" }
+    fn revision() -> u64 { 0 }
+    fn share() -> std.sync.Shared<std.sync.Mutex<WarningTail>> { std.sync.Shared.new_mutex<WarningTail>(WarningTail {}) }
+    fn watch(_wake: Option<ChatWake>) {}
 }
 
-priv fn append_warning(log: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>>, bytes: [u8]) {
+priv fn append_warning(log: std.sync.Shared<std.sync.Mutex<WarningTail>>, bytes: [u8]) needs { terminal.TermWakeSys, ui.WindowWakeSys } {
+    if bytes.is_empty() { return }
     let limit = 32768u64
-    std.sync.Shared.with_mutex<std.bytes.Bytes, ()>(log, |mut b: std.bytes.Bytes| {
+    std.sync.Shared.with_mutex<WarningTail, ()>(log, |mut t: WarningTail| {
         let size = std.num.min(bytes.len(), limit)
-        b.consume((b.len() + size).saturating_sub(limit))
-        b.push_bytes(bytes[bytes.len()-size..bytes.len()])
+        t.data.consume((t.data.len() + size).saturating_sub(limit))
+        t.data.push_bytes(bytes[bytes.len()-size..bytes.len()])
+        t.revision += 1
+        // Coalesce bursts. Unregistration takes the same lock before the
+        // renderer closes, so a borrowed window handle cannot outlive it.
+        if !t.pending && t.wake is .Some(w) {
+            t.pending = true
+            match w { .Desktop(view) => { let _ = view.wake() }, .Terminal(term) => { let _ = term.wake() } }
+        }
     })
 }
 
-priv layer UiOutput: std.sys.Stdio, WarningLog {
-    let log: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+priv layer UiOutput: std.sys.Stdio, WarningLog needs { terminal.TermWakeSys, ui.WindowWakeSys } {
+    let log: std.sync.Shared<std.sync.Mutex<WarningTail>> = std.sync.Shared.new_mutex<WarningTail>(WarningTail {})
     fn text() -> str {
-        std.sync.Shared.with_mutex<std.bytes.Bytes, str>(log, |mut b: std.bytes.Bytes| std.text.from_utf8_lossy(b.view_of()))
+        std.sync.Shared.with_mutex<WarningTail, str>(log, |mut t: WarningTail| std.text.from_utf8_lossy(t.data.view_of()))
     }
+    fn revision() -> u64 {
+        std.sync.Shared.with_mutex<WarningTail, u64>(log, |mut t: WarningTail| { t.pending = false; t.revision })
+    }
+    fn watch(wake: Option<ChatWake>) {
+        std.sync.Shared.with_mutex<WarningTail, ()>(log, |mut t: WarningTail| { t.wake = wake; t.pending = false })
+    }
+    fn share() -> std.sync.Shared<std.sync.Mutex<WarningTail>> { log.share() }
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Invalid, "Interactive input belongs to the renderer") }
     fn write_out(bytes: [u8]) fails { std.sys.IoError } { append_warning(log, bytes) }
     fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { append_warning(log, bytes) }

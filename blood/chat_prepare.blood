@@ -45,7 +45,7 @@ priv fn preparation_error(mut s: Chat, message: str) {
 
 priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move modes: Route) needs {
     freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock,
-    std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+    std.sys.Stdio, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
     modes.interactive = true
     match move action {
@@ -82,7 +82,7 @@ priv fn activate(mut e: Dispatcher, mut s: Chat, move action: Activation, move m
 
 priv fn finish_check(mut e: Dispatcher, mut s: Chat, stage: str, error: str, move result: Option<Route>) -> tui.Action needs {
     freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock,
-    std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+    std.sys.Stdio, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if !(e.checking is .Some(job) && job.stage == stage) { return .None }
     let job = e.checking.take() ?? return .None
@@ -93,6 +93,7 @@ priv fn finish_check(mut e: Dispatcher, mut s: Chat, stage: str, error: str, mov
             try { activate(mut e, mut s, move action, move r)?; "" } catch { std.sys.IoError { path, .. } => path }
         } else { error.clone() }
         if !problem.is_empty() {
+            std.sys.Stdio.eprintln(problem)
             if first { s.startup_error = problem; return .Quit }
             preparation_error(mut s, problem)
         }

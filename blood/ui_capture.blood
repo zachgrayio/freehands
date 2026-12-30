@@ -1,0 +1,199 @@
+/// Only the interactive host installs this guard, before opening the window or
+/// starting workers. Keep the tty out of the pipe (including OSC 52 and exit
+/// cleanup). No diagnostics go to the session, an agent event, or a temp file.
+namespace freehands
+
+@derive(Copy)
+@repr(transparent)
+priv struct OutputPtr { priv addr: u64 }
+
+priv shareable extern service OutputSys {
+    fn flush(stream: Option<OutputPtr>) -> i32 = "fflush"
+    @target(os: "linux", os: "macos")
+    fn duplicate(src: i32, dest: i32) -> i32 fails { std.os.Errno } = "dup2"
+    @target(os: "windows")
+    fn pipe(mut pair: std.sys.PipePair, size: u32, mode: i32) -> i32 = "_pipe"
+    @target(os: "windows")
+    fn copy(fd: i32) -> i32 = "_dup"
+    @target(os: "windows")
+    fn replace(src: i32, dest: i32) -> i32 = "_dup2"
+    @target(os: "windows")
+    fn close(fd: i32) -> i32 = "_close"
+    @target(os: "windows")
+    fn read(fd: i32, @ptr mut data: [u8], size: u32) -> i32 = "_read"
+    @target(os: "windows")
+    fn write(fd: i32, @ptr data: [u8], size: u32) -> i32 = "_write"
+    @target(os: "windows")
+    fn handle(fd: i32) -> u64 = "_get_osfhandle"
+    @target(os: "windows")
+    fn flags(handle: u64, mask: u32, value: u32) -> i32 = "SetHandleInformation"
+    @target(os: "windows")
+    fn get_std(id: i32) -> Option<OutputPtr> = "GetStdHandle"
+    @target(os: "windows")
+    fn set_std(id: i32, value: Option<OutputPtr>) -> i32 = "SetStdHandle"
+}
+
+priv fn close_output(fd: i32) needs { std.os.Libc, OutputSys } {
+    if fd < 0 { return }
+    if std.os.target() is .Windows { let _ = OutputSys.close(fd) }
+    else { let _ = try std.os.close(move std.os.from_raw(fd)) }
+}
+
+priv fn saved_output(fd: i32) -> i32 needs { std.os.Libc, OutputSys } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        // A window launched without a console may have no standard handles.
+        let h = OutputSys.get_std(-10-fd) ?? return -1
+        if h.addr == std.u64.MAX { return -1 }
+        let copy = OutputSys.copy(fd)
+        if copy < 0 { fail std.os.Errno { code: std.os.EBADF } }
+        errdefer close_output(copy)
+        if OutputSys.flags(OutputSys.handle(copy),1,0) == 0 { fail std.os.Errno { code: std.os.EBADF } }
+        return copy
+    }
+    // F_DUPFD_CLOEXEC, above all three standard descriptors.
+    let op = if std.os.linux() { 1030i32 } else { 67i32 }
+    try { std.os.Libc.fcntl(fd,op,3)? } catch {
+        e => { if e.code == std.os.EBADF { return -1 }; fail e }
+    }
+}
+
+priv fn output_pipe() -> std.sys.PipePair needs { std.os.Libc, OutputSys } fails { std.os.Errno } {
+    let pair = std.sys.PipePair { read: -1, write: -1 }
+    if std.os.target() is .Windows {
+        // _O_BINARY | _O_NOINHERIT. Do not use Blood's virtual descriptor
+        // table: native libraries address the CRT's actual descriptors 1/2.
+        if OutputSys.pipe(mut pair,16384,0x8080) != 0 { fail std.os.Errno { code: std.os.EIO } }
+        return pair
+    }
+    errdefer { close_output(pair.read); close_output(pair.write) }
+    provide { std.sys.ProcSys } {
+        if std.os.linux() { let _ = std.sys.ProcSys.pipe2(mut pair,std.os.O_CLOEXEC)? }
+        else {
+            let _ = std.sys.ProcSys.pipe(mut pair)?
+            for fd in [pair.read,pair.write] { let _ = std.os.Libc.fcntl(fd,std.os.F_SETFD,std.os.FD_CLOEXEC)? }
+        }
+    }
+    // Launchers may start with e.g. stderr closed. Don't redirect onto
+    // an end of our own pipe or restore an unrelated handle on teardown.
+    if pair.read < 3 { let fd = pair.read; pair.read = saved_output(fd)?; close_output(fd) }
+    if pair.write < 3 { let fd = pair.write; pair.write = saved_output(fd)?; close_output(fd) }
+    pair
+}
+
+priv fn redirect_output(src: i32, fd: i32) -> bool needs { std.os.Libc, OutputSys } {
+    if src < 0 {
+        close_output(fd)
+        if std.os.target() is .Windows { let _ = OutputSys.set_std(-10-fd,.None) }
+        return true
+    }
+    if std.os.target() is .Windows {
+        if OutputSys.replace(src,fd) != 0 { return false }
+        return OutputSys.set_std(-10-fd,.Some(OutputPtr { addr: OutputSys.handle(fd) })) != 0
+    }
+    loop {
+        match try OutputSys.duplicate(src,fd) {
+            .Ok(_) => return true
+            .Err(e) => if e.code != std.os.EINTR { return false }
+        }
+    }
+}
+
+priv fn write_output(fd: i32, bytes: [u8]) -> bool needs { std.os.Libc, OutputSys } {
+    let at = 0u64
+    while at < bytes.len() {
+        let rest = bytes[at..bytes.len()]
+        if std.os.target() is .Windows {
+            let n = OutputSys.write(fd,rest,rest.len().to_u32())
+            if n <= 0 { return false }
+            at += n.to_u64()
+        } else {
+            match try std.os.Libc.write(fd,rest) {
+                .Ok(n) => { if n <= 0 { return false }; at += n.to_u64() }
+                .Err(e) => if e.code != std.os.EINTR { return false }
+            }
+        }
+    }
+    true
+}
+
+priv linear struct OutputReader { priv fd: i32, priv log: std.sync.Shared<std.sync.Mutex<WarningTail>>, priv stop: std.sync.Channel<()> }
+priv linear struct UiCapture {
+    priv out: i32
+    priv err: i32
+    priv pipe: std.sys.PipePair
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+
+priv fn drain_output(move reader: OutputReader) needs { terminal.TermWakeSys, ui.WindowWakeSys, std.os.Libc, OutputSys } {
+    let OutputReader { fd, stop, log } = move reader
+    defer std.sync.Shared.release_mutex(move log)
+    defer std.sync.Channel.release(move stop)
+    let buf = [0u8; 4096]
+    loop {
+        let n = if std.os.target() is .Windows {
+            OutputSys.read(fd,mut buf,4096).to_i64()
+        } else {
+            match try std.os.Libc.read(fd,mut buf) {
+                .Ok(count) => count
+                .Err(e) => { if e.code == std.os.EINTR { continue }; break }
+            }
+        }
+        if n <= 0 { break }
+        let data = buf[0..n.to_u64()]
+        // A lingering writer may have appended more bytes in the same read
+        // as our wake byte. Never wait for a final read or a trailing EOF.
+        if stop.is_closed() {
+            for i in 0..data.len() {
+                if data[i] == 0 { append_warning(log, data[0..i]); return }
+            }
+        }
+        append_warning(log, data)
+    }
+}
+
+priv fn stop_capture(move capture: UiCapture) needs { std.os.Libc, OutputSys } {
+    let UiCapture { out, err, pipe, stop, thread } = move capture
+    let _ = OutputSys.flush(.None)
+    let _ = redirect_output(out,1)
+    let _ = redirect_output(err,2)
+    close_output(out)
+    close_output(err)
+    // Wake a blocked read even when a child still owns a writer. Nothing
+    // in the input can stop the drain before this private latch closes.
+    stop.close()
+    std.sync.Sink.release(move stop)
+    let _ = write_output(pipe.write,b"\x00")
+    close_output(pipe.write)
+    std.sys.Thread.join(move thread)
+    close_output(pipe.read)
+}
+
+priv fn start_capture() -> UiCapture needs { terminal.TermWakeSys, ui.WindowWakeSys, WarningLog, std.sys.Threads, std.os.Libc, OutputSys } fails { std.sys.IoError } {
+    let error = provider_error("Cannot redirect interactive diagnostics")
+    let out = saved_output(1) ?? fail error
+    let err = saved_output(2) ?? { close_output(out); fail error }
+    let pipe = output_pipe() ?? { close_output(out); close_output(err); fail error }
+    let channel = std.sync.Channel.new<()>(1)
+    let stop = channel.sink()
+    let reader = OutputReader { fd: pipe.read, log: WarningLog.share(), stop: move channel }
+    let thread = match std.sys.Thread.spawn(move reader, std.sys.Thread.Options {}, drain_output) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let OutputReader { stop: ch, log, .. } = move arg
+            std.sync.Shared.release_mutex(move log)
+            std.sync.Channel.release(move ch)
+            std.sync.Sink.release(move stop)
+            for fd in [pipe.read, pipe.write, out, err] { close_output(fd) }
+            fail error
+        }
+    }
+    let capture = UiCapture { out, err, pipe, stop: move stop, thread: move thread }
+    let _ = OutputSys.flush(.None)
+    if !redirect_output(pipe.write,1) || !redirect_output(pipe.write,2) {
+        stop_capture(move capture)
+        fail error
+    }
+    move capture
+}
