@@ -165,8 +165,19 @@ priv fn trim_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, count: 
 
 /// The Linux R8 text atlas cannot sample bitmap emoji. Use one reusable
 /// texture per status symbol, not a substituted character or a new grid.
-priv fn desk_symbols() -> [(str,str);3] {
+priv fn desk_symbols() -> [(str,str);5] {
     [
+        ("✅", """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+          <rect fill="#22a559" x="2" y="2" width="28" height="28" rx="6"/>
+          <path fill="none" stroke="#ffffff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" d="M8 16L14 22L24 10"/>
+        </svg>
+        """),
+        ("❌", """
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+          <path fill="none" stroke="#f44e50" stroke-width="6" stroke-linecap="round" d="M6 6L26 26M26 6L6 26"/>
+        </svg>
+        """),
         ("🧠", """
         <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
           <path fill="#f68eac" d="M10 6C11 1 20 1 22 6C27 5 30 10 29 14C34 20 28 26 23 25C22 31 13 31 11 26C5 28 0 22 3 17C0 12 4 6 10 6Z"/>
