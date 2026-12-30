@@ -98,6 +98,45 @@ python -m evals.harbor.matrix --tasks "$RUNS/swe16" --python-only --chatgpt-help
 
 Add `--run NEW_DIRECTORY --budget USD` for live trials. With `--chatgpt-helper`, the meter relays Python's local HTTP requests over the same ChatGPT WebSocket transport used by Freehands and Codex; without it, the adapter uses its upstream API-key route.
 
+## Blood prompt comparison
+
+`python -m evals.blood` validates 32 single-site lookups; add `--batch` for
+16 multi-site tasks. Neither command calls a model. Both read four pinned
+Rust files from Git (`0aed074`, fetch history if needed) and generate exact
+numeric answers. These are short read-only tasks, not a substitute for SWE.
+
+For a **live** paired run, use the Harbor venv, a local `ubuntu:24.04` image,
+Linux Docker bridge, system CA bundle and the [host helper](#optional-host-chatgpt-login).
+Stage two bundles with identical optimized host binaries, each with its own
+`freehands_blood` and `code_modes/blood.toml` alongside. The worker embeds
+the prompt, so swapping only the manifest does not test a prompt change.
+
+```bash
+pair=(python -m evals.blood --binary "$control/terminal" "$candidate/terminal"
+      --chatgpt-helper "$helper" --budget 0.30 --repeats 2)
+"${pair[@]}" --run "$RUNS/blood-single"
+"${pair[@]}" --batch --run "$RUNS/blood-multi"
+```
+
+Each pair alternates which arm goes first by task and repetition. The default
+is one pair at a time (`--jobs`); each attempt gets a fresh container and
+session. Only public fixtures, runtime files and CA roots are mounted read-only;
+the scratch home is disposable. These runs consume subscription quota. The
+budget is a per-attempt API-equivalent stop threshold, not a hard cap. Keep
+outputs private and outside the checkout, and inspect any unresolved usage
+before starting a new run.
+
+Join `results.csv` on `repeat,task` within each suite (0 = control, 1 = candidate
+in `arm`). `correct` grades the final answer independently of cell execution.
+`first_syntax_ok` requires an eval/inspect and no first-cell syntax rejection;
+`first_ok` also requires exit zero. `recovered` counts failed cells immediately
+followed by an exit-zero cell, not necessarily the same operation. `raw`,
+`rg`, `shell` and helper counts are overlapping source-pattern estimates per
+cell, not executed-command counts. `raw` includes any raw literal, not just
+regexes. `escapes` counts parser diagnostics, not inferred backslashes. Compare
+rates per cell **and** task outcomes; report calls, input/cached/output tokens,
+wall seconds (including container startup) and estimated USD separately.
+
 ## Harbor preflight
 
 Set `TASKS` to a directory of ID symlinks (such as `v0`) pointing to extracted Harbor tasks matching [selection.json](harbor/selection.json) and [controls.json](harbor/controls.json) (only tasks where reference passed and no-op failed are eligible). Preflight validates checksums, binaries and the Docker bridge without downloading tasks:
