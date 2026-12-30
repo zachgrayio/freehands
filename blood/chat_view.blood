@@ -399,21 +399,26 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
                         else if text.starts_with("› ") { t.link.foreground }
                         else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
                         else { t.text.foreground }
-                    if copying {
+                    let handle = s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1)/2
+                    if copying || handle {
+                        let room = if handle { document.saturating_sub(3+inset) } else { width }
                         v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
                             let side = if selected { "│" } else { " " }
-                            v.text(side,foreground: t.accent.foreground)
-                            if rich { paint_body(text, styles[styled], t, mut v,0xffff, !s.feed.cache.jumped) }
-                            else { v.text_untrusted(text,width: .Fill,foreground: if selected { t.border } else { color }) }
-                            if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1)/2 {
-                                v.text(" ‹ ",foreground: t.accent.foreground,background: t.raised)
-                            } else { v.text(side,foreground: t.accent.foreground) }
-                        }
-                    } else if s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1) / 2 {
-                        v.row(width: .Fill) { mut v =>
-                            if rich { paint_body(text, styles[styled], t, mut v,document.saturating_sub(3), !s.feed.cache.jumped) }
-                            else { v.text_untrusted(cell_prefix(text,document.saturating_sub(3)), width: .Fill, foreground: color) }
-                            v.text(" ‹ ", foreground: t.accent.foreground, background: t.raised)
+                            if copying { v.text(side,foreground: t.accent.foreground) }
+                            if rich {
+                                let row = styles[styled]
+                                if handle && row.cell_header && s.feed.lines[row.owner] is .Call { index } {
+                                    // Only this visible row shares its width with the restore
+                                    // handle. Don't cache it at the narrower width on scroll.
+                                    let cell = s.feed.cells[index]
+                                    let head = cell_header(cell,if cell.expanded { "▾" } else { "▸" },room,v.now(),screen)
+                                    paint_body(head.text,StyledRow { row: i, spans: head.spans },t,mut v,0xffff,false)
+                                } else { paint_body(text,row,t,mut v,if handle { room } else { 0xffff }, !s.feed.cache.jumped) }
+                            } else {
+                                v.text_untrusted(if handle { cell_prefix(text,room) } else { text.clone() },width: .Fill,foreground: if selected { t.border } else { color })
+                            }
+                            if handle { v.text(" ‹ ",foreground: t.accent.foreground,background: t.raised) }
+                            else { v.text(side,foreground: t.accent.foreground) }
                         }
                     } else if rich { paint_body(text, styles[styled], t, mut v,0xffff, !s.feed.cache.jumped) }
                     else if text.starts_with("── • Resumed · ") {

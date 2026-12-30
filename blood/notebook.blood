@@ -94,6 +94,13 @@ priv struct CellResult {
     priv output: str
 }
 
+/// Keep descriptions intact across start, completion and journal replay.
+/// A command fallback is already stored in full in the command field.
+priv fn cell_title(description: str, command: str) -> str {
+    if description.trim_view().is_empty() { return tool_title(command) }
+    std.text.join(description.split_whitespace(), " ")
+}
+
 priv fn tool_title(text: str) -> str {
     let title = std.text.join(std.text.split_whitespace(text), " ")
     let end: u64 = 0

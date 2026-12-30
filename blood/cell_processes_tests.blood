@@ -173,3 +173,42 @@ test "cell process tree: last live sample freezes on cancellation and completion
         assert row.spans[2].ink.tone == .Comment && row.spans[3].ink.frozen && row.spans[4].ink.frozen
     }
 }
+
+test "collapsed command reflows past the journal title when either pane closes" {
+    let f = ChatFeed {}
+    let command = "echo ${"x".repeat(180)}END"
+    let summary = "${tool_title(command)} · exit 0 · 0.3s"
+    feed_start(mut f, "", "Bash", summary, command)
+    feed_sample(mut f, "", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+    feed_complete(mut f, "", summary, "", .None)
+    for width in [95u64, 201, 260, 201] {
+        let rows = take_flow(mut f, true, width, 20, [])
+        let row = rows[0]
+        assert row.starts_with(" ▸ Bash  echo ")
+        assert std.text.str_width(row) == width
+        assert row.contains("CPU ━") && row.ends_with("0.3s")
+        if width == 260 { assert row.contains(command) && !row.contains("…") }
+        else { assert row.contains("x… CPU") }
+        let count = rows.len()
+        keep_flow(mut f, move rows, count)
+    }
+}
+
+test "descriptions survive completion and replay without clipping at 120 characters" {
+    let description = "Review ${"ab".repeat(78)}界END"
+    let title = cell_title(description, "ls")
+    let summary = "$title · exit 0 · 0.1s"
+    for replay in [false, true] {
+        let f = ChatFeed {}
+        feed_start(mut f, "cell", "Bash", if replay { summary } else { title }, "ls", .Some(100))
+        feed_sample(mut f, "cell", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+        if !replay { assert cell_header(f.cells[0], "▸", 260, 100).text.contains(description) }
+        feed_complete(mut f, "cell", summary, "ok", .None)
+        let narrow = cell_header(f.cells[0], "▸", 192)
+        assert narrow.text.contains("${"ab".repeat(66)}a… CPU")
+        assert std.text.str_width(narrow.text) == 192
+        let wide = cell_header(f.cells[0], "▸", 260)
+        assert wide.text.contains(description) && !wide.text.contains("…")
+        assert wide.text.ends_with("0.1s") && std.text.str_width(wide.text) == 260
+    }
+}

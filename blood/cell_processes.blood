@@ -74,8 +74,7 @@ priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str
         let start = "  │  $indent$edge $state ${m.pid}  "
         let space = width.saturating_sub(std.text.str_width(start))
         let metrics = member_metrics(m, space.saturating_sub(12))
-        let room = space.saturating_sub(std.text.str_width(metrics.text))
-        let label = if metrics.text.is_empty() { ui.tokens.fit(member_label(m),room,.Right) } else { "${grid_fit(member_label(m),room.saturating_sub(1),false)} " }
+        let label = tui.kit.status_label(member_label(m), space, std.text.str_width(metrics.text))
         let style = cell_row(rows.len(),owner)
         style.spans.push(InkRange { end: start.len(), ink: Ink { tone: if m.running { .Property } else { .Comment } } })
         if !label.is_empty() { style.spans.push(InkRange { end: start.len()+label.len(), ink: Ink { tone: if m.running { .Plain } else { .Comment } } }) }

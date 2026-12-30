@@ -22,7 +22,7 @@ priv struct Ink {
 priv struct InkRange { priv end: u64, priv ink: Ink }
 priv struct Body { priv parsed: u64 = 0, priv branches: Vec<u64> = [], priv diagrams: Vec<DiagramBlock> = [], priv media: Vec<Media> = [], priv text: str = "", priv spans: Vec<InkRange> = [], priv links: Vec<str> = [] }
 priv struct LinkHit { priv left: u64, priv right: u64, priv id: u64 }
-priv struct StyledRow { priv branch: bool = false, priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
+priv struct StyledRow { priv cell_header: bool = false, priv branch: bool = false, priv prompt: bool = false, priv row: u64, priv spans: Vec<InkRange> = [], priv owner: u64 = 0, priv hits: Vec<LinkHit> = [] }
 
 /// Validate the destination before using it as a link or displaying it.
 /// Never hand a raw destination to the terminal as a control sequence.

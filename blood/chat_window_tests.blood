@@ -169,6 +169,32 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         desk_focus(mut d, 1)
         assert window_input(sh, mut w, mut scene, mut d, key) is .Redraw
         assert d.tabs.view_linear()[0].panel.app.chat.worksheet is .None && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+
+        // The hidden environment pane has a three-column restore handle on
+        // exactly one row. It must not cover that cell's elapsed time.
+        let active = d.tabs.pop_linear()?
+        active.panel.app.chat.dock.hidden = true
+        let command = "echo ${"x".repeat(300)}"
+        let summary = "${tool_title(command)} · exit 0 · 0.3s"
+        for _ in 0..28 {
+            feed_start(mut active.panel.app.chat.feed, "", "Bash", summary, command)
+            feed_sample(mut active.panel.app.chat.feed, "", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+            feed_complete(mut active.panel.app.chat.feed, "", summary, "", .None)
+        }
+        d.tabs.push_linear(move active)
+        w.width = 2400.0
+        w.sidebar.folded = true
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 6)
+        let found = false
+        for i in 0..rt.grid.rows {
+            let row = window_row(rt.grid, i)
+            if row.contains("‹") {
+                assert row.contains("${"x".repeat(120)}… CPU")
+                assert row.contains("0.3s ‹")
+                found = true
+            }
+        }
+        assert found
     }
 }
 

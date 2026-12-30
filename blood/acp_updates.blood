@@ -82,12 +82,13 @@ priv fn completed_call(id: str, report: Report, exit: i32, history: Option<str> 
 }
 
 priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell, command: bool = false) fails { ModelError } {
-    let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
     if u.console {
         let code = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
+        let title = cell_title(cell.description, code)
         emit_live(u, .Tool { id: id.clone(), mode: provider_label(p), title, code })?
         return
     }
+    let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
     let code = if cell.action == .Eval || cell.action == .Inspect { ",\"code\":${std.json.encode(cell.code)}" } else { "" }
     let input = if command { "{\"command\":${std.json.encode(cell.code)}}" }
         else { "{\"action\":${std.json.encode(cell.action)}$code}" }

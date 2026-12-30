@@ -108,7 +108,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                 if r.meta.mode == .Api { books.notes.push(reset_note(p)) }
             }
             row.command = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
-            let title = if cell.description.trim_view().is_empty() { tool_title(row.command) } else { tool_title(cell.description) }
+            let title = cell_title(cell.description, row.command)
             row.text = "$title · exit ${outcome.status} · ${elapsed}s"
             row.exit = outcome.status
             row.output = outcome.output
