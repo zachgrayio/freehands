@@ -31,7 +31,7 @@ def main():
         work = root / "src"
         (work / "workspace.blood").write_text(
             'Workspace { members: ["std", "compiler", "pkg/core", "pkg/binfmt", "pkg/diff", "pkg/verify", '
-            '"pkg/regex", "pkg/walk", "apps/bgrep"] }\n'
+            '"pkg/regex", "pkg/git/config", "pkg/walk", "apps/bgrep"] }\n'
         )
         # The worker is a multicall executable. Link bgrep into its VM archive
         # so the two entries share one Blood runtime, not two static libraries.

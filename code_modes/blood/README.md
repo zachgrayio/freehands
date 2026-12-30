@@ -13,10 +13,11 @@ Blood is bundled and included in [Auto mode](../../docs/code-modes.md#auto-mode)
 ## Cells
 
 Run this example as one cell. Separate statements with newlines or semicolons.
-Strings have type `str`. Use `r#"..."#` for literal source text, including
-newlines, quotes, backslashes and `$` without interpolation. Use `r##"..."##`
-when the text contains `"#`. Ordinary strings interpolate `str`, `bool` and
-`u64` without imports: `let n = 42; "answer: $n"`.
+Strings have type `str`. Ordinary strings interpolate `str`, `bool` and `u64`
+without imports: `let n = 42; "answer: $n"`. For regexes and paths, use raw
+strings like `r"\bMap\b"` to preserve backslashes and `$` without interpolation.
+Use `r#"..."#` when the text contains double quotes and `r##"..."##` when it
+contains `"#`. For literal searches, prefer `rg -F`.
 
 ```blood
 let numbers = [10u64, 20u64, 30u64]
@@ -45,7 +46,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/1c48a2391ac896fdd2c8948d643c291eb34fd5f2/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/e0c94ebfd7fcc82690bed354ce370fa3d154cda5/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers

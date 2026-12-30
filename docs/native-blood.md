@@ -21,7 +21,7 @@ increased from 89,204,896 to 95,668,984 bytes uncompressed (+6.2 MiB).
   `.gitignore` by default. User flags can override this. Indexing stays opt-in.
 
 **Compatibility:** bgrep has its own diagnostics, version, regex engine and
-[documented differences](https://github.com/zachgrayio/blood/blob/1c48a2391ac896fdd2c8948d643c291eb34fd5f2/apps/bgrep/README.md#limits)
+[documented differences](https://github.com/zachgrayio/blood/blob/e0c94ebfd7fcc82690bed354ce370fa3d154cda5/apps/bgrep/README.md#limits)
 including unsupported flags like `--pre`, some `-P` constructs and binary-file
 handling. For those cases run `freehands rg` explicitly or install ripgrep.
 
