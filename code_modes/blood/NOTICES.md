@@ -1,6 +1,6 @@
 # Blood
 
-Source: https://github.com/zachgrayio/blood/tree/e0c94ebfd7fcc82690bed354ce370fa3d154cda5
+Source: https://github.com/zachgrayio/blood/tree/324c2215ffac44dfd11539ec53b6a0d31a94775b
 
 ## LICENSE
 

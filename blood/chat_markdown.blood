@@ -81,7 +81,9 @@ priv fn inline_markdown(mut b: Body, mut parser: md.Inlines, text: [u8], heading
 }
 
 priv fn parse_inline(mut parser: md.Inlines, text: [u8], cell: bool, emit: md.Inline -> ()) {
-    if cell { parser.parse_cell(text, emit) } else { parser.parse(text, emit) }
+    let rewritten = math_inline(text) ?? []
+    let input = if rewritten.is_empty() { text } else { rewritten.view_of() }
+    if cell { parser.parse_cell(input, emit) } else { parser.parse(input, emit) }
 }
 
 priv fn syntax_label(label: str) -> str {
@@ -261,10 +263,16 @@ priv fn markdown_body(source: str, starts: Vec<u64> = []) -> Body {
                 .Code { info, text } => {
                     let label = syntax_label(md_clean(info.slice(batch.text)))
                     let start = b.text.len()
-                    code_markdown(mut b, md_clean(text.slice(batch.text)).trim_end(), label)
+                    let code = md_clean(text.slice(batch.text)).trim_end()
                     // CommonMark also emits a block at EOF for an open fence.
                     // Only a real closing delimiter may replace the source.
-                    if quote == 0 && lists.is_empty() && b.text.len() > start && batch.source_span(text).end < batch.sources[idx].end {
+                    let closed = quote == 0 && lists.is_empty() && batch.source_span(text).end < batch.sources[idx].end
+                    if closed && (label == "math" || label == "latex") && latex.render(code) is .Some(formula) {
+                        ink_text(mut b, formula)
+                        continue
+                    }
+                    code_markdown(mut b, code, label)
+                    if closed && b.text.len() > start {
                         let size = b.text.len() - start
                         if svg_label(label) && size <= 512 << 10 { b.media.push(Media { start }) }
                         if size <= 4096 && std.text.eq_ignore_ascii_case(label, "mermaid") && b.diagrams.len() < 8 &&

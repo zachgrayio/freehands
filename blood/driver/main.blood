@@ -146,7 +146,7 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     }
     execute(compiler, ["load", "--stage-only", "."], cwd, env)?
     if operation == "test" {
-        execute(compiler, ["test", "freehands/", "pkg/rustls/", "pkg/rkyv/", "pkg/iceoryx2/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
+        execute(compiler, ["test", "freehands/", "pkg/latex/", "pkg/rustls/", "pkg/rkyv/", "pkg/iceoryx2/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
     } else {
         execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?
     }

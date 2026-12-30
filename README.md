@@ -84,6 +84,8 @@ The first build compiles LLVM and DuckDB from source and caches them. By default
 
 ## Working with Freehands
 
+**Math in replies.** The terminal and desktop show common LaTeX formulas as Unicode: `\(x^2 + \alpha\)` becomes `x² + α`. Use `$…$` or `\(…\)` inline, `$$…$$` or `\[…\]` for display math, or a `math` or `latex` fence. This is a text rendering, not a full TeX installation. Use backticks or an ordinary code fence to show literal syntax. Copying a response keeps its original Markdown.
+
 ### Pluggable Code Mode Protocol
 
 Each code mode is a worker process that exchanges framed JSON with Freehands over pipes. You can install a third-party worker without rebuilding Freehands—start with the [protocol v1 reference](docs/code-mode-protocol.md).

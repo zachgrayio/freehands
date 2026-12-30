@@ -89,3 +89,63 @@ test "multiple diagrams preserve links and searchable labels" {
     assert text.contains("Guide") && body.links[0] == "/guide" && text.contains("Hello") && text.contains("Finish")
     assert !text.contains("sequenceDiagram") && !text.contains("graph TD")
 }
+
+test "LaTeX stream and replay show Unicode but copy the exact source" {
+    let source = r"**Math** $x^2$ and \( \alpha + \beta \).
+
+\[
+\frac{1}{2}
+\]
+
+$$\sqrt{x_1}$$
+
+```math
+y^3
+```
+
+```latex
+\pi
+```"
+    let b = markdown_body(source)
+    assert b.text == "Math x² and α + β.\n\n½\n\n√(x₁)\n\ny³\n\nπ"
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, source[0..12].clone())
+    feed_layout(mut f, false, 80, mut rows)
+    feed_append(mut f, source[12..source.len()])
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert std.text.join(rows, "\n").contains("Math x² and α + β.")
+    assert message_text(f.lines[0]) == .Some(source)
+}
+
+test "LaTeX preserves code, prices, links and incomplete math" {
+    let source = r"Cost $5 and $10, `$x^2$` and `\(y^3\)` vs $2 + 2 = 4$.
+
+[guide](https://example.org/$x^2$) and $x^2$
+
+```rust
+// $x^2$
+```
+
+```latex
+y^3"
+    let body = markdown_body(source)
+    assert body.text.contains(r"Cost $5 and $10, $x^2$ and \(y^3\) vs 2 + 2 = 4.")
+    assert body.links[0] == r"https://example.org/$x^2$"
+    assert body.text.contains("and x²") && body.text.contains(r"// $x^2$") && body.text.ends_with("y^3")
+    assert markdown_body(r"$\unknown{x}$").text == r"$\unknown{x}$"
+    assert markdown_body("Before\n\\[x^2\\]\nAfter").text == "Before\nx²\nAfter"
+}
+
+test "LaTeX display boundaries and generated punctuation stay plain text" {
+    let body = markdown_body(r"*First*
+\[x^2\]
+$$y^3$$
+Last")
+    assert body.text == "First\nx²\ny³\nLast"
+    let literal = markdown_body(r"`$x$` and $\text{[label](dest)}$ or $x^{abc}$")
+    assert literal.links.is_empty()
+    assert literal.text == r"$x$ and [label](dest) or x^(abc)"
+    assert markdown_body(r"\$x^2\$ and $x^2$").text == r"$x^2$ and x²"
+}

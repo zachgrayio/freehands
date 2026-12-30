@@ -47,7 +47,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/e0c94ebfd7fcc82690bed354ce370fa3d154cda5/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/324c2215ffac44dfd11539ec53b6a0d31a94775b/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers
