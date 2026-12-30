@@ -406,3 +406,19 @@ Cost $5 and $10, `$x^2$` and `\(y^3\)`.
         assert_eq!(feed.selected(), Some(source));
     }
 }
+
+#[test]
+fn latex_display_breaks_survive_paragraph_reflow() {
+    let mut feed = Feed::default();
+    feed.markdown("Before\n\\[x^2\\]\nAfter\n\n$2 + 2 = 4$ and \\$5\n\n```latex\ny^2");
+    let mut screen = screen(54, 14);
+    paint(&mut feed, &mut screen, Theme::Slate);
+    let text = contents(&screen);
+    assert!(text.contains("2 + 2 = 4 and $5"), "{text}");
+    assert!(text.contains("y^2"), "{text}");
+    assert!(text.contains("x²"), "{text}");
+    assert!(
+        !text.contains("Before x²") && !text.contains("x² After"),
+        "{text}"
+    );
+}

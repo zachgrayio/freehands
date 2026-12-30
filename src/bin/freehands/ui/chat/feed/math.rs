@@ -127,13 +127,27 @@ pub(super) fn render(source: &str) -> Option<String> {
     (!text.trim().is_empty() && !text.chars().any(|c| c.is_control() && c != '\n')).then_some(text)
 }
 
-pub(super) fn event(event: Event<'_>) -> Event<'_> {
-    if let Event::InlineMath(body) | Event::DisplayMath(body) = &event
-        && let Some(text) = render(body)
-    {
-        return Event::Text(text.into());
-    }
-    event
+// Preserve display boundaries when the model puts a formula on its own
+// line without blank lines. Other Markdown soft breaks still reflow normally.
+pub(super) fn events<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+) -> impl Iterator<Item = Event<'a>> {
+    let mut events = events.peekable();
+    let mut after_display = false;
+    std::iter::from_fn(move || {
+        let event = events.next()?;
+        let before = after_display;
+        after_display = matches!(event, Event::DisplayMath(_));
+        Some(match &event {
+            Event::SoftBreak if before || matches!(events.peek(), Some(Event::DisplayMath(_))) => {
+                Event::HardBreak
+            }
+            Event::InlineMath(body) | Event::DisplayMath(body) if let Some(text) = render(body) => {
+                Event::Text(text.into())
+            }
+            _ => event,
+        })
+    })
 }
 
 #[cfg(test)]
