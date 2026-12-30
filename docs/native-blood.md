@@ -6,7 +6,7 @@ The Rust host embeds `ripgrep` (with PCRE2). The Blood host and [Blood worker](.
 
 - **Text helpers:** `count_matches(text, pattern)` counts non-overlapping literal matches; `replace_once(text, pattern, new)` requires a unique match start (rejecting overlapping matches like `"aa"` in `"aaa"`). Both reject empty patterns and invoke native Blood callbacks directly from the VM.
 - **Search fallback:** An installed `rg` on `PATH` still wins. When missing, `freehands rg` (and Blood worker command helpers) dispatch to built-in `bgrep` with `--no-require-git` prepended so exported trees honor `.gitignore`.
-- **Compatibility limits:** `bgrep` has its own diagnostics, regex engine, and [documented differences](https://github.com/zachgrayio/blood/blob/e9c1c685e9a2967e90fb9f40c461a9683ce9b0d8/apps/bgrep/README.md#limits) (no `--pre`, some PCRE `-P` constructs, different binary-file handling). Install `ripgrep` or use the Rust host's `freehands rg` when strict ripgrep compatibility is required.
+- **Compatibility limits:** `bgrep` has its own diagnostics, regex engine, and [documented differences](https://github.com/zachgrayio/blood/blob/e0c94ebfd7fcc82690bed354ce370fa3d154cda5/apps/bgrep/README.md#limits) (no `--pre`, some PCRE `-P` constructs, different binary-file handling). Install `ripgrep` or use the Rust host's `freehands rg` when strict ripgrep compatibility is required.
 
 ## Warm protocol benchmarks (Linux x86-64)
 
