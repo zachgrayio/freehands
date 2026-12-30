@@ -350,6 +350,19 @@ fn private_host(dir: &Path) -> Result<std::path::PathBuf> {
     // where the host looks for bundled manifests.
     let source = fs::canonicalize(crate::host::executable())?;
     if fs::hard_link(&source, &host).is_err() {
+        // In a Linux sandbox the runfiles mount can reject hard links. A
+        // sibling test forking during fs::copy can inherit the write handle
+        // until exec and make the first launch fail with ETXTBSY. Open that
+        // handle only inside a separate process, and wait for its exit.
+        #[cfg(target_os = "linux")]
+        ensure!(
+            Command::new("cp")
+                .arg(source)
+                .arg(&host)
+                .status()?
+                .success()
+        );
+        #[cfg(not(target_os = "linux"))]
         fs::copy(source, &host)?;
     }
     Ok(host)

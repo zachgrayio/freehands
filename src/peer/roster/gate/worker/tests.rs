@@ -480,6 +480,10 @@ mod crash;
 
 #[tokio::test]
 async fn same_batch_leave_and_rejoin_releases_cached_readers() -> Result<()> {
+    // Direct dispatch bypasses Owner::run. Keep socket binds from changing
+    // permissions on files and directories created by parallel tests.
+    #[cfg(target_os = "linux")]
+    Owner::isolate_umask()?;
     let home = tempfile::tempdir()?;
     let root = home.path();
     let mut owner = Owner {

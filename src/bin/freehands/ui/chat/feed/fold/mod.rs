@@ -222,9 +222,9 @@ impl Fold {
         Some(0)
     }
 
-    pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
+    pub(super) fn draw(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette, handle: Rect) {
         if self.notebook && matches!(self.content, Content::Tool { .. }) {
-            return self.draw_cell(f, rect, cut, p);
+            return self.draw_cell(f, rect, cut, p, handle);
         }
         if self.hidden
             && !self.notebook

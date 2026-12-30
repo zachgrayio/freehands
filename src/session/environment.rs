@@ -78,6 +78,7 @@ impl Session {
                 if current.refresh(&mut t.items) {
                     t.anchor = None;
                     t.mirrored = false;
+                    t.cache = None;
                 }
                 // A rejected transcript edit must not restore obsolete tool guidance.
                 if let Some(fallback) = &mut t.fallback {

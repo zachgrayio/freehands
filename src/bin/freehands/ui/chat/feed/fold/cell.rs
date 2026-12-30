@@ -150,7 +150,14 @@ pub(super) fn toggle(command: &mut Section, offset: usize, x: u16, width: u16) -
 }
 
 impl Fold {
-    pub(super) fn draw_cell(&self, f: &mut Frame, rect: Rect, cut: usize, p: Palette) {
+    pub(super) fn draw_cell(
+        &self,
+        f: &mut Frame,
+        rect: Rect,
+        cut: usize,
+        p: Palette,
+        handle: Rect,
+    ) {
         let Content::Tool {
             command,
             output,
@@ -186,6 +193,12 @@ impl Fold {
         for (i, row) in (cut..).zip(rect.rows()) {
             let mut line = Line::default();
             if i == 0 {
+                // Only the header under the restore handle loses columns.
+                // Leave the wrapped source and cached row heights untouched.
+                let mut row = row;
+                if row.intersects(handle) {
+                    row.width -= row.intersection(handle).width;
+                }
                 line.push_span(if cell.collapsed { " ▸ " } else { " ▾ " }.fg(p.muted));
                 line.push_span(cell.mode.label().fg(p.accent).bold());
                 if let Some(n) = cell.number {
@@ -231,8 +244,10 @@ impl Fold {
                     width -= end.width() as u16 + 1;
                     f.render_widget(end.right_aligned(), row);
                 }
-                if *titled || cell.collapsed {
+                if *titled {
                     preview_line(&mut line, self.label(), width, p.muted);
+                } else if cell.collapsed {
+                    preview_line(&mut line, &command.text, width, p.muted);
                 }
                 if isolated {
                     preview_line(&mut line, " · isolated", width, p.muted);

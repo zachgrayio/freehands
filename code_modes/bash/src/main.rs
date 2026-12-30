@@ -109,8 +109,12 @@ fn execute(
         cmd.env(key.as_ref(), value.as_ref());
     }
     let init = include_str!("../../protocol/rg.bash");
+    // Keep a fresh shell per cell. Respect the host's explicit opt-out from
+    // profile discovery here too: -lc otherwise sources it again on every call.
+    let login =
+        !cfg!(windows) && std::env::var_os("FREEHANDS_NOTEBOOK_LOGIN").is_none_or(|v| v != "0");
     let status = wire::worker::launch(
-        cmd.arg(if cfg!(windows) { "-c" } else { "-lc" })
+        cmd.arg(if login { "-lc" } else { "-c" })
             .arg(format!("{init}{code}"))
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)

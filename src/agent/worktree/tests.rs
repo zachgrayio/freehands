@@ -81,6 +81,47 @@ async fn edit(a: &Agent, files: &[(&str, &[u8])]) -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn worktree_list_counts_nested_locks_but_only_exact_root_recents() -> Result<()> {
+    let r = Repo::new().await?;
+    let home = r.home.path();
+    let other = worktree::add(home, &r.root, Some("other"), None).await?;
+    let nested = r.root.join("sub");
+    fs::create_dir(&nested)?;
+    let open =
+        |cwd: &Path| Session::open(home, cwd, Mode::Local, "model".into(), "low".into(), None);
+    for cwd in [&r.root, &r.root, &r.root, &r.root, &nested, &other] {
+        let mut saved = open(cwd)?;
+        saved.meta.title = "saved".into();
+        saved.save().await?;
+    }
+    let mut busy = open(&nested)?;
+    busy.save().await?;
+    let mut linked = open(&other)?;
+    linked.meta.title = "active".into();
+    linked.save().await?;
+    let expected = |cwd: &Path| -> Result<String> {
+        Ok(session::list(home, cwd)?
+            .into_iter()
+            .filter(|m| m.id != linked.meta.id)
+            .take(3)
+            .map(|m| m.id[..8].to_owned())
+            .collect::<Vec<_>>()
+            .join(" "))
+    };
+    let report = worktree::list(home, &other)?;
+    for (branch, path, active) in [("trunk", &r.root, &busy), ("other", &other, &linked)] {
+        let suffix = format!("1 active {} · recent {}", active.meta.id, expected(path)?);
+        assert!(
+            report
+                .lines()
+                .any(|line| line.starts_with(&format!("[{branch}]")) && line.ends_with(&suffix)),
+            "{report}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn worktree_move_preserves_binary_modes_include_and_undo() -> Result<()> {
     let r = Repo::new().await?;
     let mut a = r.agent(&r.root).await?;

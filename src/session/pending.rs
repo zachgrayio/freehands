@@ -28,19 +28,16 @@ struct Batch<T> {
     items: T,
 }
 
-pub(super) fn stage(
-    dir: &Path,
-    mirrored: Option<Fingerprint>,
-    through: usize,
-    rollback_through: Option<usize>,
-    items: &[Value],
-) -> Result<NamedTempFile> {
+pub(super) fn stage(dir: &Path, t: &super::Transcript) -> Result<NamedTempFile> {
+    let through = t.saved_len;
+    let items = t.items.as_slice();
+    let mirrored = t.fingerprint.filter(|_| t.mirrored);
+    let rollback_through = t
+        .fallback
+        .as_ref()
+        .map(|f| f.prefix.len() + (through - f.tail));
     let base = match fs::File::open(dir.join("last_good.json")) {
-        Ok(mut file) => {
-            let mut hash = Sha256::new();
-            io::copy(&mut file, &mut hash)?;
-            Some(hash.finalize().into())
-        }
+        Ok(mut file) => Some(super::document::fingerprint(&mut file, t.cache.as_deref())?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };

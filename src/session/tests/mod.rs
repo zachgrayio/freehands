@@ -331,3 +331,68 @@ async fn appended_image_keeps_reasoning_prefix_and_resume_rollback() -> Result<(
     assert_eq!(s.items(), [original, vec![note]].concat());
     Ok(())
 }
+
+#[tokio::test]
+async fn appended_checkpoints_match_fresh_json_and_notice_private_base_changes() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    let live = s.dir.join("transcript.json");
+    let good = s.dir.join("last_good.json");
+    s.push(message("user", "payload 🐾\n".repeat(9000)));
+    s.save().await?;
+    for id in ["a", "b", "c"] {
+        s.push(json!({"type":"function_call", "call_id":id, "arguments":"\"quoted\""}));
+        s.save_before_tools().await?;
+        assert!(s.edits().await?.is_none());
+        s.push(tool_output(id, "long\nline\t🦀".repeat(2400)));
+        s.save_after_tools().await?;
+        assert!(s.transcript.cache.is_some());
+        let bytes = serde_json::to_vec_pretty(&json!({"items":s.items()}))?;
+        assert!(fs::read(&live)? == bytes);
+        assert!(fs::read(&good)? == bytes);
+        assert_eq!(
+            s.transcript.fingerprint,
+            Some(Sha256::digest(&bytes).into())
+        );
+        assert!(!s.dir.join(pending::FILE).exists());
+    }
+    // A same-length overwrite of the private file requires a full pending
+    // checkpoint. It must refer to the real on-disk base, not the cached one.
+    let original = fs::read_to_string(&good)?;
+    let foreign = original.replacen("payload", "changed", 1);
+    fs::write(&good, &foreign)?;
+    s.push(json!({"type":"function_call", "call_id":"d"}));
+    s.save_before_tools().await?;
+    let pending: Value = serde_json::from_slice(&fs::read(s.dir.join(pending::FILE))?)?;
+    assert_eq!(pending["full"], true);
+    assert_eq!(pending["base"], json!(Sha256::digest(foreign).to_vec()));
+    // A live edit cannot leak the obsolete cache into its rollback image.
+    fs::write(&live, original.replacen("payload", "revised", 1))?;
+    s.push(tool_output("d", "result"));
+    assert!(s.edits().await?.is_some());
+    s.save_after_tools().await?;
+    assert!(s.transcript.cache.is_none());
+    assert!(fs::read_to_string(&live)?.contains("revised"));
+    assert!(!fs::read_to_string(&good)?.contains("revised"));
+    assert!(s.rollback());
+    assert_eq!(s.items().last(), Some(&tool_output("d", "result")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_cache_is_transient_and_bounded() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut s = local(dir.path());
+    s.push(message("user", "before"));
+    s.save_after_tools().await?;
+    assert!(s.transcript.cache.is_some());
+    s.push(message("assistant", "done"));
+    s.save().await?;
+    assert!(s.transcript.cache.is_none());
+    s.push(message("user", "z".repeat(12 << 20)));
+    s.save_after_tools().await?;
+    assert!(s.transcript.cache.is_none());
+    assert!(s.edits().await?.is_none());
+    Ok(())
+}

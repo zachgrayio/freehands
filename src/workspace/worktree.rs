@@ -298,14 +298,29 @@ pub(crate) fn active(home: &Path, root: &Path) -> Result<Vec<String>> {
 /// List current Git branches, checkout status and open session IDs.
 pub fn list(home: &Path, cwd: &Path) -> Result<String> {
     let mut out = vec![];
-    for (path, name) in Layout::discover(cwd)?.branches()? {
-        let ids = active(home, &path)?;
-        let recent = session::list(home, &path)?
-            .into_iter()
-            .filter(|m| !ids.contains(&m.id) && (m.calls > 0 || !m.title.is_empty()))
-            .take(3)
-            .map(|m| m.id[..8].to_owned())
-            .collect::<Vec<_>>();
+    let branches = Layout::discover(cwd)?.branches()?;
+    // One newest-first inventory for display only. Destructive operations
+    // still call active() under the checkout lease with fresh metadata.
+    let sessions = session::inventory(home, None)?;
+    // One canonicalization per distinct cwd, including aliases and missing
+    // directories. Never cache a lock result for a destructive operation.
+    let mut roots = BTreeMap::new();
+    for (path, name) in branches {
+        let mut ids = vec![];
+        let mut recent = vec![];
+        for m in &sessions {
+            if m.active_under(home, &path, || {
+                roots
+                    .entry(&m.cwd)
+                    .or_insert_with(|| resolved(&m.cwd).ok())
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(&path))
+            }) {
+                ids.push(m.id.as_str());
+            } else if recent.len() < 3 && m.cwd == path && (m.calls > 0 || !m.title.is_empty()) {
+                recent.push(&m.id[..8]);
+            }
+        }
         let suffix = if recent.is_empty() {
             String::new()
         } else {

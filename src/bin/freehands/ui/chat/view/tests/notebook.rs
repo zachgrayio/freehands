@@ -822,3 +822,47 @@ fn only_user_commands_show_source_and_output_by_default() {
     let collapsed = snapshot(&mut ui, 96, 36);
     assert!(!collapsed.contains("ls -al") && !collapsed.contains("user-output"));
 }
+
+#[test]
+fn notebook_width_recovers_saved_commands_and_keeps_the_dock_handle_clear() {
+    let mut ui = Ui::default();
+    ui.toggle_notebook();
+    let command = format!("echo {}END", "x".repeat(210));
+    let summary = format!("{} · exit 0 · 0.3s", &command[..120]);
+    let bash = "bash".parse::<ToolMode>().expect("provider");
+    for _ in 0..24 {
+        let mut report = freehands::shell::ProcessReport::default();
+        report.usage = (Some(4.0), Some(2.0));
+        ui.feed.replay_tool(&summary, &command, bash, "ok", report);
+    }
+    assert!(!ui.feed.tab_activity().contains("echo"));
+    let open = snapshot(&mut ui, 238, 32);
+    let row = |screen: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains("echo"))
+            .expect("cell")
+            .to_owned()
+    };
+    let narrow = row(&open);
+    assert!(narrow.contains(&format!("{}… CPU", "x".repeat(121))));
+    click(&mut ui, &open, "┊");
+    let closed = snapshot(&mut ui, 238, 32);
+    assert_eq!(
+        row(&closed).find("CPU").expect("CPU column"),
+        narrow.find("CPU").expect("CPU column") + 30
+    );
+    let handle = closed
+        .lines()
+        .find(|line| line.contains('‹'))
+        .expect("restore handle");
+    assert!(
+        handle.contains("… CPU") && handle.contains("0.3s ‹"),
+        "{handle}"
+    );
+    let full = snapshot(&mut ui, 320, 32);
+    let wide = row(&full);
+    assert!(wide.contains(&command) && !wide.contains('…'));
+    click(&mut ui, &full, "‹");
+    assert_eq!(row(&snapshot(&mut ui, 238, 32)), narrow);
+}
