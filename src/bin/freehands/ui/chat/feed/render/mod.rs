@@ -378,6 +378,9 @@ impl Feed {
         self.scroll(Scroll::Latest);
     }
     pub fn draw(&mut self, f: &mut Frame, area: Rect, p: Palette) {
+        self.draw_with_handle(f, area, p, Rect::default());
+    }
+    pub fn draw_with_handle(&mut self, f: &mut Frame, area: Rect, p: Palette, handle: Rect) {
         self.images.begin_frame();
         let view = &mut self.viewport;
         let selection = self
@@ -440,7 +443,7 @@ impl Feed {
             if let Kind::Fold(id) = row.kind {
                 // Only load Git patches that enter the viewport, not the entire journal.
                 self.folds[id].request_git(id, index, &mut self.git_loads);
-                self.folds[id].draw(f, rect, cut, p);
+                self.folds[id].draw(f, rect, cut, p, handle);
                 continue;
             }
             let rail = self.document.is_none();

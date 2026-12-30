@@ -1053,3 +1053,40 @@ async fn auto_routes_mixed_calls_and_keeps_independent_live_notebooks() -> Resul
     assert_eq!(agent.settings.providers(), &[mode("bash")]);
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_width_keeps_full_description_in_live_events_and_journal() -> Result<()> {
+    let (_dir, mut agent) = setup(Probe(tokio::sync::Notify::new()))?;
+    let title = format!("Review {}through the last file", "source files ".repeat(12));
+    let args = json!({"action":"eval", "code":"echo ok", "description":title});
+    let index = agent.session.items().len();
+    agent.session.push(json!({"type":"function_call", "name":"bash", "call_id":"wide", "arguments":args.to_string()}));
+    let (control, mut events) = Control::new();
+    agent
+        .execute_tools(vec![Call::Local(index)], &control, None)
+        .await?;
+    let mut live = None;
+    let mut completed = None;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Tool { title, .. } => live = Some(title),
+            Event::ToolResult { summary, .. } => completed = Some(summary),
+            _ => {}
+        }
+    }
+    assert_eq!(live.as_deref(), Some(title.as_str()));
+    let summary = completed.expect("tool result");
+    assert!(summary.starts_with(&format!("{title} · exit 0 · ")));
+    let log = std::fs::read_to_string(agent.session.dir.join("journal.jsonl"))?;
+    assert!(log.contains(&summary));
+    Ok(())
+}
+
+#[test]
+fn notebook_width_keeps_verbatim_commands_out_of_tab_activity() {
+    let command = format!("echo\t{}", "private ".repeat(30));
+    let description = command.replace('\t', " ");
+    let fallback: String = journal::tool_title(&command).collect();
+    assert_eq!(journal::cell_title("", &command), fallback);
+    assert_eq!(journal::cell_title(&description, &command), fallback);
+}

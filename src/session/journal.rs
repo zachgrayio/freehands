@@ -67,14 +67,27 @@ pub fn read_diff(dir: &Path, id: &str) -> Result<(String, String, Checkpoints)> 
     Ok((summary, patch, checkpoints.unwrap_or_default()))
 }
 
-/// Live and saved tool rows use this same bounded, single-line title.
-/// Comparing the iterator lets the TUI recognize command fallbacks without
-/// allocating another copy of a potentially long script.
-pub fn tool_title(text: &str) -> impl Iterator<Item = char> + '_ {
+fn single_line(text: &str) -> impl Iterator<Item = char> + '_ {
     text.split_whitespace()
         .flat_map(|word| std::iter::once(' ').chain(word.chars()))
         .skip(1)
-        .take(120)
+}
+
+/// Compact label for monitors, inspectors and command fallbacks. Keep the
+/// fallback format stable so replay can identify it without copying a script.
+pub fn tool_title(text: &str) -> impl Iterator<Item = char> + '_ {
+    single_line(text).take(120)
+}
+
+/// Explicit descriptions have no other copy in the journal. Defer clipping
+/// to the renderer. Untitled rows already store the entire command separately.
+pub(crate) fn cell_title(description: &str, command: &str) -> String {
+    // A verbatim command is still a fallback, not safe tab activity.
+    if description.trim().is_empty() || single_line(description).eq(single_line(command)) {
+        tool_title(command).collect()
+    } else {
+        single_line(description).collect()
+    }
 }
 
 pub(super) const JOURNAL: &str = "journal.jsonl";

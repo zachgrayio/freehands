@@ -417,12 +417,7 @@ async fn run_wave(
                 return (i, None);
             }
             let args = &job.args;
-            let title = if args.description.trim().is_empty() {
-                &args.command
-            } else {
-                &args.description
-            };
-            let title: String = journal::tool_title(title).collect();
+            let title = journal::cell_title(&args.description, &args.command);
             let tracking = shell::track(&job.path, &args.command, Some(s.event_log()));
             if c.has_display() {
                 c.emit(Event::Tool {
