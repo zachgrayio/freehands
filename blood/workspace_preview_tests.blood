@@ -18,15 +18,23 @@ test "conflict uses the verified command boundary even if that command made no e
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
         let p = undo_fixture()?
         defer cleanup_fixture(p)
-        let file = child_path(p.repo.root, "shared")
+        let src = child_path(p.repo.root, "src")
+        std.sys.Fs.create_dir(src)?
+        let file = child_path(src, "shared")
         std.sys.write_text(file, "old\n")?
         let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "first")?
         let b = command_boundary(mut turn, [])?
-        assert overlap_preview(turn, ["shared"]) is .None
+        assert overlap_preview(turn, ["src/shared"]) is .None
         let _ = verify_command(mut turn, b, [])?
         std.sys.write_text(file, "new\n")?
-        assert overlap_preview(turn, ["shared"]) is .Some(patch) && patch.contains("-old\n+new")
-        assert overlap_preview(turn, ["other"]) is .None
+        assert overlap_preview(turn, ["src/shared"]) is .Some(patch) && patch.contains("-old\n+new")
+        let exact = overlap_preview(turn, ["src/shared"])
+        assert overlap_preview(turn, ["./src/shared"]) == exact
+        assert overlap_preview(turn, ["src\\shared"]) == exact
+        assert overlap_preview(turn, ["  .\\.\\src\\shared ", "./src/shared"]) == exact
+        for other in ["other", "./src", "src/../src/shared", "../src/shared", "/src/shared", ".git/shared"] {
+            assert overlap_preview(turn, [other.clone()]) is .None
+        }
     }
 }
 
@@ -40,15 +48,21 @@ test "live comparisons include new files but never mutate the shared index or cr
         let old = std.sys.Fs.read_regular_bounded_nofollow(index, 65536)?
         std.sys.write_text(child_path(p.repo.root, "tracked"), "modified\n")?
         std.sys.write_text(child_path(p.repo.root, "added"), "created\n")?
-        let selected = live_workspace_patch(turn.repo, b.before, turn.tracker.head, ["tracked"])?
+        // The third check is inside the first child's read loop, after its
+        // disposable index directory exists. The next comparison must work.
+        let checks = 0u64
+        let cancelled = try live_workspace_patch(turn.repo, b.before, turn.tracker.head, [], || { checks += 1; checks == 3 })
+        assert cancelled is .Err(e) && e.path == "Preview stopped"
+        for item in std.sys.Fs.list(p.repo.dir)? { assert !item.name.starts_with("preview-") }
+        let selected = live_workspace_patch(turn.repo, b.before, turn.tracker.head, ["tracked"], || false)?
         assert selected.contains("+modified") && !selected.contains("created")
-        let all = live_workspace_patch(turn.repo, b.before, turn.tracker.head, [])?
+        let all = live_workspace_patch(turn.repo, b.before, turn.tracker.head, [], || false)?
         assert all.contains("+modified") && all.contains("A added") && all.contains("+created")
         assert snapshot_git(p.repo, ["rev-parse", "HEAD"])?.trim() == b.before
         let fresh = std.sys.Fs.read_regular_bounded_nofollow(index, 65536)?
         assert std.bytes.eq(old.view_of(), fresh.view_of())
         project_command(p, ["checkout", "-qf", "incoming"])?
-        assert live_workspace_patch(turn.repo, b.before, turn.tracker.head, [])?.is_empty()
+        assert live_workspace_patch(turn.repo, b.before, turn.tracker.head, [], || false)?.is_empty()
         let verified = verify_command(mut turn, b, ["added"])?
         assert verified.verified && verified.observed.contains("added")
     }
@@ -71,4 +85,21 @@ test "workspace preview replaces one running cell without adding history or rest
     feed_complete(mut f,"job","done","",.None)
     feed_workspace_preview(mut f,"job",patch)
     assert f.preview is .None && f.diffs.is_empty() && f.lines.len() == count
+}
+
+test "stopping a preview interrupts a silent Git child without waiting for EOF" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "watch")?
+        let cmd = snapshot_command(turn.repo, ["cat-file", "--batch"], true)
+        // Hold stdin open so Git cannot complete. Cancel on the first
+        // recheck after a read, not on a wall-clock assertion.
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer std.sys.IoChild.abort(move child)
+        let checks = 0u64
+        let result = try preview_git_output(mut child, std.u64.MAX, || { checks += 1; checks > 1 })
+        assert result is .Err(e) && e.path == "Preview stopped"
+        assert child.try_wait()? is .None
+    }
 }

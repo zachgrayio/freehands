@@ -119,6 +119,21 @@ priv fn command_commit(s: Snapshots, from: Option<str>) -> str needs { std.sys.F
     snapshot_commit(s, if from is .Some(_) { "after command" } else { "before command" })?
 }
 
+/// Normalize declarations, never names returned by Git. Only remove leading
+/// current-directory components; traversal and directory claims cannot grant
+/// permission to include a descendant in a conflict preview.
+priv fn declared_edit_paths(declared: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..std.num.min(EDIT_PATHS, declared.len()) {
+        let name = declared[i].trim().replace("\\", "/")
+        let at = 0u64
+        while at+2 <= name.len() && name.byte(at) == '.' && name.byte(at+1) == '/' { at += 2 }
+        if at != 0 { name = name[at..name.len()].clone() }
+        if valid_edit_path(name) && !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
 priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
@@ -127,12 +142,7 @@ priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary
     defer release(move lock)
     let boundary = Boundary { before: command_commit(s, .None)? }
     let _ = advance_git(mut turn.tracker, s, boundary.before, true) ?? fail provider_error("Cannot verify external Git transition")
-    let names: Vec<str> = []
-    for i in 0..std.num.min(EDIT_PATHS, declared.len()) {
-        let name = declared[i].trim().replace("\\", "/")
-        while name.starts_with("./") { name = name[2..name.len()].clone() }
-        if valid_edit_path(name) && !names.contains(name) { names.push(name) }
-    }
+    let names = declared_edit_paths(declared)
     let ignored = ignored_names(s,names)
     for name in names {
         if !ignored.contains_str(name) { continue }
