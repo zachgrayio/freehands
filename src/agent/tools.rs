@@ -15,6 +15,17 @@ enum Dispatch {
     Help(shell::ToolMode),
 }
 
+pub(super) struct Batch {
+    pending: Vec<Pending>,
+    limit: usize,
+}
+
+impl Batch {
+    pub(super) fn executable(&self) -> bool {
+        self.pending.iter().any(|p| matches!(p, Pending::Run(_)))
+    }
+}
+
 enum Pending {
     Run(Job),
     Help(Help),
@@ -70,13 +81,7 @@ impl<R: shell::Runner> Agent<R> {
         .map_err(|e| format!("Invalid {name} arguments: {e}"))
     }
 
-    pub(super) async fn execute_tools(
-        &mut self,
-        calls: Vec<Call>,
-        c: &Control,
-        mut live: Option<&mut Live>,
-    ) -> Result<()> {
-        let mut tool_chars = 0;
+    pub(super) fn prepare_tools(&self, calls: Vec<Call>) -> Result<Batch> {
         let limit = self.runner.max_concurrency().max(1);
         let mut pending = Vec::with_capacity(calls.len());
         for (i, call) in calls.into_iter().enumerate() {
@@ -120,6 +125,27 @@ impl<R: shell::Runner> Agent<R> {
             };
             pending.push(item);
         }
+        Ok(Batch { pending, limit })
+    }
+
+    #[cfg(test)]
+    async fn execute_tools(
+        &mut self,
+        calls: Vec<Call>,
+        c: &Control,
+        live: Option<&mut Live>,
+    ) -> Result<()> {
+        self.execute_batch(self.prepare_tools(calls)?, c, live)
+            .await
+    }
+
+    pub(super) async fn execute_batch(
+        &mut self,
+        Batch { pending, limit }: Batch,
+        c: &Control,
+        mut live: Option<&mut Live>,
+    ) -> Result<()> {
+        let mut tool_chars = 0;
         let help_only =
             !pending.is_empty() && pending.iter().all(|item| matches!(item, Pending::Help(_)));
         let mut demand = std::collections::HashMap::new();
@@ -224,6 +250,9 @@ impl<R: shell::Runner> Agent<R> {
             } else {
                 None
             };
+            // Solo exec deliberately omits editing declarations from the schema.
+            // An empty *peer* declaration must still never claim a workspace edit.
+            let scope = (!self.solo_exec()).then_some(declared.as_slice());
             let run = run_wave(&self.runner, &self.session, wave, limit, c);
             let run = async {
                 match &guard {
@@ -233,7 +262,7 @@ impl<R: shell::Runner> Agent<R> {
             };
             let run = self.transport.during_tools(run);
             let done = match live.as_deref_mut() {
-                Some(w) => w.during(run, c, commands, Some(&declared)).await,
+                Some(w) => w.during(run, c, commands, scope).await,
                 None => run.await,
             };
             // Only predict another inspection wave if the response ended in
@@ -254,7 +283,7 @@ impl<R: shell::Runner> Agent<R> {
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
-                Some(w) => w.verify(c, true, Some(&declared)).await,
+                Some(w) => w.verify(c, true, scope).await,
                 None => None,
             };
             let (mut diff, observation) = verified.unzip();
@@ -303,7 +332,7 @@ impl<R: shell::Runner> Agent<R> {
                 c.emit(Event::Steered(display)).await;
             }
         }
-        self.session.save().await?;
+        self.session.save_after_tools().await?;
         // Host-only help neither consumes nor invalidates the last read prediction.
         if help_only {
             return Ok(());
@@ -388,12 +417,7 @@ async fn run_wave(
                 return (i, None);
             }
             let args = &job.args;
-            let title = if args.description.trim().is_empty() {
-                &args.command
-            } else {
-                &args.description
-            };
-            let title: String = journal::tool_title(title).collect();
+            let title = journal::cell_title(&args.description, &args.command);
             let tracking = shell::track(&job.path, &args.command, Some(s.event_log()));
             if c.has_display() {
                 c.emit(Event::Tool {

@@ -96,6 +96,8 @@ struct Transcript {
     fingerprint: Option<document::Fingerprint>,
     // Only a completed mirrored save can authorize a pending suffix.
     mirrored: bool,
+    // Optional exact bytes of a mirrored checkpoint, only between tool batches.
+    cache: Option<Arc<document::Mirror>>,
     fallback: Option<Fallback>,
 }
 impl Transcript {
@@ -103,12 +105,14 @@ impl Transcript {
         Arc::make_mut(&mut self.items).push(item);
     }
     fn repair(&mut self) {
+        self.cache = None;
         self.anchor = None;
         ToolPairs::repair(Arc::make_mut(&mut self.items));
         self.saved_len = self.saved_len.min(self.items.len());
         self.fingerprint = None;
     }
     fn adopt(&mut self, mut edit: Vec<Value>) {
+        self.cache = None;
         self.anchor = None;
         let tail = edit.len();
         let old = Arc::make_mut(&mut self.items);

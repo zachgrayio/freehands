@@ -69,7 +69,7 @@ impl Notebook {
             ..area
         };
         let document = self.split.layout(area);
-        feed.draw(f, document, p);
+        feed.draw_with_handle(f, document, p, self.split.restore_handle());
         self.split.draw(f, p);
         if self.split.pane.is_empty() {
             self.environment.filtering = false;

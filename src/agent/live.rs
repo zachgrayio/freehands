@@ -23,6 +23,18 @@ pub(super) struct Live {
 }
 
 impl Live {
+    // Headless exec still verifies and journals command boundaries, but has
+    // no consumer for filesystem previews. Leave the signal channel closed.
+    pub async fn solo(s: &Session, label: &str) -> anyhow::Result<(Self, Arc<Turn>)> {
+        let turn = Arc::new(
+            crate::session::undo::Snapshots::new(s)?
+                .checkpoint_for(label, true)
+                .await?,
+        );
+        let (_, signals) = mpsc::channel(1);
+        Ok((Self::with_signals(turn.clone(), signals, None), turn))
+    }
+
     pub async fn new(s: &Session, turn: Arc<Turn>) -> Self {
         // FSEvents reports canonical paths (notably /private/var rather than
         // /var on macOS). Match those paths against canonical watch roots.
@@ -58,6 +70,13 @@ impl Live {
         .await
         .ok()
         .and_then(Result::ok);
+        Self::with_signals(turn, signals, watcher)
+    }
+    fn with_signals(
+        turn: Arc<Turn>,
+        signals: mpsc::Receiver<()>,
+        watcher: Option<RecommendedWatcher>,
+    ) -> Self {
         Self {
             turn,
             before: None,

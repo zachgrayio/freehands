@@ -105,6 +105,14 @@ impl Split {
             }
         }
     }
+    /// Only the collapsed handle overlaps the document itself.
+    pub fn restore_handle(&self) -> Rect {
+        if self.pane.is_empty() {
+            self.handle
+        } else {
+            Rect::default()
+        }
+    }
     pub fn draw(&self, f: &mut Frame, p: Palette) {
         let ink = if self.drag.is_some() {
             p.accent

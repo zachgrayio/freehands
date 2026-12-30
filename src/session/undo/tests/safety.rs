@@ -145,3 +145,28 @@ async fn missing_restore_blob_preserves_failing_file_and_rolls_back_previous() -
     assert_eq!(p.read("b"), "edited b");
     Ok(())
 }
+
+#[test]
+fn rollback_guard_ignores_timestamp_skew_but_not_a_concurrent_edit() -> Result<()> {
+    use crate::session::undo::restore::installed;
+    let p = Project::new()?;
+    p.write("staged", "installed");
+    let expected = installed(&p.path("staged"))?;
+    let path = p.path("a");
+    fs::rename(p.path("staged"), &path)?;
+    let skew = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    let set_time = || {
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(skew)
+    };
+    set_time()?;
+    assert!(installed(&path)? == expected);
+    p.write("a", "different");
+    set_time()?;
+    assert!(installed(&path)? != expected);
+    fs::remove_file(&path)?;
+    assert!(installed(&path)?.is_none());
+    Ok(())
+}

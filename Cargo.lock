@@ -2865,6 +2865,7 @@ dependencies = [
  "itertools 0.14.0",
  "libc",
  "memchr",
+ "memmap2",
  "mermaid-text",
  "notify",
  "portable-pty",
