@@ -46,23 +46,23 @@ http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_
 # Compile the fork’s bgrep and REPL with the upstream stage-0 toolchain.
 http_file(
     name = "blood_bootstrap_windows",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-windows-x86_64.zip"],
-    sha256 = "14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"],
+    sha256 = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914",
 )
 http_file(
     name = "blood_bootstrap_linux",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-linux-x86_64.tar.gz"],
-    sha256 = "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz"],
+    sha256 = "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
 )
 http_file(
     name = "blood_bootstrap_macos",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.21/blood-0.0.21-macos-arm64.tar.gz"],
-    sha256 = "6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a",
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz"],
+    sha256 = "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
 )
 http_file(
     name = "blood_source",
-    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/1c48a2391ac896fdd2c8948d643c291eb34fd5f2"],
-    sha256 = "4fd58a9e488e24d96c6c523075185e8c9f51a8c4c68a19f7321f15798bc245d4",
+    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/e0c94ebfd7fcc82690bed354ce370fa3d154cda5"],
+    sha256 = "42a188fb5de75bae7cfc65e2707545e606bf4e228c613eae2626d9a7045ac02f",
 )
 
 bazel_dep(name = "rules_rs", version = "0.2.7")

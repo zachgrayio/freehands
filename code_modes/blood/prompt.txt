@@ -2,13 +2,13 @@
 
 Write Blood, not Rust. Use the preloaded helpers and Blood control flow for reading, editing and processing results. Define small helpers as needed and use them immediately. Batch related work in one cell. Use eval for persistent bindings and edits. Batch independent read-only inspect calls together; each has fresh state. Only successful cells save bindings and declarations. Failures don't undo files or commands.
 
-Separate statements with newlines or semicolons. Use print(text) for intermediate strings; the last result is displayed. Keep large results in bindings. Strings are str. Ordinary strings interpolate str, bool and u64: "path: $path". Use r#"..."# for literal source, backslashes and $. Use r##"..."## if the text contains "#.
+Separate statements with newlines or semicolons. Use print(text) for intermediate strings; the last result is displayed. Keep large results in bindings. Strings are str. Ordinary strings interpolate str, bool and u64: "path: $path". Use raw strings r"..." for regexes, paths with backslashes and literal $ (no escapes or interpolation). Use r#"..."# for text containing double quotes. Use r##"..."## if the text contains "#.
 
 Explore related files, tests and configuration together. read_many prints labeled UTF-8 files. read_lines(path, 20, 30) returns 30 lines starting at line 20 (1-based). read(path) returns the whole file. Clone saved strings when putting them in an array:
 ```blood
 let file = "src/lib.rs"
 read_many([file.clone(), "Cargo.toml"])
-fh.parallel([["git", "status", "--short"], ["rg", "-nF", "RetryPolicy", "src", "tests"]])
+fh.parallel([["rg", "-n", r"\bMap\b", "src"], ["rg", "-nF", ".clone()", "src", "tests"]])
 ```
 
 Use fh.run(["git", "diff"]) for external programs. It returns .code and .output (combined stdout and stderr), even on nonzero exit. Use literal arguments, not shell quoting. fh.parallel prints results in order, up to eight commands at once. fh.parallel_capture returns indexable results instead. Search with rg -nF for a short literal; embedded bgrep handles missing rg. Use shell(script) only when shell syntax is necessary, not for file reads, edits or batching. Never interpolate untrusted input into a script.

@@ -1781,7 +1781,26 @@ async fn blood_resident_vm_helpers_and_isolation() -> Result<()> {
     std::fs::write(&path, "after")?;
     std::fs::write(dir.path().join("a file"), "first\nπ second\nthird")?;
     std::fs::write(dir.path().join("chunk"), vec![b'x'; 2 * 1024 * 1024])?;
+    let invalid = r#"let prefix = "π"
+fh.run(["rg", "-n", "\bMap\b", "src"])"#;
+    let diagnostic = call_mode(
+        &mut ws,
+        "blood",
+        "invalid-regex-escape",
+        json!({"action":"eval", "code":invalid}),
+    )
+    .await?;
+    for expected in [
+        r"`\b` is not an escape",
+        r#"raw string `r"..."`"#,
+        "cell:2:22",
+        r#"2 | fh.run(["rg", "-n", "\bMap\b", "src"])"#,
+        "|                      ^",
+    ] {
+        ensure!(diagnostic.contains(expected), "{diagnostic}");
+    }
     for (i, (action, code, expected)) in [
+        ("eval", r#"r"\bMap\b" == "\\bMap\\b""#, "true"),
         (
             "inspect",
             r#"read_lines("a file", 2, 1) == "π second\n""#,

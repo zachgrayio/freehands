@@ -1,4 +1,4 @@
-namespace blood.repl;
+namespace blood.repl
 
 priv extern service Bridge {
     fn search_args() -> u64 = "fh_search_args";
@@ -126,6 +126,20 @@ priv fn check(code: str) {
     provide { Bridge } { Bridge.checked(start, end, message) }
 }
 
+/// The REPL flattens diagnostics into a message. Recover the original span
+/// only on syntax errors, without evaluating the cell or replaying callbacks.
+priv fn syntax_message(code: str, message: str) -> str {
+    try { let _ = parse_cell(code)? } catch {
+        blood.Rejected { diags } => {
+            if diags.len() > 0 && diags[0].site is .Text { lo, hi } {
+                let snippet = blood.diag.render_snippet_lines("cell", code, lo.to_u64(), hi.to_u64(), 1, 1, "", blood.diag.SnippetLayout {})
+                return "$message\n$snippet"
+            }
+        }
+    }
+    message.clone()
+}
+
 /// Ordinary Blood declarations, evaluated once without loading the std store.
 priv const FREEHANDS_PRELUDE: str = r#"
 fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }
@@ -220,6 +234,7 @@ priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error }
                 name.clone()
             } else { s.eval_with(code, mut host)? }
         } catch {
+            blood.repl.Error { message, code: .Some(.Syntax) } => { status = 1; syntax_message(code, message) }
             blood.repl.Error { message, .. } => { status = 1; message }
         }
         for (name, ty) in s.variables() { provide { Bridge } { Bridge.binding(name, ty) } }
