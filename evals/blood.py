@@ -103,7 +103,7 @@ def metrics(attempts):
                 edits=count(r'\b(?:write|replace_once)\s*\('),
                 commands=count(r'\bfh\.(?:run|parallel(?:_capture)?|argv)\s*\('),
                 rg=count(r'\[\s*(?:r#*)?"rg"'),
-                shell=count(r'\bshell\s*\(|\[\s*(?:r#*)?"(?:/bin/)?(?:ba)?sh"'))
+                shell=count(r'(?<![.\w])shell\s*\(|\[\s*(?:r#*)?"(?:/bin/)?(?:ba)?sh"'))
 
 
 async def trial(args, bridge, image, mounts, case, job):

@@ -35,3 +35,8 @@ class BloodMetricsTests(TestCase):
         self.assertEqual((row['first_syntax_ok'], row['first_ok'], row['recovered']), (1, 0, 1))
         self.assertEqual((row['shell'], row['reads'], row['edits'], row['escapes']), (2, 1, 1, 1))
         self.assertFalse(metrics([])['first_syntax_ok'])
+
+    def test_rust_shell_method_in_source_is_not_delegation(self):
+        row = metrics([('let source = r"gctx.shell().status()"', False, ''),
+                       ('fn errors() -> str { shell(r"ls") }', False, '')])
+        self.assertEqual(row['shell'], 1)
