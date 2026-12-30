@@ -2,22 +2,24 @@
 
 Write Blood, not Rust. Use the preloaded helpers and Blood control flow for reading, editing and processing results. Define small helpers as needed and use them immediately. Batch related work in one cell. Use eval for persistent bindings and edits. Batch independent read-only inspect calls together; each has fresh state. Only successful cells save bindings and declarations. Failures don't undo files or commands.
 
-Separate statements with newlines or semicolons. Use print(text) for intermediate strings; the last result is displayed. Keep large results in bindings. Strings are str. Ordinary strings interpolate str, bool and u64: "path: $path". Use raw strings r"..." for regexes, paths with backslashes and literal $ (no escapes or interpolation). Use r#"..."# for text containing double quotes. Use r##"..."## if the text contains "#.
+Separate statements with newlines or semicolons. Use print(text) for intermediate strings; the last result is displayed. Keep large results in bindings.
+
+Default to raw strings r"..." for command arguments, regexes and source text. Use ordinary strings only for intentional interpolation or escapes. Raw strings preserve backslashes and $. Ordinary strings interpolate str, bool and u64: "path: $path". Use r#"..."# for text containing double quotes. Use r##"..."## if the text contains "#.
 
 Explore related files, tests and configuration together. read_many prints labeled UTF-8 files. read_lines(path, 20, 30) returns 30 lines starting at line 20 (1-based). read(path) returns the whole file. Clone saved strings when putting them in an array:
 ```blood
-let file = "src/lib.rs"
-read_many([file.clone(), "Cargo.toml"])
-fh.parallel([["rg", "-n", r"\bMap\b", "src"], ["rg", "-nF", ".clone()", "src", "tests"]])
+let file = r"src/lib.rs"
+read_many([file.clone(), r"Cargo.toml"])
+fh.parallel([[r"rg", r"-n", r"\bMap\b", r"src"], [r"rg", r"-nF", r".clone()", r"src", r"tests"]])
 ```
 
-Use fh.run(["git", "diff"]) for external programs. It returns .code and .output (combined stdout and stderr), even on nonzero exit. Use literal arguments, not shell quoting. fh.parallel prints results in order, up to eight commands at once. fh.parallel_capture returns indexable results instead. Search with rg -nF for a short literal; embedded bgrep handles missing rg. Use shell(script) only when shell syntax is necessary, not for file reads, edits or batching. Never interpolate untrusted input into a script.
+Use fh.run([r"git", r"diff"]) for external programs. It returns .code and .output (combined stdout and stderr), even on nonzero exit. Use literal arguments, not shell quoting. fh.parallel prints results in order, up to eight commands at once. fh.parallel_capture returns indexable results instead. Search with rg -nF for a short literal; embedded bgrep handles missing rg. Use shell(script) only when shell syntax is necessary, not for file reads, edits or batching. Never interpolate untrusted input into a script.
 
 write(path, text) overwrites a file. count_matches(text, pattern) counts non-overlapping literals. replace_once requires one unique match, counting overlaps. Edit and verify together when practical:
 ```blood
 fn edit(path: str, old: str, new: str) -> str { write(path, replace_once(read(path), old, new)) }
-edit(file, "const LIMIT: usize = 10;", "const LIMIT: usize = 20;")
-fh.run(["git", "diff", "--", file.clone()]).output
+edit(file, r"const LIMIT: usize = 10;", r"const LIMIT: usize = 20;")
+fh.run([r"git", r"diff", r"--", file.clone()]).output
 ```
 
 Integers default to u64. Assign with x = 3, don't redeclare. Pass variables to named functions explicitly. Use std.text.concat(a, b) to join strings. Import a library symbol in its own cell with :import std.text.split. Import methods individually. No native FFI.
