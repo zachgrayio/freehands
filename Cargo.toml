@@ -76,6 +76,7 @@ resvg = { version = "0.51", default-features = false, features = ["text", "syste
 ripgrep = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40", features = ["pcre2"] }
 rkyv = "0.8"
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "which-command"] }
+rust-latex-parser = { version = "0.2", default-features = false, features = ["unicode"] }
 rustix = { version = "1", features = ["stdio"] }
 same-file = "1"
 schemars = "1"
@@ -193,6 +194,7 @@ resvg.workspace = true
 ripgrep.workspace = true
 rkyv.workspace = true
 rmcp.workspace = true
+rust-latex-parser.workspace = true
 same-file.workspace = true
 schemars.workspace = true
 serde.workspace = true

@@ -353,3 +353,56 @@ fn nested_image_inside_link_restores_outer_target_and_ignores_empty_urls() {
     );
     assert!(!buf[(empty_col, 3)].modifier.contains(Modifier::UNDERLINED));
 }
+
+#[test]
+fn latex_stream_and_replay_render_but_copy_markdown() {
+    let source = r"**Math** $x^2$ and \( \alpha + \beta \).
+
+\[
+\frac{1}{2}
+\]
+
+$$\sqrt{x_1}$$
+
+```math
+y^3
+```
+
+```latex
+\pi
+```
+
+Cost $5 and $10, `$x^2$` and `\(y^3\)`.
+
+```rust
+// $z^2$ and \(z^2\)
+```";
+    for stream in [false, true] {
+        let mut feed = Feed::default();
+        if stream {
+            feed.user("Explain");
+            for chunk in source.split_inclusive(['$', '\\', '`']) {
+                feed.delta(chunk);
+            }
+            feed.end_response();
+        } else {
+            feed.markdown(source);
+        }
+        let mut wide = screen(90, 35);
+        paint(&mut feed, &mut wide, Theme::Slate);
+        let text = contents(&wide);
+        for expected in [
+            "Math x² and α + β.",
+            "½",
+            "√x₁",
+            "y³",
+            "π",
+            r"Cost $5 and $10, $x^2$ and \(y^3\).",
+            r"// $z^2$ and \(z^2\)",
+        ] {
+            assert!(text.contains(expected), "{expected:?} missing: {text}");
+        }
+        feed.select(-1);
+        assert_eq!(feed.selected(), Some(source));
+    }
+}
