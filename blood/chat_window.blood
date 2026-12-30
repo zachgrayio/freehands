@@ -25,7 +25,6 @@ priv struct ChatWindow {
     priv hint: str = ""
     priv font: u8 = 15
     priv advance: f32 = 0.0
-    priv icons: Vec<tui.gpu.CellIcon> = []
     priv thumbnails: Vec<WindowPicture> = []
     priv image: WindowPicture = WindowPicture {}
     priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
@@ -202,7 +201,6 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
         glyph(mut popup,x+9.0,height-25.0,span-16.0,hint,colors[3],13.0)
     }
     let expanded = w.chrome.popup || desk.nav.menu is .Some(_) || !hint.is_empty()
-    let icons = w.icons.view_of()
     metrics.underlay = !inline.is_empty()
     // Native chrome changes on events. An animation deadline alone need
     // not rebuild the entire GPU scene when the canvas stayed identical.
@@ -226,7 +224,7 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
                         view.spacer("bar",.Fill,.Fixed { pt: top })
                         view.stack("document",ui.Box.fill()) { mut view =>
                             for i in 0..inline.len() { draw_texture(mut view,inline[i],i) }
-                            tui.gpu.draw_with_icons(mut view,"chat",grid,metrics,icons)
+                            tui.gpu.draw(mut view,"chat",grid,metrics)
                         }
                     }
                 }
@@ -562,8 +560,7 @@ priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options
     }
     let rt = desktop_runtime()
     let rail = desktop_runtime()
-    let w = ChatWindow { faces: desk_assets(mut sh), icons: desk_icons(mut sh) }
-    defer release_icons(mut sh,w.icons)
+    let w = ChatWindow { faces: desk_assets(mut sh) }
     defer release_picture(mut sh, mut w.image)
     defer trim_textures(mut sh, mut w.thumbnails, 0)
     let scene = ui.Scene.new<u8>(w.width, w.height)

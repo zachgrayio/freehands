@@ -267,31 +267,11 @@ test "desktop ownership indication probes a real lock without creating one or ch
     }
 }
 
-test "desktop status textures are nonempty square RGBA icons" {
-    for (cluster,source) in desk_symbols() {
-        assert std.text.str_width(cluster) == 2
-        let canvas = svg.render(source,64,64)?
-        assert canvas.pixels.len() == 64*64*4
-        let samples = 0u64
-        for i in 0..4096 { if canvas.pixels[i*4+3] > 0 { samples += 1 } }
-        assert samples > 500 && samples < 4096
-    }
-}
-
-test "desktop check and cross have distinct colored sprites for Markdown status cells" {
-    let found = 0u64
-    for (cluster,source) in desk_symbols() {
-        if cluster != "✅" && cluster != "❌" { continue }
-        let canvas = svg.render(source,64,64)?
-        let colored = 0u64
-        for i in 0..4096 {
-            if canvas.pixels[i*4+3] < 128 { continue }
-            let r = canvas.pixels[i*4]
-            let g = canvas.pixels[i*4+1]
-            if (cluster == "✅" && g > r) || (cluster == "❌" && r > g) { colored += 1 }
-        }
-        assert colored > 500
-        found |= if cluster == "✅" { 1 } else { 2 }
-    }
-    assert found == 3
+test "Markdown status cells keep their complete graphemes for the desktop font cascade" {
+    let b = markdown_body("| Tool | Status |\n|---|---|\n| Read | ✅ Yes |\n| Edit | ❌ No |\n| Test | 👩🏽‍💻 OK |")
+    let lines: Vec<str> = []
+    let styles: Vec<StyledRow> = []
+    wrap_body(b, 64, mut lines, mut styles, "")
+    let text = std.text.join(lines, "\n")
+    for status in ["✅ Yes", "❌ No", "👩🏽‍💻 OK"] { assert text.contains(status) }
 }
