@@ -42,6 +42,8 @@ pub struct Launch {
     pub reasoning_effort: Option<String>,
     /// Offer the write-intent field to workspace sessions. Defaults to true.
     pub advertise_editing: Option<bool>,
+    /// Shorten old tool outputs once the Claude prompt cache has expired. Defaults to true.
+    pub trim_expired_context: Option<bool>,
     /// Maximum peer reservation wait in milliseconds. Defaults to 5000.
     #[schemars(range(max = MAX_WAIT))]
     pub peer_claim_wait_ms: Option<u64>,

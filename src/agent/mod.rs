@@ -653,6 +653,7 @@ impl<R: shell::Runner> Agent<R> {
         let mut label = (self.solo_exec() && c.workspace.is_none())
             .then(|| text.chars().take(200).collect::<String>());
         self.edits(c).await?;
+        self.trim_expired(c).await?;
         if self.settings.tool.is_auto() {
             ensure!(
                 !self.settings.providers().is_empty(),
