@@ -78,7 +78,8 @@ impl Feed {
             | Options::ENABLE_DEFINITION_LIST
             | Options::ENABLE_GFM
             | Options::ENABLE_TABLES;
-        let events = Parser::new_ext(raw, flags);
+        let raw = super::math::delimiters(raw, flags);
+        let events = Parser::new_ext(&raw, flags);
         if !(images && raw.contains("![")) && !raw.contains("```") && !raw.contains("~~~") {
             self.markdown_events(events, start);
             return;
@@ -90,7 +91,10 @@ impl Feed {
         while let Some((event, range)) = events.next() {
             if depth == 0
                 && let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = &event
-                && (language(info, "mermaid") || (images && language(info, "svg")))
+                && (language(info, "mermaid")
+                    || language(info, "math")
+                    || language(info, "latex")
+                    || (images && language(info, "svg")))
             {
                 // CommonMark also emits End(CodeBlock) at EOF. Only replace a
                 // real, closed fence, never an interrupted response.
@@ -105,6 +109,15 @@ impl Feed {
                     }
                 }
                 if end < range.end
+                    && (language(info, "math") || language(info, "latex"))
+                    && let Some(text) = super::math::render(&source)
+                {
+                    pending.extend([
+                        Event::Start(Tag::Paragraph),
+                        Event::Text(text.into()),
+                        Event::End(TagEnd::Paragraph),
+                    ]);
+                } else if end < range.end
                     && language(info, "svg")
                     && let Some(preview) = self.images.svg(&source)
                 {

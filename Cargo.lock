@@ -2879,6 +2879,7 @@ dependencies = [
  "ripgrep",
  "rkyv",
  "rmcp",
+ "rust-latex-parser",
  "same-file",
  "schemars 1.2.3",
  "serde",
@@ -7611,6 +7612,12 @@ checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "rust-latex-parser"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8df072fb6725cee69fb2edf4aae54ec16d1ac28672a32e1d7f8c604f6c1afa0"
 
 [[package]]
 name = "rustc-hash"

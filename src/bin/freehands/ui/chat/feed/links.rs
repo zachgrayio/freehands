@@ -164,7 +164,7 @@ impl Feed {
         let styles = FlatMarkdown::default();
         let current = styles.link_id.clone();
         let mut stack = Vec::new();
-        let events = events.inspect(|event| {
+        let events = super::math::events(events).inspect(|event| {
             // tui-markdown asks for the link style on both the opening tag
             // (label) and the closing tag (printed destination). Restore the
             // enclosing link (or 0) as soon as the next event arrives.
