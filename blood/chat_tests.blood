@@ -63,6 +63,8 @@ test "notebook auto interleaves in submission order and keeps classic folds" {
     feed_finish(mut f)
     let closed = feed_snapshot(mut f, true)
     assert closed.contains("▸ sql [1]") && closed.contains("isolated") && !closed.contains("Tasks")
+    let header = cell_header(f.cells[0], "▸", 90)
+    assert header.text.ends_with("0.1s") && header.spans[header.spans.len()-1].ink.tone == .Comment
     assert !closed.contains("same command") && !closed.contains("sql result")
     for i in 0..3 { let row = f.hits[i].row; assert feed_click(mut f, row) }
     let opened = feed_snapshot(mut f, true)
@@ -120,7 +122,10 @@ test "source and result have independent preview limits across reflow" {
     feed_start(mut f, "r", "Bash", "Read data", "${src}last source")
     feed_complete(mut f, "r", "Read data · exit 1 · 0.4s", "${data}last result\n[cell 1]", .None)
     let closed = feed_snapshot(mut f, true)
-    assert closed.contains("error") && !closed.contains("Show all output") && !closed.contains("last result")
+    assert closed.contains("0.4s") && !closed.contains("error")
+    let header = cell_header(f.cells[0], "▸", 90)
+    assert header.text.ends_with("0.4s") && header.spans[header.spans.len()-1].ink.tone == .Deletion
+    assert !closed.contains("Show all output") && !closed.contains("last result")
     assert feed_click(mut f, 0)
     let open = feed_snapshot(mut f, true)
     assert open.contains("Show all code") && open.contains("Show all output")

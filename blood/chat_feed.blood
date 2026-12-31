@@ -20,6 +20,7 @@ priv struct FeedCell {
     priv source_tail: Option<PackedOutput> = .None
     priv packed: Option<PackedOutput> = .None
     priv status: str = ""
+    priv failed: bool = false
     priv isolated: bool = false
     priv number: Option<u64> = .None
     priv table: Option<Table> = .None
@@ -292,7 +293,8 @@ priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done:
         if (try summary.rfind(" · exit ")).ok() is .Some(pos) {
             let suffix = summary[pos+" · exit ".len()..summary.len()]
             if (try suffix.find(" · ")).ok() is .Some(end) {
-                f.cells[index].status = if suffix[0..end] == "0" { single(suffix[end+" · ".len()..suffix.len()].clone()) } else { "error" }
+                f.cells[index].failed = suffix[0..end] != "0"
+                f.cells[index].status = single(suffix[end+" · ".len()..suffix.len()].clone())
             }
         }
         if done is .Some(result) && result.status == 0 {
@@ -340,7 +342,7 @@ priv fn cell_preview(c: FeedCell, width: u64, index: u64, source: bool, mut rows
             }
         }
         if pos < line.end {
-            let tone: syntax.Tone = if source { .Property } else if c.status == "error" { .Deletion } else { .Comment }
+            let tone: syntax.Tone = if source { .Property } else if c.failed { .Deletion } else { .Comment }
             style.spans.push(InkRange { end: prefix.len()+line.end-line.start, ink: Ink { tone } })
         }
         styles.push(move style)
@@ -425,7 +427,7 @@ priv fn cell_header(c: FeedCell, mark: str, width: u64, now: u64 = 0, screen: bo
         cell_meter(mut end,"RAM",r.ram,room >= 34,c.finished)
     }
     if !status.is_empty() || !end.text.is_empty() {
-        ink_text(mut end,time,if c.status == "error" { Ink { tone: .Deletion } } else { muted })
+        ink_text(mut end,time,if c.failed { Ink { tone: .Deletion } } else { muted })
     }
     let length = std.text.str_width(end.text)
     let show = length > 0 && length+2 <= remaining
