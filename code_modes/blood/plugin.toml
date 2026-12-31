@@ -2,7 +2,7 @@ name = "blood"
 label = "Blood"
 protocol = 1
 command = "../freehands_blood"
-description = 'Persistent Blood notebook. Batch declarations, bindings and expressions in one cell. Use read_many(["src/lib.rs", "Cargo.toml"]), read_lines(path, 1, 20), and fh.parallel([["git", "status"], ["ls"]]). fh.run(["git", "diff"]) returns .code and .output.'
+description = 'Persistent Blood notebook. Default to raw strings r"..." for command arguments, regexes and source text. Use ordinary strings only for intentional interpolation or escapes. Batch declarations, bindings and expressions in one cell. Use read_many([r"src/lib.rs", r"Cargo.toml"]), read_lines(path, 1, 20), and fh.parallel([[r"git", r"status"], [r"rg", r"-n", r"\bMap\b", r"src"]]). fh.run([r"git", r"diff"]) returns .code and .output.'
 
 [editor]
 extension = "blood"

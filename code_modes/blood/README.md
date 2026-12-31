@@ -14,8 +14,9 @@ Blood is bundled and included in [Auto mode](../../docs/code-modes.md#auto-mode)
 
 Run this example as one cell. Separate statements with newlines or semicolons.
 Strings have type `str`. Ordinary strings interpolate `str`, `bool` and `u64`
-without imports: `let n = 42; "answer: $n"`. For regexes and paths, use raw
-strings like `r"\bMap\b"` to preserve backslashes and `$` without interpolation.
+without imports: `let n = 42; "answer: $n"`. Default to raw strings for command arguments,
+regexes and source text. `r"\bMap\b"` preserves backslashes and `$`. Use ordinary
+strings only when you want interpolation or escape processing.
 Use `r#"..."#` when the text contains double quotes and `r##"..."##` when it
 contains `"#`. For literal searches, prefer `rg -F`.
 
@@ -59,27 +60,27 @@ quoting or JSON encoding are needed. Use `.clone()` when putting a saved string 
 an array so the notebook retains the original binding.
 
 ```blood
-let file = "README.md"
-read_many([file.clone(), "Cargo.toml"])
-fh.parallel([["git", "status", "--short"], ["rg", "-nF", "code mode", file.clone()]])
+let file = r"README.md"
+read_many([file.clone(), r"Cargo.toml"])
+fh.parallel([[r"rg", r"-n", r"\bMap\b", r"src"], [r"rg", r"-nF", r"code mode", file.clone()]])
 ```
 
 Save results to work with them in later cells:
 
 ```blood
-let checks = fh.parallel_capture([["git", "diff", "--check"], ["git", "diff", "--stat"]])
+let checks = fh.parallel_capture([[r"git", r"diff", r"--check"], [r"git", r"diff", r"--stat"]])
 if checks[0].code == 0 { checks[1].output } else { checks[0].output }
 ```
 
 - `read_many(paths)` prints labeled files in order, including per-file errors.
   `read_lines(path, 20, 30)` returns up to 30 lines starting at line 20 (1-based).
 - `read(path)` returns UTF-8 text. `write(path, text)` overwrites the file.
-  Example: `write("notes.txt", replace_once(read("notes.txt"), "old", "new"))`.
+  Example: `write(r"notes.txt", replace_once(read(r"notes.txt"), r"old", r"new"))`.
   The pattern must match exactly once, including overlaps.
 - `count_matches(text, pattern)` returns a `u64` count of non-overlapping literal
   matches. Both it and `replace_once` reject empty patterns. They run in
   [native Blood](../../docs/native-blood.md), not through the Rust bridge.
-- `fh.run(["git", "status"])` returns a result with `.code` (signed exit status)
+- `fh.run([r"git", r"status"])` returns a result with `.code` (signed exit status)
   and `.output` (combined stdout and stderr). A nonzero exit is a result, not an error.
 - `fh.parallel` prints labeled results in input order, up to eight commands at once.
   `fh.parallel_capture` returns an indexable buffer of results. Limit each command
@@ -87,19 +88,19 @@ if checks[0].code == 0 { checks[1].output } else { checks[0].output }
   per cell. Keep large values in bindings and display excerpts.
 - An installed `rg` wins. If missing, Blood command helpers use bgrep built into
   `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
-- In an unpeered live eval without edits, `let id = spawn(fh.argv(["git", "status"]))`
+- In an unpeered live eval without edits, `let id = spawn(fh.argv([r"git", r"status"]))`
   returns a string job ID. The default timeout is 120 seconds. Set a timeout with
-  `spawn_for(fh.argv(["git", "status"]), "30")`. `poll(id)` returns the string
+  `spawn_for(fh.argv([r"git", r"status"]), "30")`. `poll(id)` returns the string
   `"true"` or `"false"`.
   Collect with `wait(id)` or `await(id)` for JSON text, or stop with `cancel(id)`.
   The host stops outstanding jobs at turn end.
 
 ### String commands (compatibility)
 
-- `run("git status --short")` returns stdout or fails on nonzero exit.
+- `run(r"git status --short")` returns stdout or fails on nonzero exit.
   `capture(command)` returns JSON text `[exit_code, combined_output]`. There is no
   implicit shell. Simple commands split on whitespace. For exact arguments use
-  `fh.argv(["git", "diff", "--", "my file.txt"])` to encode the JSON array.
+  `fh.argv([r"git", r"diff", r"--", r"my file.txt"])` to encode the JSON array.
 - `shell(script)` passes a complete script to Bash on Unix or PowerShell on
   Windows without JSON encoding. Like `run`, it returns stdout or fails on a
   nonzero exit. Use it for shell syntax, not for untrusted arguments.
