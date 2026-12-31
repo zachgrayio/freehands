@@ -94,7 +94,7 @@ priv fn draw_status(mut s: Chat, t: tui.Theme, mut v: tui.View<TurnEvent>, show_
     let selected = s.feed.selected is .Some(_)
     let search = s.feed.search is .Some(_)
     let keys = if s.composer.active is .Some(_) { "Enter run · Tab complete · Esc ask" }
-        else if s.notebook { "F4 search · Alt+↓ input" } else { "F4 search" }
+        else { "F4 search" }
     let pct = std.num.min(s.percent, 100u64)
     let suffix = " $pct%"
     let cost = meter_cost(s.meter,show_cost)

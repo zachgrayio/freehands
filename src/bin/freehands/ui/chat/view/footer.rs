@@ -69,8 +69,6 @@ impl Ui {
         };
         let keys = if self.notebook.composer.active() {
             "Enter run · Tab complete · Esc ask"
-        } else if self.feed.notebook() {
-            "F4 search · Alt+↓ input"
         } else {
             "F4 search"
         };

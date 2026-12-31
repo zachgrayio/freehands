@@ -151,6 +151,7 @@ fn live_border_reserves_connection_and_keeps_queued_input_above_it() {
         assert!(rows[i - 5].contains("Last response"), "{rows:?}");
         assert!(rows[i - 4].trim().is_empty());
         assert!(rows[i - 3].contains("queued question"));
+        assert_eq!(rows[i - 3].contains("Alt+↑ recall"), width == 80);
         assert!(rows[i - 2].trim().is_empty() && rows[i - 1].trim().is_empty());
         let protocol = if http { "http2" } else { "ws" };
         // Waiting for the first response isn't a live steering window, even on WS.
