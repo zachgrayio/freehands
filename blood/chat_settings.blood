@@ -42,7 +42,7 @@ priv fn validate_preferences(cfg: std.json.Value, entries: Vec<Registration>) fa
         if key == "theme" && !theme_names().contains(text) { fail provider_error("Unknown theme") }
         if key == "reasoning_effort" && !efforts().contains(text) { fail provider_error("Invalid reasoning_effort") }
     }
-    for key in ["show_cost", "advertise_editing"] {
+    for key in ["show_cost", "preview_ignored_edits", "advertise_editing"] {
         if cfg.get_view(key) is .Some(v) && !v.is_null() && v.as_bool() is .None { fail provider_error("Expected boolean: $key") }
     }
     for key in ["parallel_reads", "peer_claim_wait_ms"] {

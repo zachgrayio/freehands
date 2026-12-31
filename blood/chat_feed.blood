@@ -730,7 +730,7 @@ priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
                 .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
                 .File { file } | .FileButton { file, .. } => {
                     if hit.action is .FileButton { length, .. } && (col < 9 || col.to_u64() >= 9+length) { continue }
-                    f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
+                    toggle_patch_file(mut f.diffs[i].files[file])
                     if f.diffs[i].files[file].expanded { f.reveal_patch = .Some((i,file)) }
                 }
                 .Tasks => f.groups[i].open = !f.groups[i].open

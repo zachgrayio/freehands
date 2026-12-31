@@ -1,0 +1,52 @@
+/// Only explicitly declared, ignored regular files are eligible. The ordinary
+/// path records metadata without opening the file. Charge both images, including
+/// repeat edits, against a single turn's budget. No private bytes in Git or JSON.
+namespace freehands
+
+priv const IGNORED_TURN_BYTES: u64 = 4 << 20
+priv struct IgnoredImage { priv stamp: Stamp, priv text: Option<str> }
+priv struct IgnoredChange { priv before: IgnoredImage, priv after: IgnoredImage }
+priv struct IgnoredPreview { priv before: str, priv after: str }
+
+priv fn ignored_text(root: str, name: str, state: Stamp, mut budget: u64) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    if budget == 0 { return .None }
+    let size = match state { .Missing => return .Some(""), .File { bytes, .. } => bytes }
+    if size > 256 << 10 || size > budget { return .None }
+    budget -= size
+    let data = read_local(root, name, size) ?? return .None
+    if data.len() != size || stamp(root, name) != .Some(state) { return .None }
+    let text = data.into_str() ?? return .None
+    if text.contains("\0") { return .None }
+    .Some(move text)
+}
+
+priv fn remember_ignored(mut changes: Map<str, IgnoredChange>, name: str, change: IgnoredChange) {
+    if changes.get_cloned_str(name) is .Some(prior) {
+        // Never bridge a gap in the observed history with a private preview.
+        if prior.after.text != change.before.text { prior.before.text = .None }
+        prior.after = change.after.clone()
+        let _ = changes.put(name.clone(), move prior)
+    } else { let _ = changes.put(name.clone(), change.clone()) }
+}
+
+priv fn ignored_summary(old: Stamp, next: Stamp) -> str {
+    if old is .File { bytes: a, .. } {
+        if next is .File { bytes: b, .. } {
+            return if b >= a { "Modified · +${b-a} B" } else { "Modified · -${a-b} B" }
+        }
+        return "Deleted · $a B"
+    }
+    if next is .File { bytes, .. } { return "Created · $bytes B" }
+    "Created then deleted"
+}
+
+priv fn ignored_notice(mut patch: InlineDiff, name: str, change: Option<IgnoredChange>) {
+    let heading = "Ignored: $name"
+    if change is .Some(edit) {
+        heading.push(" · ${ignored_summary(edit.before.stamp, edit.after.stamp)}")
+        if edit.before.text is .Some(a) && edit.after.text is .Some(b) && a != b {
+            patch.previews.put(heading.clone(), IgnoredPreview { before: a.clone(), after: b.clone() })
+        }
+    }
+    patch.text.push("$heading\n")
+}

@@ -50,6 +50,7 @@ fn generated_controls_cover_missing_nested_fields_and_dynamic_keys() {
             .expect("generated field")
     };
     assert_eq!(field("tool").spec["default"], "auto");
+    assert_eq!(field("preview_ignored_edits").spec["default"], false);
     assert!(matches!(field("auto_providers").kind, Kind::Providers));
     assert_eq!(field("auto_providers").spec["minItems"], 1);
     assert_eq!(field("auto_providers").spec["uniqueItems"], true);

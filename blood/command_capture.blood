@@ -7,11 +7,11 @@ priv enum Stamp { Missing, File { bytes: u64, modified: i64 } }
 
 priv struct Boundary {
     priv before: str
-    priv targets: Map<str, Stamp> = Map.new()
+    priv targets: Map<str, IgnoredImage> = Map.new()
 }
 
 /// src/session/undo/ignored.rs. Observe only explicit, non-aliased leaves.
-/// Never collect a preimage or descend into a declared ignored directory.
+/// Never descend into a declared ignored directory.
 priv fn stamp(root: str, name: str) -> Option<Stamp> needs { std.sys.Fs } {
     let _ = freehands.peer.paths(root, .Sensitive, [name.clone()], .Declaration) ?? return .None
     let m = try { std.sys.Fs.lstat(std.path.join(root, name))? } catch {
@@ -147,7 +147,8 @@ priv fn command_boundary(mut turn: SnapshotTurn, declared: Vec<str>) -> Boundary
     for name in names {
         if !ignored.contains_str(name) { continue }
         let old = stamp(s.root, name) ?? continue
-        boundary.targets.put(name.clone(), old)
+        let text = ignored_text(s.root, name, old, mut turn.ignored_budget)
+        boundary.targets.put(name.clone(), IgnoredImage { stamp: old, text })
     }
     boundary
 }
@@ -163,6 +164,8 @@ priv struct Restore {
 }
 
 priv struct InlineDiff {
+    // Sidecar for interactive chat. save_diff writes only text and actions.
+    priv previews: Map<str, IgnoredPreview> = Map.new()
     priv text: str = ""
     priv actions: Map<str, Restore> = Map.new()
 }
@@ -319,11 +322,15 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, 
     for (name, old) in targets {
         if interval.paths.contains_str(name) || movement.affected.contains_str(name) { continue }
         let new = stamp(s.root, name) ?? continue
-        if old == new { continue }
+        let text: Option<str> = .None
+        if old.text is .Some(_) { text = ignored_text(s.root, name, new, mut turn.ignored_budget) }
+        if old.stamp == new && (text is .None || text == old.text) { continue }
         claimed.push(name.clone())
         add_edit(mut edits, name, .Some(new is .Missing))
         if !turn.row.ignored.contains(name) { turn.row.ignored.push(name.clone()) }
-        patch.text.push("Ignored: $name\n")
+        let change = IgnoredChange { before: old.clone(), after: IgnoredImage { stamp: new, text } }
+        ignored_notice(mut patch, name, .Some(change.clone()))
+        remember_ignored(mut turn.ignored_changes, name, change)
     }
     if recorded || !patch.text.is_empty() {
         turn.row.ignored.sort_by(|a, b| a.cmp(b))

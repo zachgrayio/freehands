@@ -3,6 +3,7 @@
 namespace freehands
 
 priv struct FileFold {
+    priv preview: Option<IgnoredPreview> = .None
     priv heading: str
     priv path: str = ""
     priv notice: str = ""
@@ -75,12 +76,28 @@ priv fn parse_diff(title: str, text: str, peer: bool, inline: bool, actions: Map
     diff
 }
 
-priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore> = Map.new()) {
+priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore> = Map.new(), previews: Map<str, IgnoredPreview> = Map.new()) {
     let diff = parse_diff(title, text, peer, inline, actions)
+    if !peer && !previews.is_empty() {
+        for i in 0..diff.files.len() {
+            let key = diff.files[i].heading
+            if key.starts_with("Ignored: ") { diff.files[i].preview = previews.get_cloned_str(key) }
+        }
+    }
     if diff.files.is_empty() { return }
     let index = feed.diffs.len()
     feed.lines.push(.Patch { index })
     feed.diffs.push(move diff)
+}
+
+/// Compute unified hunks on first disclosure only, never during capture or replay.
+priv fn toggle_patch_file(mut file: FileFold) {
+    file.expanded = !file.expanded
+    if file.expanded && file.body.is_empty() && file.preview is .Some(images) {
+        let patch = diff.format_unified(images.before, images.after, "before", "after", 3).into_str_lossy()
+        let start = patch.find("@@ ") ?? 0
+        file.body = terminal.sanitize(patch[start..patch.len()].clone()).replace("\t", "    ")
+    }
 }
 
 priv fn reject_files(mut diff: FeedDiff, event: Rejection, mut next: Option<FileFold>) {
@@ -271,7 +288,7 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
     let reserve = 0u64
     let any_open = false
     for file in diff.files {
-        if file.path.is_empty() && file.body.is_empty() { notices += 1 }
+        if file.path.is_empty() && (file.body.is_empty() || file.preview is .Some(_)) { notices += 1 }
         if file.rejected { rejected += 1 }
         reserve = std.num.max(reserve,patch_label(file).len())
         any_open = any_open || file.expanded
@@ -320,29 +337,39 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
         ink_text(mut head,"${"─".repeat(width.saturating_sub(1+std.text.str_width(head.text)))}╮",edge)
         patch_row(move head,width,edge,true,mut rows,mut styles)
     }
-    let gap = patch_rail(edge,diff.inline)
-    if diff.inline {
-        if extra > 0 { hits.push(FeedHit { row: rows.len(),index,action: .Patch }); ink_text(mut gap,if diff.expanded { " ▾" } else { " ▸" },accent) }
-        if files > 0 && used+1 <= inner {
-            ink_text(mut gap," $number",muted)
-            patch_counts(mut gap,diff.plus,diff.minus)
+    // The boxed view has padding here. Inline notices have no totals row.
+    if !diff.inline || files > 0 {
+        let gap = patch_rail(edge,diff.inline)
+        if diff.inline {
+            if extra > 0 { hits.push(FeedHit { row: rows.len(),index,action: .Patch }); ink_text(mut gap,if diff.expanded { " ▾" } else { " ▸" },accent) }
+            if used+1 <= inner {
+                ink_text(mut gap," $number",muted)
+                patch_counts(mut gap,diff.plus,diff.minus)
+            }
         }
+        patch_row(move gap,width,edge,diff.inline,mut rows,mut styles)
     }
-    patch_row(move gap,width,edge,diff.inline,mut rows,mut styles)
     let seen = 0u64
     for i in 0..n {
         let file = diff.files[i]
         let edge = patch_edge(diff.peer,file.rejected)
         let b = patch_rail(edge,diff.inline)
-        let notice = file.path.is_empty() && file.body.is_empty()
+        let notice = file.path.is_empty() && (file.body.is_empty() || file.preview is .Some(_))
         if !notice || files == 0 { seen += 1 }
         if !diff.expanded && seen > 3 { break }
+        let hit = FeedHit { row: rows.len(),index,action: .File { file: i } }
         if notice {
-            ink_text(mut b,ui.tokens.fit(file.heading,inner,.Right),edge)
+            let room = inner
+            if file.preview is .Some(_) {
+                hits.push(hit.clone())
+                ink_text(mut b,if file.expanded { " ▾ " } else { " ▸ " },accent)
+                room -= 3
+            }
+            ink_text(mut b,ui.tokens.fit(file.heading,room,.Right),edge)
             patch_row(move b,width,edge,diff.inline,mut rows,mut styles)
+            if file.expanded { patch_body(file,false,hit,width,edge,diff.inline,mut rows,mut styles,mut hits,mut window) }
             continue
         }
-        let hit = FeedHit { row: rows.len(),index,action: .File { file: i } }
         if !file.body.is_empty() { hits.push(hit.clone()) }
         let label = patch_label(file)
         let room = if inner >= 18 && reserve > 0 { inner-reserve-2 } else { inner }

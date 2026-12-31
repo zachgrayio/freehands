@@ -110,6 +110,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         let _ = output.send(.Finished { error, stopped, final_text: "", updates: [], patch: InlineDiff {} })
         return lane
     }
+    jobs.preview_ignored = console && defaults.cfg.get_view("preview_ignored_edits") is .Some(value) && value.as_bool() == .Some(true)
     arm_snapshot(mut jobs, lane.record, prompt.text, console)
     if !console && defaults.notices && jobs.checkpoint is .None {
         notice(output, lane.record.meta.id, "Snapshots unavailable", "File changes cannot be verified for this turn.")

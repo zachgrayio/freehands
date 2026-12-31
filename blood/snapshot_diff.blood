@@ -24,15 +24,15 @@ priv fn competitor_claim(peers: Competition, path: str) -> bool {
     false
 }
 
-priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition) -> InlineDiff needs {
+priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, ignored: Map<str, IgnoredChange>) -> InlineDiff needs {
     std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
 } {
     let start = row.evidence.git_base ?? row.commit
     let parts = snapshot_parts(repo, start, end) ?? return InlineDiff {}
-    render_checkpoint(mut row, repo, end, peers, parts, true) ?? InlineDiff {}
+    render_checkpoint(mut row, repo, end, peers, parts, true, ignored) ?? InlineDiff {}
 }
 
-priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, parts: Vec<PatchPart>, restore: bool) -> InlineDiff needs {
+priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, parts: Vec<PatchPart>, restore: bool, ignored: Map<str, IgnoredChange> = Map.new()) -> InlineDiff needs {
     std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
     let start = row.evidence.git_base ?? row.commit
@@ -83,6 +83,8 @@ priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers:
                 after: end.clone(), status: part.status.clone(), path: path.clone() })
         }
     }
-    for name in row.ignored { if !row.evidence.ownership.contains_str(name) { diff.text.push("Ignored: $name\n") } }
+    for name in row.ignored {
+        if !row.evidence.ownership.contains_str(name) { ignored_notice(mut diff, name, ignored.get_cloned_str(name)) }
+    }
     diff
 }

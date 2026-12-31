@@ -91,6 +91,11 @@
       "description": "Show the estimated session cost beside the chat context meter.",
       "default": false
     },
+    "preview_ignored_edits": {
+      "type": "boolean",
+      "description": "Allow local, in-memory previews of explicitly edited ignored text files. May reveal secrets.",
+      "default": false
+    },
     "projects": {
       "type": [
         "object",

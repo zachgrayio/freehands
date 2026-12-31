@@ -32,6 +32,24 @@ test "peer patch is filtered before display and ignored contents never leave the
     assert patch.text == "A mine +1 -0\n+public\nIgnored: cache\n" && !patch.title.contains("secret")
 }
 
+test "inline notices skip empty totals and keep the list control" {
+    let f = ChatFeed {}
+    feed_diff(mut f,"","Ignored: a\nIgnored: b\nIgnored: c\nIgnored: d\n",false,true)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,56,mut rows)
+    assert rows[1].contains("Ignored: a") && rows[4].contains("Show 1 more")
+    assert feed_input(mut f,drawer_mouse(9,4,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,56,mut rows)
+    assert rows[4].contains("Ignored: d")
+
+    let mixed = ChatFeed {}
+    feed_diff(mut mixed,"","M src/lib.rs +1 -0\n+new\nIgnored: a\n",false,true)
+    rows.clear()
+    feed_layout(mut mixed,true,56,mut rows)
+    assert rows[1].contains("1 file · +1 −0") && rows[4].contains("Ignored: a")
+}
+
 // ui/chat/view/tests/diffs.rs::inline previews skip context and never steal
 // the row below them. Reflow regenerates both spans and disclosure targets.
 test "inline patch clips at three edits and its painted link expands then collapses" {

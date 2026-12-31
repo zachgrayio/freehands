@@ -57,6 +57,7 @@ priv linear struct Jobs {
     priv editor: Option<Updates> = .None
     priv monitor: Option<WatchFeed> = .None
     priv starting: Option<std.sys.Thread<Result<SnapshotTurn, std.sys.IoError>>> = .None
+    priv preview_ignored: bool = false
     priv snapshot_timeouts: u64 = 0
     priv checkpoint: Option<SnapshotTurn> = .None
     priv next: u64 = 1

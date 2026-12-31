@@ -43,6 +43,9 @@ priv struct SnapshotTurn {
     priv repo: Snapshots
     priv path: str
     priv row: Checkpoint
+    // Never serialize this state into Checkpoint.
+    priv ignored_budget: u64 = 0
+    priv ignored_changes: Map<str, IgnoredChange> = Map.new()
     priv tracker: GitTracker
     // Only a successful command verification authorizes a conflict preview.
     // Never carry the boundary across turns or a failed verification.
@@ -104,7 +107,7 @@ priv fn finish_checkpoint(move turn: SnapshotTurn) -> FinishedCheckpoint needs {
     turn.row.end_time = .Some(std.sys.Clock.wall().ns.to_f64() / 1e9)
     let peers = scan_peers(turn.repo, turn.row.owner, .Some(turn.row.time))?
     let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
-    let patch = turn_diff(mut turn.row, turn.repo, end, peers)
+    let patch = turn_diff(mut turn.row, turn.repo, end, peers, turn.ignored_changes)
     save_checkpoint(mut turn)?
     FinishedCheckpoint { external, patch, updates: turn.tracker.updates }
 }
@@ -116,7 +119,11 @@ priv struct StartSnapshot { priv repo: Snapshots, priv dir: str, priv id: str, p
 
 priv fn accept_snapshot(mut jobs: Jobs, move result: Result<SnapshotTurn, std.sys.IoError>) {
     match move result {
-        .Ok(turn) => { jobs.snapshot_timeouts = 0; jobs.checkpoint = .Some(move turn) }
+        .Ok(turn) => {
+            if jobs.preview_ignored { turn.ignored_budget = IGNORED_TURN_BYTES }
+            jobs.snapshot_timeouts = 0
+            jobs.checkpoint = .Some(move turn)
+        }
         .Err(e) => {
             if e.kind == .TimedOut || e.kind == .WouldBlock { jobs.snapshot_timeouts += 1 }
             warn_snapshot(jobs)
