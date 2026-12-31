@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn notebook_uses_the_same_short_search_column_as_chat() {
+    let mut ui = sample();
+    for _ in 0..2 {
+        let screen = snapshot(&mut ui, 120, 30);
+        assert!(screen.contains("F4 search  gpt-6.3-astra"));
+        assert!(!screen.contains("Alt+↑ recall"));
+        ui.toggle_notebook();
+    }
+}
+
+#[test]
 fn quit_hint_takes_priority_even_on_narrow_terminals() {
     let mut ui = sample();
     ui.prompt.quit_until = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(3));
