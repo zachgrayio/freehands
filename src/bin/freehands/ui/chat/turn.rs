@@ -24,7 +24,10 @@ struct CompletedTurn {
 
 async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
     // Only tool execution needs to wait for the before image.
-    let start = control.checkpoint(Snapshots::new(&agent.session), &text);
+    let previews = freehands::config(&agent.settings.home)
+        .is_ok_and(|cfg| cfg["preview_ignored_edits"] == true);
+    let repo = Snapshots::new(&agent.session).map(|repo| repo.with_ignored_previews(previews));
+    let start = control.checkpoint(repo, &text);
     let (turn, result) = tokio::join!(start, agent.turn(text, &control));
     let changes = async {
         let Some(turn) = turn else {
@@ -130,6 +133,7 @@ impl Ui {
                 self.feed.tool_phase();
             }
             Update::Workspace(patch) => self.feed.inline_diff(super::feed::plain_patch(patch)),
+            Update::IgnoredPreviews(previews) => self.feed.ignored_previews(previews),
             Update::Checkpoints(saved) => self.feed.checkpoints(saved),
             Update::Steered(text) => {
                 self.feed.end_response();
@@ -328,6 +332,7 @@ impl Ui {
                     if !diff.text.is_empty() {
                         self.peer_turns.displayed(&diff);
                         self.feed.diff("Turn edits", diff.text, false);
+                        self.feed.ignored_previews(diff.ignored_previews);
                         self.feed.checkpoints(diff.actions);
                     }
                 }

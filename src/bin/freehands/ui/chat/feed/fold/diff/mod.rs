@@ -27,6 +27,7 @@ pub(super) struct Diff {
 #[derive(Default)]
 struct File {
     patch: Arc<String>,
+    private: Option<Box<PrivateBody>>,
     name: Range<usize>,
     body: Range<usize>,
     counts: Option<Counts>,
@@ -37,6 +38,12 @@ struct File {
     more: bool,
     starts: Vec<usize>,
     action: Option<Action>,
+}
+
+// These never enter the shared patch, even after expansion.
+enum PrivateBody {
+    Pending(Arc<str>, Arc<str>),
+    Expanded(String),
 }
 
 pub(in crate::ui::chat::feed) enum Action {
@@ -223,6 +230,21 @@ impl Diff {
             _ => Self::git_message("Saved Git changes unavailable"),
         };
     }
+    pub(super) fn ignored_previews(
+        &mut self,
+        mut previews: freehands::session::undo::IgnoredPreviews,
+    ) {
+        if self.peer {
+            return;
+        }
+        for file in &mut self.files {
+            if file.notice == Some(Notice::Caution)
+                && let Some((a, b)) = previews.take(file.name())
+            {
+                file.private = Some(Box::new(PrivateBody::Pending(a, b)));
+            }
+        }
+    }
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
         if self.peer {
             return;
@@ -354,7 +376,21 @@ impl File {
         &self.patch[self.name.clone()]
     }
     fn body(&self) -> &str {
-        self.patch[self.body.clone()].trim_end_matches('\n')
+        match self.private.as_deref() {
+            Some(PrivateBody::Expanded(text)) => text,
+            _ => &self.patch[self.body.clone()],
+        }
+        .trim_end_matches('\n')
+    }
+    fn expand_private(&mut self) {
+        if let Some(PrivateBody::Pending(a, b)) = self.private.as_deref() {
+            let patch = similar::TextDiff::configure()
+                .timeout(std::time::Duration::from_millis(100))
+                .diff_lines(a.as_ref(), b.as_ref())
+                .unified_diff()
+                .to_string();
+            self.private = Some(Box::new(PrivateBody::Expanded(super::super::clean(&patch))));
+        }
     }
     fn height(&self) -> usize {
         1 + self.starts.len() + usize::from(self.open || self.more)
@@ -363,4 +399,24 @@ impl File {
         let width = self.action.as_ref()?.label().len() as u16;
         (row.width >= 18).then(|| Rect::new(row.right() - width + 1, row.y, width, 1))
     }
+}
+
+#[test]
+fn ignored_disclosure_is_lazy_and_never_modifies_the_patch() {
+    let patch = Arc::new("Ignored: local.tmp · Modified · +0 B\n".to_owned());
+    let mut diff = Diff::new(patch.clone(), true, false);
+    diff.files[0].private = Some(Box::new(PrivateBody::Pending(
+        "private old\n".into(),
+        "private new\n".into(),
+    )));
+    let height = diff.layout(72);
+    assert!(diff.files[0].body().is_empty());
+    assert_eq!(diff.toggle(1, 9, 72), Some(1));
+    assert!(diff.layout(72) > height);
+    assert!(diff.files[0].body().contains("-private old\n+private new"));
+    assert_eq!(diff.file_count(), 0);
+    assert!(diff.files[0].action.is_none());
+    assert_eq!(diff.toggle(1, 9, 72), Some(1));
+    assert_eq!(diff.layout(72), height);
+    assert!(!patch.contains("private"));
 }

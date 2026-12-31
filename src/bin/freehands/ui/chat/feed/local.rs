@@ -1,10 +1,6 @@
 //! Workspace-local files only. Keep path checks and bounded reads common to
 //! inline images and explicit previews, including images inside a document.
-use std::{
-    fs,
-    io::Read,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Component, Path, PathBuf};
 
 fn percent_decode_utf8(input: &str) -> Option<String> {
     if !input.contains('%') {
@@ -153,44 +149,12 @@ pub(super) fn resolve(root: &Path, base: &Path, link: &str) -> Option<PathBuf> {
     Some(name)
 }
 
-pub(super) fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>> {
-    let root = root.canonicalize().ok()?;
-    let mut file = root.clone();
-    for part in name.components() {
-        match part {
-            Component::CurDir => continue,
-            Component::Normal(name) => file.push(name),
-            _ => return None,
-        }
-        if file.symlink_metadata().ok()?.is_symlink() {
-            return None;
-        }
-    }
-    let file = file.canonicalize().ok()?;
-    if !file.starts_with(root) || !file.is_file() {
-        return None;
-    }
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        // Don't wait for a writer if a FIFO replaces the file before open.
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = options.open(file).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.is_symlink() || metadata.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= limit as usize).then_some(bytes)
-}
+pub(super) use freehands::workspace::read_file;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[cfg(unix)]
     #[test]

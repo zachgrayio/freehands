@@ -198,6 +198,9 @@ impl Live {
         if diff.text.is_empty() {
             return;
         }
+        if !diff.ignored_previews.is_empty() {
+            c.emit(Event::IgnoredPreviews(diff.ignored_previews)).await;
+        }
         let title = if commands > 1 {
             "Workspace during parallel reads"
         } else {

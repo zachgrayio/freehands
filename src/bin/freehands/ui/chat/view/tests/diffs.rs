@@ -73,6 +73,27 @@ fn diff_links_survive_reflow_and_scrolling_to_the_last_line() {
 }
 
 #[test]
+fn inline_notices_skip_empty_totals_and_keep_the_list_control() {
+    let mut ui = Ui::default();
+    let notices = "Ignored: a\nIgnored: b\nIgnored: c\nIgnored: d\n";
+    ui.feed.inline_diff(notices.to_owned().into());
+    let preview = snapshot(&mut ui, 70, 24);
+    let first = preview
+        .lines()
+        .find(|line| line.contains('┃'))
+        .expect("rail");
+    assert!(first.contains("Ignored: a"));
+    assert!(!preview.contains("Ignored: d"));
+    click(&mut ui, &preview, "Show 1 more");
+    assert!(snapshot(&mut ui, 70, 24).contains("Ignored: d"));
+
+    ui.feed
+        .inline_diff("M src/lib.rs +1 -0\n+new\nIgnored: a\n".to_owned().into());
+    let mixed = snapshot(&mut ui, 70, 24);
+    assert!(mixed.contains("1 file · +1 −0") && mixed.contains("Ignored: a"));
+}
+
+#[test]
 fn inline_preview_shows_three_changes_and_expands_without_a_title() {
     let mut ui = Ui::default();
     let first = "M src/main.rs +3 -1\n@@ -2,2 +2,4 @@\n untouched\n-old\n+one\n+two\n+three\n";

@@ -1,9 +1,15 @@
-//! Observe explicit ignored file targets without staging or reading their contents.
+//! Observe explicit ignored file targets without staging them. Only local chat can opt into text capture.
 use super::{Snapshots, Turn, restore};
 use crate::peer::paths::Paths;
-use std::{collections::BTreeMap, io::ErrorKind, path::Path, time::SystemTime};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    path::Path,
+    sync::Arc,
+    time::SystemTime,
+};
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Stamp {
     Missing,
     File(u64, SystemTime),
@@ -21,9 +27,129 @@ fn stamp(repo: &Snapshots, name: &str) -> Option<Stamp> {
 }
 
 #[derive(Default)]
-pub(crate) struct IgnoredTargets(BTreeMap<String, Stamp>);
+pub(crate) struct IgnoredTargets(BTreeMap<String, Image>);
+
+const FILE_LIMIT: u64 = 256 << 10;
+const TURN_LIMIT: u64 = 4 << 20;
+
+#[derive(Clone)]
+struct Image {
+    stamp: Stamp,
+    text: Option<Arc<str>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Change {
+    before: Image,
+    after: Image,
+}
+
+impl Change {
+    pub(super) fn deleted(&self) -> bool {
+        self.after.stamp == Stamp::Missing
+    }
+    fn summary(&self) -> String {
+        use Stamp::{File, Missing};
+        match (self.before.stamp, self.after.stamp) {
+            (Missing, File(n, _)) => format!("Created · {n} B"),
+            (File(n, _), Missing) => format!("Deleted · {n} B"),
+            (File(a, _), File(b, _)) => format!("Modified · {:+} B", i128::from(b) - i128::from(a)),
+            (Missing, Missing) => "Created then deleted".into(),
+        }
+    }
+}
+
+/// In-memory images keyed by the corresponding local notice. Not serializable.
+#[derive(Default)]
+pub struct IgnoredPreviews(BTreeMap<String, (Arc<str>, Arc<str>)>);
+
+impl std::fmt::Debug for IgnoredPreviews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IgnoredPreviews")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+impl IgnoredPreviews {
+    /// Consume the images for one disclosure, never a path from a saved journal.
+    pub fn take(&mut self, heading: &str) -> Option<(Arc<str>, Arc<str>)> {
+        self.0.remove(heading)
+    }
+    /// Whether there are no local disclosures to attach.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    bytes: u64,
+    changes: BTreeMap<String, Change>,
+}
+
+impl Snapshots {
+    /// Enable bounded, volatile ignored-file previews for interactive chat only.
+    pub fn with_ignored_previews(mut self, enabled: bool) -> Self {
+        self.preview_ignored = enabled;
+        self
+    }
+}
 
 impl Turn {
+    fn capture(&self, name: &str, state: Stamp) -> Option<Arc<str>> {
+        if !self.repo.preview_ignored {
+            return None;
+        }
+        let Stamp::File(size, _) = state else {
+            return Some(Arc::from(""));
+        };
+        // Charge both sides, including repeated edits, before reading. Never
+        // hold the history lock during filesystem I/O.
+        {
+            let mut history = self.ignored.lock().ok()?;
+            if size > FILE_LIMIT || size > TURN_LIMIT - history.bytes {
+                return None;
+            }
+            history.bytes += size;
+        }
+        let bytes = crate::workspace::read_file(&self.repo.root, Path::new(name), size)?;
+        if bytes.len() as u64 != size || bytes.contains(&0) || stamp(&self.repo, name)? != state {
+            return None;
+        }
+        Some(Arc::from(std::str::from_utf8(&bytes).ok()?))
+    }
+
+    pub(super) fn record_ignored(
+        &self,
+        diff: &mut super::Diff,
+        changes: &BTreeMap<String, Change>,
+    ) {
+        let mut history = self.ignored.lock().ok();
+        for (name, change) in changes {
+            diff.ignored_notice(name, Some(change));
+            if let Some(h) = &mut history {
+                h.changes
+                    .entry(name.clone())
+                    .and_modify(|prior| {
+                        // Do not join private patches across an unobserved edit.
+                        if prior.after.text != change.before.text {
+                            prior.before.text = None;
+                        }
+                        prior.after = change.after.clone();
+                    })
+                    .or_insert_with(|| change.clone());
+            }
+        }
+    }
+
+    pub(super) fn finish_ignored(&self, diff: &mut super::Diff, names: &BTreeSet<String>) {
+        let history = self.ignored.lock().ok();
+        for name in names {
+            diff.ignored_notice(name, history.as_ref().and_then(|h| h.changes.get(name)));
+        }
+    }
+
     pub(crate) fn ignored_targets(&self, declared: &[String]) -> IgnoredTargets {
         let mut targets = IgnoredTargets::default();
         if declared.is_empty() {
@@ -45,7 +171,10 @@ impl Turn {
                 && let Some(value) = stamp(&self.repo, name)
                 && db.status_should_ignore(path).unwrap_or(false)
             {
-                targets.0.insert(name.to_owned(), value);
+                targets.0.entry(name.to_owned()).or_insert_with(|| Image {
+                    stamp: value,
+                    text: self.capture(name, value),
+                });
             }
         }
         targets
@@ -53,28 +182,54 @@ impl Turn {
 }
 
 impl IgnoredTargets {
-    pub(super) fn changed(self, repo: &Snapshots) -> BTreeMap<String, bool> {
+    pub(super) fn changed(self, turn: &Turn) -> BTreeMap<String, Change> {
         self.0
             .into_iter()
-            .filter_map(|(name, old)| {
-                let new = stamp(repo, &name)?;
-                (new != old).then_some((name, matches!(new, Stamp::Missing)))
+            .filter_map(|(name, before)| {
+                let state = stamp(&turn.repo, &name)?;
+                let text = before
+                    .text
+                    .as_ref()
+                    .and_then(|_| turn.capture(&name, state));
+                if state == before.stamp
+                    && !matches!((&before.text, &text), (Some(a), Some(b)) if a != b)
+                {
+                    return None;
+                }
+                Some((
+                    name,
+                    Change {
+                        before,
+                        after: Image { stamp: state, text },
+                    },
+                ))
             })
             .collect()
     }
 }
 
 impl super::Diff {
-    // This is a notice, not a file patch. There is no restore action.
-    pub(super) fn ignored_notice(&mut self, name: &str) {
+    // No patch bytes or restore actions. Peer updates deliberately stay path-only.
+    pub(super) fn ignored_notice(&mut self, name: &str, change: Option<&Change>) {
         if !restore::valid(name) || self.paths.iter().any(|p| p == name) {
             return;
         }
         self.paths.push(name.to_owned());
         self.offsets.push(self.text.len());
-        let text = std::sync::Arc::make_mut(&mut self.text);
-        text.push_str("Ignored: ");
-        text.push_str(name);
+        let mut heading = format!("Ignored: {name}");
+        if let Some(change) = change {
+            heading.push_str(" · ");
+            heading.push_str(&change.summary());
+            if let (Some(a), Some(b)) = (&change.before.text, &change.after.text)
+                && a != b
+            {
+                self.ignored_previews
+                    .0
+                    .insert(heading.clone(), (a.clone(), b.clone()));
+            }
+        }
+        let text = Arc::make_mut(&mut self.text);
+        text.push_str(&heading);
         text.push('\n');
     }
 }
