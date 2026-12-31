@@ -1,23 +1,31 @@
 /// Public answers and private SELF history share one Responses envelope.
 namespace freehands
 
-priv fn message(role: str, text: str, images: Vec<str> = []) -> std.json.Value {
-    let part = std.json.object()
-    part.push("type", .Str { value: "input_text" })
-    part.push("text", .Str { value: text.clone() })
+priv fn message(role: str, text: str, images: Vec<str> = [], ends: Vec<u64> = []) -> std.json.Value {
     let item = std.json.object()
     item.push("type", .Str { value: "message" })
     item.push("role", .Str { value: role.clone() })
     let parts = std.buf.new<std.json.Value>()
-    if !text.is_empty() || images.is_empty() { parts.push(part.finish()) }
-    for image in images {
+    let start = 0u64
+    for i in 0..images.len() {
+        let end = if i < ends.len() { ends[i] } else { text.len() }
+        if start < end { parts.push(input_text(text[start..end])) }
+        start = end
         let data = std.json.object()
         data.push("type", .Str { value: "input_image" })
-        data.push("image_url", .Str { value: image.clone() })
+        data.push("image_url", .Str { value: images[i].clone() })
         parts.push(data.finish())
     }
+    if start < text.len() || images.is_empty() { parts.push(input_text(text[start..text.len()])) }
     item.push("content", .List { items: move parts })
     item.finish()
+}
+
+priv fn input_text(text: str) -> std.json.Value {
+    let part = std.json.object()
+    part.push("type", .Str { value: "input_text" })
+    part.push("text", .Str { value: text.clone() })
+    part.finish()
 }
 
 /// The original transcript may contain server IDs. Never send these as

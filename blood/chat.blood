@@ -67,6 +67,8 @@ priv struct Chat {
     priv worksheet: Option<u64> = .None
     priv direct: Option<PendingCell> = .None
     priv composer: CellComposer = CellComposer {}
+    priv photos: Vec<Photo> = []
+    priv photo_id: u64 = 0
     priv draft: tui.TextInputState = tui.TextInputState.multiline()
     priv menu: PromptMenu = PromptMenu {}
     priv commands: Map<str, str> = Map.new()
@@ -311,11 +313,12 @@ priv fn restore_followups(mut s: Chat) {
     s.draft.set_text(text.trim_end())
 }
 
-priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str) -> bool needs { rustls.Native, std.sys.Dns,
+priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str, draft: bool = false) -> bool needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
-    let prompt = EditorPrompt { text: text.clone(), images: [] }
+    let prompt = if draft { photo_prompt(s,text) } else { EditorPrompt { text: text.clone(), images: [] } }
     launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
+    if draft { s.photos.clear() }
     feed_prompt(mut s.feed, text)
     s.started = .Some(std.sys.Clock.now())
     s.activity = "Thinking"
@@ -329,7 +332,15 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
 } {
     close_menu(e, mut s)
     let text = s.draft.text().trim()
+    sync_photos(mut s)
     if text.is_empty() { s.draft.clear(); return .Redraw }
+    if !s.photos.is_empty() {
+        if s.started is .Some(_) { s.notice = "Send images when the current turn finishes"; return .Redraw }
+        if text.starts_with("/") { s.notice = "Images belong in a chat message, not a command"; return .Redraw }
+        for photo in s.photos {
+            if std.text.count(text, photo.label) != 1 { s.notice = "Use each attached image label exactly once"; return .Redraw }
+        }
+    }
     if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
     // Idle commands are logged before dispatch: /resume, /reset and /fork
     // still belong to the source session. Live views and custom prompts are
@@ -385,7 +396,7 @@ priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> t
         if priority && s.started is .Some(_) {
             e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })
         } else if s.started is .Some(_) { s.followups.push_back(expanded) }
-        else if !start_chat_turn(mut e, mut s, expanded) { return .Redraw }
+        else if !start_chat_turn(mut e, mut s, expanded, true) { return .Redraw }
     } else if s.started is .Some(_) {
         s.notice = "Command unavailable during a turn"
         return .Redraw
@@ -413,9 +424,10 @@ priv fn send_prompt(mut e: Dispatcher, mut s: Chat, priority: bool) -> tui.Actio
     submit_chat(mut e,mut s,priority && s.started is .Some(_))
 }
 
-priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
+    defer sync_photos(mut s)
     if s.show_connection != 0 && ev is .Key { code, kind: terminal.KEY_PRESS, .. } && code == terminal.KEY_ESCAPE {
         let showing = std.sys.Clock.now() < s.show_connection
         s.show_connection = 0
@@ -673,6 +685,14 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             }
             return .None
         }
+        if ctrl && (code == 118 || code == 86 || code == 22) {
+            if kind == terminal.KEY_PRESS {
+                close_menu(e,mut s)
+                s.notice = paste_photo(mut s)
+            }
+            return .Redraw
+        }
+        if mods == 0 && photo_key(mut s, code) { suggest_prompt(e, mut s); return .Redraw }
         if code == terminal.KEY_UP && mods == terminal.MOD_ALT && s.draft.is_empty() {
             if e.priority.with_mutex(|mut q: Priority| -> Option<str> { recall_priority(mut q) }) is .Some(item) {
                 s.draft.set_text(item)
@@ -782,7 +802,7 @@ priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta
     let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
     chat.desktop = waker is .Desktop(_)
     chat.modified_enter = chat.desktop || std.os.target() is .Windows
-    if waker is .Terminal(_) { chat.images = console_images() }
+    chat.images = if waker is .Terminal(_) { console_images() } else { std.sys.Env.var("FREEHANDS_IMAGES") != .Some("off") }
     if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
     if picker { chat.picker = new_picker(home, chat, fork)? }
     let inbox = std.sync.Channel.new<TurnEvent>(32)
@@ -811,7 +831,7 @@ priv fn prepare_panel(mut p: ChatPanel) needs { std.sys.Threads, std.sys.Clock, 
     if p.app.chat.picker is .None { prepare_chat(mut p.app.editor, mut p.app.chat, p.app.editor.defaults.modes.clone(), .Startup)? }
 }
 
-priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { OutputSys, WarningLog, ui.WindowHost, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { OutputSys, WarningLog, ui.WindowHost, ui.desktop.Host, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
     std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
 } fails { std.sys.IoError } {

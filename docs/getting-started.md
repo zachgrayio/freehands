@@ -46,6 +46,14 @@ Both UIs shrink PNG, JPEG and WebP images to fit, but never enlarge them beyond 
 
 Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal graphics check.
 
+### Paste images into chat
+
+Copy a screenshot or bitmap, then paste in **Ask** (Ctrl+V, or ⌘V in the macOS desktop app). Each paste inserts a numbered marker at the cursor. Keep typing, move across a marker with ← or →, or remove it with Backspace or Delete. On send, the model receives the images between the corresponding text segments. Typing a label or pasting a file path does **not** attach a file.
+
+The desktop app and compatible graphics terminals show a small preview strip above the draft. In a local terminal, use **Ctrl+V** directly, not the terminal’s paste-text action. If the terminal intercepts that shortcut, configure it to pass Ctrl+V through. Narrow panes, unsupported terminals and `FREEHANDS_IMAGES=off` keep the inline `[Image 1]` labels. Clipboard image reads are disabled over SSH. On Linux, install `wl-paste` (Wayland) or `xclip` (X11) to read clipboard PNGs.
+
+Use an image-capable model. Send when the current turn finishes; image drafts cannot be queued or steered. A message can include up to eight images (16 megapixels and 8 MiB per PNG, 24 MiB total after base64 encoding). Sent images are part of the session history. Review screenshots for sensitive information before sending.
+
 | Goal | Command |
 |---|---|
 | Choose a project in the desktop app | `freehands --gui` |

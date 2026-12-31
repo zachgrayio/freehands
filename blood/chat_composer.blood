@@ -95,7 +95,7 @@ priv fn cell_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8])
     let open = false
     if ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS { open = code == terminal.KEY_DOWN && mods == terminal.MOD_ALT }
     if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
-        if row.to_u64() == s.frame.input + 1 + s.frame.inset && col.to_u64() >= s.composer.left && col.to_u64() < s.composer.left + s.composer.label_width { open = true }
+        if row.to_u64() == s.frame.input + 1 + s.frame.inset + s.frame.previews && col.to_u64() >= s.composer.left && col.to_u64() < s.composer.left + s.composer.label_width { open = true }
         if row.to_u64() == s.frame.input && col.to_u64() >= s.frame.x + 2 && col.to_u64() < s.frame.x + 14 && s.composer.active is .Some(i) {
             submit_cell(mut e, mut s, i, false)
             return true
@@ -245,7 +245,7 @@ priv fn composer_hit(s: Chat, x: u64, y: u64) -> Option<ComposerAction> {
             return if x+4 < hit.right { .Some(.Promote(hit.index)) } else { .Some(.Remove(hit.index)) }
         }
     }
-    if f.send == 0 || y != f.input+1+f.lines+2*f.inset { return .None }
+    if f.send == 0 || y != f.input+1+f.lines+f.previews+2*f.inset { return .None }
     if !busy && x >= f.x+3 && x < f.x+3+f.mode { return .Some(.Mode) }
     let right = f.x+f.width-2
     if x < f.send || x >= right || busy != (f.priority > 0) { return .None }
@@ -417,6 +417,7 @@ priv fn draw_input(mut s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEven
         v.span("─╮", edge)
     }
     if f.inset > 0 { v.text("│${" ".repeat(f.width-2)}│", foreground: edge.foreground) }
+    if f.previews != 0 { draw_photos(s,edge,t,mut v) }
     v.row(width: .Fill, height: h, clip: true) { mut v =>
         v.col(width: .Fixed { cells: 1 }) { mut v => for _ in 0..f.lines { v.text("│", foreground: edge.foreground) } }
         v.text("", width: .Fixed { cells: f.padding.to_u16() })

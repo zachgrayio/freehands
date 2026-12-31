@@ -6,6 +6,7 @@ namespace freehands
 priv struct RasterArea {
     priv id: u64
     priv slot: u64 = 0
+    priv photo: Option<u64> = .None
     priv col: u64 = 4
     priv row: u64
     priv cols: u64
@@ -85,7 +86,15 @@ priv fn raster_regions(s: Chat, grid: terminal.Grid, base: ui.tokens.PackedColor
         }
         return gallery_regions(doc.gallery, grid, base)
     }
-    gallery_regions(s.feed.gallery, grid, base)
+    let regions = gallery_regions(s.feed.gallery, grid, base)
+    for i in 0..s.photos.len() {
+        for area in gallery_regions(s.photos[i].preview,grid,base) {
+            let a = area
+            a.photo = .Some(i)
+            regions.push(a)
+        }
+    }
+    regions
 }
 
 priv fn clip_gallery(g: Gallery, a: RasterArea) -> Option<image.Image> {
@@ -129,6 +138,7 @@ priv fn raster_pixels(s: Chat, a: RasterArea, base: ui.tokens.PackedColor) -> Op
         }
         return clip_gallery(doc.gallery,a)
     }
+    if a.photo is .Some(i) { return clip_gallery(s.photos[i].preview,a) }
     clip_gallery(s.feed.gallery,a)
 }
 

@@ -166,7 +166,10 @@ priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u
         placement = upload_picture(mut sh, mut w.image, mut tab, metrics.height)
         if tab.panel.app.chat.viewer is .Some(doc) {
             gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, doc.gallery, metrics)
-        } else { gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, tab.panel.app.chat.feed.gallery, metrics) }
+        } else {
+            gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, tab.panel.app.chat.feed.gallery, metrics)
+            for photo in tab.panel.app.chat.photos { gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, photo.preview, metrics) }
+        }
         desk.tabs.push_linear(move tab)
     } else {
         // Consume the old view's animation deadline even in narrow chooser mode.
@@ -297,7 +300,7 @@ priv fn desk_action(mut d: WindowDesk, move action: WindowAction, window: ui.Win
 }
 
 priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.Event, rx: [u8], offset: u16) -> tui.Action needs {
-    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if d.nav.cleanup is .Some(_) {
@@ -391,7 +394,7 @@ priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.E
 }
 
 priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut d: WindowDesk, ev: ui.engine.HostEvent) -> tui.Action needs {
-    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } {
     if ev.kind == ui.engine.EV_QUIT { return .Quit }
@@ -446,7 +449,16 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
         .Key { key: .Char { ch }, mods } if mods.cmd => {
             if w.chrome.add is .Some(_) { return .None }
             if w.zoom(ch) { return .Redraw }
-            if ch == 118 || ch == 86 { sh.clipboard_read() ?? return .None } else { "" }
+            if ch == 118 || ch == 86 {
+                let text = sh.clipboard_read() ?? ""
+                // Some X11 owners (including xclip) answer a UTF-8 request
+                // with PNG bytes. Never insert a lossy bitmap as prose.
+                if text.is_empty() || text.starts_with("\u{fffd}PNG") {
+                    let key = terminal.Event.Key { code: 118, key: 118, us_key: .None, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
+                    return window_dispatch(sh, mut d, move key, [], w.rail)
+                }
+                text
+            } else { "" }
         }
         .Commit { text, .. } => text.clone()
         _ => ""
@@ -540,7 +552,7 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
 }
 
 priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs { OutputSys,
-    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
     std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
 } fails { std.sys.IoError } {
     let capture = start_capture()?

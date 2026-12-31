@@ -17,7 +17,7 @@ priv fn window_row(grid: terminal.Grid, row: u64) -> str {
 
 test "desktop renders trust, edits the chat draft, resizes and opens a worksheet without a display" {
     provide {
-        terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
+        terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
         std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, UiOutput,
         std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
     } {

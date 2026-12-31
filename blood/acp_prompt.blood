@@ -1,7 +1,7 @@
 /// src/acp/prompt.rs. Resource links are labels, never paths to open.
 namespace freehands
 
-priv struct EditorPrompt { priv text: str, priv images: Vec<str>, priv direct: Option<UserCell> = .None }
+priv struct EditorPrompt { priv text: str, priv images: Vec<str>, priv ends: Vec<u64> = [], priv direct: Option<UserCell> = .None }
 
 priv fn required_text(item: std.json.Value, key: str) -> str fails { RpcError } {
     let value = item.get_view(key) ?? fail bad_params()

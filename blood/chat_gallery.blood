@@ -123,8 +123,12 @@ priv fn thumbnail(root: str, base: str, source: str, svg: bool, width: u64, heig
     }
     let bytes = read_local(root, name, 8 << 20) ?? return .None
     let bitmap = decode_picture(bytes.view_of(), false) ?? return .None
+    fit_photo(bitmap,width,height)
+}
+
+priv fn fit_photo(bitmap: image.Image, width: u64, height: u64) -> Option<image.Image> {
     let scale = std.num.min(width.to_f64()/bitmap.w.to_f64(), height.to_f64()/bitmap.h.to_f64())
-    if scale >= 1.0 { return .Some(move bitmap) }
+    if scale >= 1.0 { return .Some(bitmap.clone()) }
     let w = std.num.max(1u32, std.f64.round(bitmap.w.to_f64()*scale).to_u32())
     let h = std.num.max(1u32, std.f64.round(bitmap.h.to_f64()*scale).to_u32())
     (try image.resize(bitmap, w, h)).ok()

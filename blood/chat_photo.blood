@@ -1,0 +1,144 @@
+/// Only a live clipboard payload can authorize sending an image. Paths,
+/// pasted data URLs and labels in old transcripts are always plain text.
+namespace freehands
+
+priv struct Photo {
+    priv label: str
+    priv url: str
+    priv thumb: image.Image
+    priv preview: Gallery = Gallery {}
+}
+
+priv fn clipboard_png() -> Option<Vec<u8>> needs { ui.desktop.Host, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Linux) {
+        return ui.desktop.clipboard_read_png() ?? .None
+    }
+    // Blood's Linux desktop host currently has no PNG clipboard ABI.
+    // Use the same local tools as native_copy, never a shell or a file.
+    for wayland in [true, false] {
+        if std.sys.Env.var_non_empty(if wayland { "WAYLAND_DISPLAY" } else { "DISPLAY" }) is .None { continue }
+        let path = std.sys.which(if wayland { "wl-paste" } else { "xclip" },.BinaryOnly) ?? continue
+        let cmd = std.sys.command(path)
+        cmd.args = if wayland { ["--no-newline", "--type", "image/png"] } else { ["-selection", "clipboard", "-o", "-t", "image/png"] }
+        cmd.timeout_ns = 2_000_000_000
+        let out = std.sys.run_bytes(cmd, 8 << 20) ?? continue
+        if !out.timed_out && !out.truncated && out.status == (.Code { code: 0 }) && out.stdout.len() > 0 {
+            return .Some(move out.stdout)
+        }
+    }
+    .None
+}
+
+priv fn paste_photo(mut s: Chat) -> str needs { ui.desktop.Host, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    for key in ["SSH_CLIENT","SSH_TTY","SSH_CONNECTION"] {
+        if std.sys.Env.var_non_empty(key) is .Some(_) { return "Clipboard images require a local session" }
+    }
+    let png = clipboard_png() ?? return if std.os.target() is .Linux { "No clipboard image · requires wl-paste or xclip" } else { "No image on clipboard" }
+    attach_photo(mut s, png.view_of())
+}
+
+priv fn attach_photo(mut s: Chat, png: [u8]) -> str {
+    if s.photos.len() >= 8 { return "Up to 8 images per message" }
+    if png.len > 8 << 20 || png.len < 8 || !std.bytes.eq(png[0..8],b"\x89PNG\r\n\x1a\n") { return "Expected a clipboard PNG up to 8 MiB" }
+    let pic = decode_picture(png,false) ?? return "Invalid or oversized image (16 MP maximum)"
+    let thumb = fit_photo(pic,320,200) ?? return "Cannot preview image"
+    let url = "data:image/png;base64,${std.enc.base64_str(png,.Standard)}"
+    let size = url.len()
+    for p in s.photos { size += p.url.len() }
+    if size > 24 << 20 { return "Attachments exceed 24 MiB" }
+    let n = 1u64
+    while s.draft.text().contains("[Image $n]") { n += 1 }
+    let label = "[Image $n]"
+    if !s.draft.insert(label) { return "Cannot insert image" }
+    s.photos.push(Photo { label, url, thumb })
+    sync_photos(mut s)
+    ""
+}
+
+priv fn sync_photos(mut s: Chat) {
+    if s.photos.is_empty() { return }
+    let text = s.draft.text()
+    let i = 0u64
+    while i < s.photos.len() {
+        let pos = text.find(s.photos[i].label) ?? { let _ = try s.photos.remove(i); continue }
+        let j = i
+        while j > 0 && (text.find(s.photos[j-1].label) ?? 0) > pos { s.photos.swap(j-1,j); j -= 1 }
+        i += 1
+    }
+}
+
+priv fn photo_prompt(s: Chat, text: str) -> EditorPrompt {
+    let prompt = EditorPrompt { text: text.clone(), images: [] }
+    for p in s.photos {
+        let at = text.find(p.label) ?? continue
+        prompt.ends.push(at+p.label.len())
+        prompt.images.push(p.url.clone())
+    }
+    prompt
+}
+
+priv fn photo_key(mut s: Chat, code: u32) -> bool {
+    let back = code == terminal.KEY_LEFT || code == terminal.KEY_BACKSPACE
+    if !back && code != terminal.KEY_RIGHT && code != terminal.KEY_DELETE { return false }
+    if s.photos.is_empty() || s.draft.selection() is .Some(_) { return false }
+    let at = s.draft.caret()
+    for p in s.photos {
+        let start = if back { at.saturating_sub(p.label.len()) } else { at }
+        let end = start+p.label.len()
+        if back && end != at || end > s.draft.text().len() || !boundary(s.draft.text(),start) || !boundary(s.draft.text(),end) { continue }
+        if s.draft.text()[start..end] != p.label { continue }
+        if code == terminal.KEY_BACKSPACE || code == terminal.KEY_DELETE { return s.draft.replace_range(start,end,"") }
+        for _ in 0..p.label.len() { let _ = s.draft.handle_key(tui.KeyEvent { code }) }
+        return true
+    }
+    false
+}
+
+/// One gallery per slot keeps clipboard data out of feed history while
+/// sharing its texture lifetime, terminal protocol and occlusion checks.
+priv fn photo_width(f: ChatFrame, count: u64) -> u64 {
+    std.num.max(10u64,std.num.min(16u64,(f.width-12)/count))
+}
+
+priv fn layout_photos(mut s: Chat, f: ChatFrame, m: tui.gpu.Options) {
+    let step = photo_width(f,s.photos.len())
+    for i in 0..std.num.min(s.photos.len(),(f.width-12)/step) {
+        let id = s.photo_id+1
+        if layout_photo(mut s.photos[i],f,m,i,step,id) { s.photo_id = id }
+    }
+}
+
+priv fn layout_photo(mut p: Photo, f: ChatFrame, m: tui.gpu.Options, i: u64, step: u64, id: u64) -> bool {
+    let fresh = gallery_layout(mut p.preview,"",step+3,.Some(m)) || p.preview.items.is_empty()
+    if fresh {
+        let pic = fit_photo(p.thumb,p.preview.width,(4.0*p.preview.pitch.1).to_u64()) ?? return false
+        let cols = std.f64.ceil(pic.w.to_f64()/p.preview.pitch.0).to_u64()
+        let rows = std.f64.ceil(pic.h.to_f64()/p.preview.pitch.1).to_u64()
+        // Feed request ids grow from zero.
+        p.preview.items = [Thumbnail { source: "", vector: false, cols, rows, id: (1u64<<63)+id, image: .Some(move pic) }]
+        p.preview.visible = [ImageArea { slot: 0, first: 0, last: rows }]
+        p.preview.page = rows
+    }
+    p.preview.left = f.x+6+i*step+(step-1).saturating_sub(p.preview.items[0].cols)/2
+    p.preview.top = f.input+f.inset+1+(4u64).saturating_sub(p.preview.page)/2
+    p.preview.visible_frame = true
+    fresh
+}
+
+priv fn draw_photos(s: Chat, edge: tui.Style, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let width = s.frame.width
+    let step = photo_width(s.frame,s.photos.len())
+    for _ in 0..4 { v.text("│${" ".repeat(width-2)}│", foreground: edge.foreground) }
+    let labels = " ".repeat(9)
+    for i in 0..std.num.min(s.photos.len(),(width-12)/step) {
+        let label = s.photos[i].label
+        let title = label[1..label.len()-1]
+        let gap = (step-1).saturating_sub(title.len())/2
+        labels.push("${" ".repeat(gap)}$title${" ".repeat((step-gap).saturating_sub(title.len()))}")
+    }
+    v.rich(width: .Fill) { mut v =>
+        v.span("│",edge)
+        v.span(labels,tui.Style { foreground: t.accent.foreground })
+        v.span("${" ".repeat(width-2-labels.len())}│",edge)
+    }
+}

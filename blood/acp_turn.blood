@@ -46,7 +46,7 @@ priv fn editor_turn(pool: PlanPool, mut lane: Lane, mut jobs: Jobs, d: EditorDef
     }
     for note in lane.books.notes { lane.prefix.items.push(message("developer", note)) }
     if !stored { lane.books.notes.clear() }
-    lane.prefix.items.push(message("user", prompt.text, prompt.images))
+    lane.prefix.items.push(message("user", prompt.text, prompt.images, prompt.ends))
     if !stored { publish_history(lane.record.dir, mut lane.prefix)? }
     append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
     save_meta(lane.record, lane.usage)?

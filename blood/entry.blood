@@ -3,7 +3,7 @@ namespace freehands
 pub fn main() -> u8 {
     provide {
         freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
-        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.WindowWakeSys, CensusSys, OutputSys,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, ui.WindowWakeSys, CensusSys, OutputSys,
     } {
         // Like the Rust multicall entry, pass byte arguments through before
         // parsing global flags, probing the profile or initializing workers.

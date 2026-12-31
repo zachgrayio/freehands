@@ -13,6 +13,7 @@ priv struct ChatFrame {
     priv input: u64 = 0
     priv padding: u64 = 0
     priv inset: u64 = 0
+    priv previews: u64 = 0
     priv lines: u64 = 0
     priv send: u64 = 0
     priv priority: u64 = 0
@@ -72,7 +73,7 @@ priv fn update_meter(mut s: Chat, used: u64, budget: EditorBudget) {
 }
 
 priv fn meter_hit(f: ChatFrame, col: u64, row: u64) -> bool {
-    let first = f.input+f.lines+2*f.inset+2
+    let first = f.input+f.lines+f.previews+2*f.inset+2
     f.context != 0 && col >= f.context && col+1 < f.x+f.width && row >= first && row < first+2
 }
 
@@ -186,7 +187,7 @@ priv fn draw_ghost(s: Chat, r: Route, t: tui.Theme, mut v: tui.View<TurnEvent>) 
     let x = s.composer.left + s.composer.label_width + 1 + std.text.str_width(draft)
     let room = (f.x + f.width).saturating_sub(x + f.padding + 1)
     if room == 0 { return }
-    let y = f.input + f.inset + 1
+    let y = f.input + f.inset + f.previews + 1
     v.overlay("ghost", anchor: .Absolute, offset_x: x.to_i16(), offset_y: y.to_i16(), width: .Fixed { cells: room.to_u16() },
         height: .Fixed { cells: 1 }, background: t.base, trap_focus: false, backdrop: false) { mut v =>
         let first = std.text.next_grapheme(suffix, 0)

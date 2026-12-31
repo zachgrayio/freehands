@@ -214,6 +214,7 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     if s.armed > v.now() { v.request_redraw_at(s.armed) }
     else if s.notice == "Press Ctrl+C again to quit" { s.notice = "" }
     s.feed.gallery.visible_frame = false
+    for i in 0..s.photos.len() { s.photos[i].preview.visible_frame = false }
     let image_root = if s.images && s.folder.trusted == .Some(true) { s.cwd.clone() } else { "" }
     let elapsed: Option<u64> = .None
     if s.started is .Some(start) {
@@ -334,6 +335,12 @@ priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, sc
     }
     if tray.len() > frame.available { tray.truncate(frame.available) }
     place_tray(mut frame, tray.len())
+    if !searching && s.composer.active is .None && s.images && metrics is .Some(m) &&
+        frame.body >= 9 && frame.width >= 24 && !s.photos.is_empty() {
+        place_tray(mut frame, 5)
+        frame.previews = 5
+        layout_photos(mut s,frame,m)
+    }
     s.frame = frame
     let _ = input_menu_height(mut s.composer, cell_sources(e.defaults.modes) + 1, frame.input.saturating_sub(1))
     let body = frame.body
