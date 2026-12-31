@@ -27,7 +27,7 @@ edition = "2024"
 [workspace.dependencies]
 agent-client-protocol-schema = { version = "1.25", default-features = false }
 anyhow = "1"
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
 arrayvec = "0.7"
 arrow = { version = "60", default-features = false, features = ["chrono-tz"] }
 async-openai = { version = "0.43", default-features = false, features = ["response-types"] }

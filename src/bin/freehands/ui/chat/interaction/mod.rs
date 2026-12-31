@@ -73,6 +73,31 @@ impl Ui {
         self.handle(event, true)
     }
     pub(super) fn handle(&mut self, event: Event, idle: bool) -> Input {
+        let input = self.dispatch(event, idle);
+        self.prompt.sync_photos();
+        if !self.prompt.photos.is_empty()
+            && let Input::Submit(text) | Input::Steer(text) = &input
+        {
+            let notice = if !idle {
+                "Send images when the current turn finishes"
+            } else if text.starts_with('/') {
+                "Images belong in a chat message, not a command"
+            } else if self
+                .prompt
+                .photos
+                .iter()
+                .any(|p| text.matches(&p.label).count() != 1)
+            {
+                "Use each attached image label exactly once"
+            } else {
+                return input;
+            };
+            self.interaction.notify(notice);
+            return Input::None;
+        }
+        input
+    }
+    fn dispatch(&mut self, event: Event, idle: bool) -> Input {
         // An edit, a focus change, or opening a different UI while a check is
         // pending must not let a delayed result execute an abandoned cell.
         if matches!(&event,Event::Key(k) if k.kind!=KeyEventKind::Release)
@@ -301,6 +326,14 @@ impl Ui {
                             // startup negotiation (e.g. a custom terminal mapping).
                             self.composer.show_ctrl_g = false;
                             return self.submit_prompt(!idle);
+                        }
+                        KeyCode::Char('v' | 'V') => {
+                            if k.kind == KeyEventKind::Press
+                                && let Err(e) = self.prompt.paste_image()
+                            {
+                                ui.notify(e.to_string());
+                            }
+                            return Input::None;
                         }
                         KeyCode::Char('a' | 'A') => {
                             ui.toast = None;

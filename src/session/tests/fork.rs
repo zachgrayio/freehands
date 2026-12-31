@@ -29,7 +29,7 @@ async fn fork_survives_parent_removal_without_inheriting_spend_or_undo() -> Resu
     .await?;
     s.push(user_message(
         "Original".into(),
-        vec!["data:image/png;base64,AA==".into()],
+        vec![(8, "data:image/png;base64,AA==".into())],
     ));
     s.push(json!({"type":"function_call","call_id":"call"}));
     s.push(tool_output("call", note));

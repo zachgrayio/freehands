@@ -408,3 +408,91 @@ fn composer_clicks_use_the_displayed_queue_and_leave_drafts_intact() {
     assert!(matches!(press(&mut ui, true, " ■ ", 24), Input::Cancel));
     assert_eq!(ui.prompt.area.lines(), ["draft"]);
 }
+
+#[test]
+fn pasted_images_move_and_delete_as_markers_and_send_in_editor_order() {
+    use crate::ui::chat::prompt::Input;
+    let mut ui = Ui::default();
+    ui.prompt.set("界");
+    let paste = |ui: &mut Ui| {
+        ui.prompt
+            .attach(image::RgbaImage::new(12, 8))
+            .expect("paste")
+    };
+    paste(&mut ui);
+    key(&mut ui, KeyCode::Left);
+    paste(&mut ui);
+    ui.input(InputEvent::Paste(" vs ".into()));
+    key(&mut ui, KeyCode::Right);
+    ui.input(InputEvent::Paste("?".into()));
+    let text = "界[Image 2] vs [Image 1]?";
+    assert!(snapshot(&mut ui, 60, 16).contains("[Image 2] vs [Image 1]?"));
+    assert!(matches!(
+        ui.handle(
+            InputEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            false
+        ),
+        Input::None
+    ));
+    assert_eq!(ui.prompt.photos.len(), 2);
+    assert!(
+        matches!(ui.input(InputEvent::Key(KeyEvent::new(KeyCode::Enter,KeyModifiers::NONE))),Input::Submit(s) if s==text)
+    );
+    let images = ui.prompt.take_photos(text);
+    assert_eq!(
+        (images[0].0, images[1].0),
+        ("界[Image 2]".len(), text.len() - 1)
+    );
+    assert!(images[0].1.starts_with("data:image/png;base64,iVBOR"));
+    ui.prompt.set("[Image 1]");
+    paste(&mut ui);
+    assert_eq!(ui.prompt.photos[0].label, "[Image 2]");
+    key(&mut ui, KeyCode::Backspace);
+    assert!(ui.prompt.photos.is_empty());
+    assert_eq!(ui.prompt.area.lines(), ["[Image 1]"]);
+}
+
+#[test]
+fn paste_previews_use_sixel_only_when_supported_and_fit_the_composer() {
+    use crate::ui::host::ImageTarget;
+    use ratatui_image::picker::{Picker, ProtocolType};
+    let mut ui = Ui::default();
+    ui.prompt
+        .attach(image::RgbaImage::from_pixel(
+            64,
+            32,
+            image::Rgba([40, 100, 200, 255]),
+        ))
+        .expect("paste");
+    let mut picker = Picker::halfblocks();
+    ui.feed.configure_images(
+        Some(ImageTarget::Console(picker.clone())),
+        std::path::Path::new("."),
+        true,
+    );
+    let plain = snapshot(&mut ui, 80, 24);
+    assert!(plain.contains("[Image 1]"));
+    assert_eq!(plain.matches("Image 1").count(), 1);
+    picker.set_protocol_type(ProtocolType::Sixel);
+    ui.feed.configure_images(
+        Some(ImageTarget::Console(picker)),
+        std::path::Path::new("."),
+        true,
+    );
+    let paint = |ui: &mut Ui, width, height| {
+        let mut term = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        let mut f = term.get_frame();
+        ui.render(&mut f, None);
+        ui.paint_photos(&mut f, &mut crate::ui::host::Graphics::default());
+        f.buffer_mut()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>()
+    };
+    let preview = paint(&mut ui, 80, 24);
+    assert!(preview.contains("\x1bP") && preview.contains("[Image 1]"));
+    assert!(!paint(&mut ui, 48, 10).contains("\x1bP"));
+    key(&mut ui, KeyCode::Backspace);
+    assert!(!paint(&mut ui, 80, 24).contains("\x1bP"));
+}

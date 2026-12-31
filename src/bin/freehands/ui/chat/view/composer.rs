@@ -11,6 +11,7 @@ pub(super) struct ComposerLayout {
     marker_width: u16,
     padding: u16,
     inset: u16,
+    previews: u16,
     pub gap: u16,
     pub height: u16,
     options: Vec<Line<'static>>,
@@ -46,9 +47,21 @@ impl ComposerLayout {
         // The two-column /help sheet and its prompt need 18 rows at 80×24.
         let reserve = if ui.feed.showing_help() { 18 } else { 10 };
         let spare = area.height.saturating_sub(h + 4 + queued + reserve);
+        let previews = if !searching
+            && !ui.notebook.composer.active()
+            && !ui.prompt.photos.is_empty()
+            && ui.feed.preview_pastes()
+            && area.height >= h + queued + 14
+            && input_width >= 10
+        {
+            5
+        } else {
+            0
+        };
+        let spare = spare.saturating_sub(previews);
         let inset = u16::from(spare >= 3);
         let gap = (spare - 2 * inset).min(2);
-        let input_height = h + 2 + 2 * inset;
+        let input_height = h + 2 + 2 * inset + previews;
         let reserved = input_height + gap + queued + 2;
 
         let available = area.height.saturating_sub(reserved + 2);
@@ -72,6 +85,7 @@ impl ComposerLayout {
             marker_width,
             padding,
             inset,
+            previews,
             gap,
             height: input_height,
             options,
@@ -96,6 +110,7 @@ impl ComposerLayout {
             marker_width,
             padding,
             inset,
+            previews,
             options,
             suffix,
             ..
@@ -110,6 +125,28 @@ impl ComposerLayout {
         let left = ui.connection_badge(f, input, p);
         if let Some(start) = busy {
             ui.activity(f, left, start, p);
+        }
+        let [strip, inner] =
+            Layout::vertical([Constraint::Length(previews), Constraint::Min(0)]).areas(inner);
+        if strip.height == 5 {
+            let room = strip.width.saturating_sub(marker_width);
+            let slot = (room / ui.prompt.photos.len() as u16).clamp(10, 16);
+            for (i, photo) in ui
+                .prompt
+                .photos
+                .iter_mut()
+                .take((room / slot) as usize)
+                .enumerate()
+            {
+                let left = strip.x + marker_width + slot * i as u16;
+                photo.area = Some(Rect::new(left, strip.y, slot - 1, 4));
+                f.render_widget(
+                    Line::from(photo.label.trim_matches(['[', ']']))
+                        .centered()
+                        .fg(p.accent),
+                    Rect::new(left, strip.y + 4, slot - 1, 1),
+                );
+            }
         }
         let [caret, editor] =
             Layout::horizontal([Constraint::Length(marker_width), Constraint::Min(0)]).areas(inner);

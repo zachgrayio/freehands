@@ -444,7 +444,15 @@ impl Ui {
                             let quit;
                             #[cfg(feature = "gui")]
                             term.working(true).await;
-                            (a, quit) = self.busy(a, keys, term, text).await?;
+                            let pastes = if initial {
+                                Vec::new()
+                            } else {
+                                self.prompt.take_photos(&text)
+                            };
+                            if !pastes.is_empty() {
+                                self.prompt.set("");
+                            }
+                            (a, quit) = self.busy(a, keys, term, text, pastes).await?;
                             #[cfg(feature = "gui")]
                             if !quit {
                                 term.listen(&a).await;
