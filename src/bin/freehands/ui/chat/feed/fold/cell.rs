@@ -223,8 +223,6 @@ impl Fold {
                     } else {
                         ""
                     }
-                } else if failed {
-                    "error"
                 } else {
                     self.title
                         .rsplit_once(" · exit ")
