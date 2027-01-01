@@ -115,6 +115,7 @@ fn notebook_auto_interleaves_in_submission_order_and_keeps_classic_folds() {
     assert!(!s.contains("Tasks") && !s.contains("[cell") && !s.contains("[inspect"));
     assert!(!s.contains("same command") && !s.contains("sql result"));
     assert_eq!(s.matches('▸').count(), 3);
+    assert_eq!(foreground(&mut ui, "0.1s"), ui.theme.palette().muted);
     for lang in ["sql", "javascript", "bash"] {
         let s = snapshot(&mut ui, 120, 38);
         click(&mut ui, &s, &format!("Check {lang}"));
@@ -252,7 +253,9 @@ fn notebook_long_result_and_source_expand_independently_across_resizes() {
         &format!("{}last result\n[cell 1]", "data\n".repeat(12)),
     );
     let s = snapshot(&mut ui, 130, 50);
-    assert!(s.contains("error") && !s.contains("last source") && !s.contains("last result"));
+    assert!(s.contains("0.4s") && !s.contains("error"));
+    assert_eq!(foreground(&mut ui, "0.4s"), ui.theme.palette().error);
+    assert!(!s.contains("last source") && !s.contains("last result"));
     assert!(!s.contains("Show all output"));
     click(&mut ui, &s, "Read data");
     let s = snapshot(&mut ui, 130, 50);
@@ -607,7 +610,7 @@ fn notebook_header_alignment_stays_fixed_across_digits_and_running_state() {
     }
     assert!(rows[3].contains("[123]"), "{screen}");
     assert!(rows[3].contains("1234.5s"), "{screen}");
-    assert!(rows[4].contains("  error"), "{screen}");
+    assert_eq!(col(rows[4], "0.2s"), col(rows[1], "0.4s"), "{screen}");
 }
 
 #[test]
