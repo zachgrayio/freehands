@@ -27,10 +27,7 @@ async fn fork_survives_parent_removal_without_inheriting_spend_or_undo() -> Resu
         None,
     )
     .await?;
-    s.push(user_message(
-        "Original".into(),
-        vec![(8, "data:image/png;base64,AA==".into())],
-    ));
+    s.push(image_message("Original"));
     s.push(json!({"type":"function_call","call_id":"call"}));
     s.push(tool_output("call", note));
     fs::write(s.dir.join("snapshots.json"), "private")?;
