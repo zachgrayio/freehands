@@ -16,6 +16,14 @@ freehands
 
 `FREEHANDS_WATCH_DIRS` is optional. Use absolute directories, not globs. Unset `FREEHANDS_FS_ACTIVITY` or set it to `0` before starting Freehands to turn this off. It is off by default.
 
+## Search this session
+
+Enter **`/audit`** in chat or select the desktop **Audit** tab, including during a turn or after resuming the session. The inspector reads the local event journal, not the destinations. Opening it never turns monitoring on or reconstructs earlier unrecorded writes.
+
+The list is newest first. **Write** means a notebook helper reported success; **Seen** means a filesystem notification from an unknown writer. The same path can appear in both. Select a row for its full path, timestamp and provider or observed operation. A “gaps reported” header means at least one coverage or activity record flagged missing data.
+
+Type or paste to filter by path, provider, source or operation, ignoring case. Use **↑/↓** or click to select, **PgUp/PgDn** to read, **F5** to reload with the same filter, and **Esc** to clear the search or return to chat. The inspector only includes records outside the working directory; use `/edits` for workspace changes.
+
 ## Reading the results
 
 Chat shows a short notice with up to three paths. The local session's `events.jsonl` has two kinds of records:

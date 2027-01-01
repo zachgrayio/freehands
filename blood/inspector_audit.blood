@@ -1,0 +1,95 @@
+/// Only read the selected session's event file. Reported destinations, even
+/// if absolute, are untrusted labels; never open them or create Undo links.
+namespace freehands
+
+priv struct AuditIndex {
+    priv query: tui.TextInputState = tui.TextInputState.single_line()
+    priv keys: Vec<str> = []
+    priv matches: Vec<u64> = []
+}
+
+priv fn visible_rows(page: ContextView) -> u64 {
+    if page.audit.query.is_empty() { page.rows.len() } else { page.audit.matches.len() }
+}
+
+priv fn visible_row(page: ContextView, index: u64) -> u64 {
+    if page.audit.query.is_empty() { index } else { page.audit.matches[index] }
+}
+
+priv fn filter_audit(mut page: ContextView) {
+    let needle = page.audit.query.text().lower()
+    page.audit.matches.clear()
+    if !needle.is_empty() {
+        for i in 0..page.audit.keys.len() {
+            if page.audit.keys[i].contains(needle) { page.audit.matches.push(i) }
+        }
+    }
+    page.shown = .None
+    page.selected = 0
+    page.scroll = 0
+    page.notice = ""
+}
+
+priv fn audit_input(mut page: ContextView, ev: terminal.Event, rx: [u8]) -> bool {
+    if page.tab != .Audit { return false }
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return false }
+        if code == terminal.KEY_ESCAPE && !page.audit.query.is_empty() { page.audit.query.clear() }
+        else if code == terminal.KEY_BACKSPACE || code >= 32 && code <= 0x10ffff && (code < 0xe000 || code > 0xf8ff) {
+            let _ = page.audit.query.handle_key(tui.KeyEvent { code, mods, kind })
+        } else { return false }
+    } else if ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let end = at + span.len.to_u64()
+        if end <= rx.len() { let _ = page.audit.query.paste(single(std.text.from_utf8_lossy(rx[at..end]))) }
+    } else { return false }
+    filter_audit(mut page)
+    true
+}
+
+priv fn audit_path(mut page: ContextView, cwd: str, path: str, at: str, source: str, helper: bool) -> bool {
+    if !absolute_dir(path) || under_root(cwd,path) || path.len() > 4096 { return false }
+    let name = single(std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone())
+    let label = if helper { "Write" } else { "Seen" }
+    let body = "${single(source)}\n$at\n\n${single(path)}"
+    page.audit.keys.push("$label $body".lower())
+    page.rows.push(ContextRow { label: "$label  $name", body })
+    true
+}
+
+priv fn audit_page(dir: str, cwd: str) -> ContextView needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let page = ContextView { tab: .Audit }
+    let writes = 0u64
+    let partial = false
+    session_lines(dir,"events.jsonl", |line,_| {
+        let v = std.json.Value.parse_bytes(line) ?? return true
+        let kind = field(v,"kind")
+        if kind != "filesystem_activity" && kind != "filesystem_coverage" { return true }
+        let data = v.get_view("data") ?? return true
+        if data.get_view("incomplete") is .Some(flag) && flag.as_bool() == .Some(true) { partial = true }
+        if kind != "filesystem_activity" { return true }
+        let paths = data.get_view("paths") ?? return true
+        let ts = count(v,"ts") ?? 0
+        let at = std.time.Timestamp { ns: std.num.min(ts,9_223_372_036u64).to_i64() * 1_000_000_000 }
+        let time = if (try std.time.local(at)) is .Ok(dt) { std.time.format_civil(dt,"%Y-%m-%d %H:%M:%S") } else { "" }
+        let source = field(data,"source")
+        if source == "helper" && paths is .List { items } {
+            let provider = field(data,"provider")
+            for i in 0..items.len() {
+                if items[i].as_str() is .Some(path) && audit_path(mut page,cwd,path,time,"Helper write · $provider",true) { writes += 1 }
+            }
+        } else if source == "observed" && paths is .Object { keys,values } {
+            for i in 0..keys.len() {
+                let op = values[i].as_str() ?? "change"
+                let _ = audit_path(mut page,cwd,keys[i],time,"Observed $op · unattributed",false)
+            }
+        }
+        true
+    })?
+    let seen = page.rows.len() - writes
+    let gap = if partial { " · gaps reported" } else { "" }
+    page.title = "Audit · Outside workspace · Helper writes: $writes · Observed: $seen$gap"
+    page.rows.reverse()
+    page.audit.keys.reverse()
+    page
+}

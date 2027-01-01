@@ -8,6 +8,7 @@ pub enum Tab {
     Notebook,
     Edits,
     Trace,
+    Audit,
     Processes,
 }
 

@@ -31,6 +31,7 @@ pub enum Slash {
     Notebook,
     Edits,
     Trace,
+    Audit,
     #[value(alias = "subprocesses")]
     Processes,
     Worktree,
@@ -67,6 +68,7 @@ impl Slash {
             Self::Notebook => "Toggle inline cells",
             Self::Code => "Open Code · NAME switches",
             Self::Edits => "Inspect patches by turn",
+            Self::Audit => "Outside file activity",
             Self::Trace => "Inspect session events",
             Self::Processes => "Inspect subprocesses",
             Self::Peers => "Peers · list, say, share",

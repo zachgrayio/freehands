@@ -168,6 +168,7 @@ impl Ui {
                 ));
             }
             Slash::Edits => return self.browse(Tab::Edits, a, keys, term).await,
+            Slash::Audit => return self.browse(Tab::Audit, a, keys, term).await,
             Slash::Trace => return self.browse(Tab::Trace, a, keys, term).await,
             Slash::Processes => return self.browse(Tab::Processes, a, keys, term).await,
             Slash::Peers => self.feed.line(a.peers(arg).await?),

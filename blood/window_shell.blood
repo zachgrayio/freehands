@@ -253,9 +253,9 @@ priv fn shell_header(mut c: Chrome,mut f: ChromeFrame,d: WindowDesk,width: f32,t
     glyph(mut f,width-39.0,17.0,24.0,"⚙",colors[3],17.0)
     if current is .None { return }
     let at = x
-    let pages: Vec<(str,ChatPage,f32)> = [("Chat",.Chat,64.0),("Peers",.Peers,82.0),("Context",.Context,88.0),("Edits",.Edits,66.0),("Trace",.Trace,68.0)]
+    let pages: Vec<(str,ChatPage,f32)> = [("Chat",.Chat,64.0),("Peers",.Peers,82.0),("Context",.Context,88.0),("Edits",.Edits,66.0),("Trace",.Trace,68.0),("Audit",.Audit,68.0)]
     for (label,page,size) in pages {
-        let w = if width-rail < 398.0 { (width-rail-24.0)/5.0 } else { size }
+        let w = if width-rail < 466.0 { (width-rail-24.0)/6.0 } else { size }
         chrome_button(mut c,mut f,.Tools { owner: d.selected,page },at,58.0,w,34.0,colors[4])
         glyph(mut f,at+std.num.max(3.0,(w-label.len().to_f32()*7.7 - if page == .Peers { 21.0f32 } else { 0.0f32 })*0.5),64.0,w-6.0,label,colors[3],14.0,ui.FACE_BOLD)
         if page == .Peers && w >= 70.0 { glyph(mut f,at+w-19.0,65.0,19.0,"$peers",colors[7],13.0,ui.FACE_BOLD) }

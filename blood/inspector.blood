@@ -2,7 +2,7 @@
 /// next turn is being written. Only catalog files and UUID patches are read.
 namespace freehands
 
-priv enum Inspect { Trace, Edits, History { name: str, label: str, persistent: bool } }
+priv enum Inspect { Audit, Trace, Edits, History { name: str, label: str, persistent: bool } }
 
 priv struct RuntimeIndex { priv number: u64 = 0, priv depth: u64 = 0 }
 
@@ -127,6 +127,7 @@ priv fn session_page(dir: str, meta: Meta, tab: Inspect) -> ContextView needs { 
                 true
             })?
         }
+        .Audit => return audit_page(dir,meta.cwd)?
         .Trace => {
             let cost = std.text.fmt_f64_fixed_ties_even(meta.cost, 4)
             view.title = "${meta.calls} requests · ${meta.input} input · ${meta.cached} cached · ${meta.output} output · $$$cost"

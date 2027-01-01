@@ -3,13 +3,14 @@
 namespace freehands
 
 @derive(Copy, Eq)
-priv enum ChatPage { Chat, Peers, Context, Edits, Trace, Notebook, Processes, Settings, Theme }
+priv enum ChatPage { Chat, Peers, Context, Edits, Trace, Audit, Notebook, Processes, Settings, Theme }
 
 priv fn page_for_command(text: str) -> Option<ChatPage> {
     match text {
         "/peers" | "/outbox" => .Some(.Peers)
         "/context" => .Some(.Context)
         "/edits" => .Some(.Edits)
+        "/audit" => .Some(.Audit)
         "/trace" => .Some(.Trace)
         "/processes" | "/subprocesses" => .Some(.Processes)
         "/settings" => .Some(.Settings)
@@ -35,6 +36,7 @@ priv fn show_inspector(mut e: Dispatcher, mut s: Chat, page: ChatPage, provider:
         .Chat => ()
         .Peers => open_activity(mut s.drawer)
         .Processes => refresh_processes(mut e,mut s)?
+        .Audit => open_page(mut e, mut s, .Audit)?
         .Trace => open_page(mut e, mut s, .Trace)?
         .Edits => open_page(mut e, mut s, .Edits)?
         .Context => inspect_context(e, mut s)?

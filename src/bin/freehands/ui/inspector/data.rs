@@ -29,7 +29,7 @@ fn time(v: &Value) -> String {
         })
         .unwrap_or_default()
 }
-fn records(dir: &Path, file: &str, mut visit: impl FnMut(Value)) -> Result<()> {
+pub(super) fn records(dir: &Path, file: &str, mut visit: impl FnMut(Value)) -> Result<()> {
     let path = dir.join(file);
     if !path.try_exists()? {
         return Ok(());
@@ -52,6 +52,9 @@ pub(super) fn session(
     prefix: String,
     language: Option<freehands::shell::ToolMode>,
 ) -> Result<Page> {
+    if tab == Tab::Audit {
+        return super::audit::load(dir, &m.cwd);
+    }
     if tab == Tab::Context {
         return context(dir, m, prefix);
     }
