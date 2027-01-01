@@ -9,6 +9,7 @@ priv struct ApiEndpoint {
     priv home: str = ""
     priv auth: str = "api"
     priv chatgpt_websocket: bool = true
+    priv retry: RetryPolicy = RetryPolicy {}
 }
 
 priv fn api_endpoint(base: str, token: str, private_http: bool = false) -> ApiEndpoint fails { std.sys.IoError } {
@@ -102,6 +103,7 @@ priv fn socket_response(mut conn: WebSocket, plan: bool, body: str, jobs: Jobs, 
         let slice = std.num.min(deadline, std.sys.Clock.now().saturating_add(INTERRUPT_SLICE))
         let event = try { next_ws_event(mut conn, slice)? } catch {
             ReadError.Timeout => { if std.sys.Clock.now() < deadline { continue }; fail ModelError.Transport }
+            ReadError.Broken if conn.failed => fail ModelError.Malformed
             _ => fail ModelError.Transport
         }
         let data = match move event {
@@ -172,8 +174,8 @@ priv fn socket_response(mut conn: WebSocket, plan: bool, body: str, jobs: Jobs, 
 priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: SocketState, jobs: Jobs, move bearer: Bearer) -> ResponseSocket needs {
     std.sys.Process, rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
-    state = SocketState { refreshed: state.refreshed, post: state.post && bearer.plan }
-    let retries = RetryBudget {}
+    // A failed handshake and a dropped stream share one logical request budget.
+    state = SocketState { refreshed: state.refreshed, post: state.post && bearer.plan, retries: state.retries }
     if bearer.rotated && !state.refreshed { event_row(r.dir, "auth_refresh", r#"{"reason":"proactive_refresh"}"#)? }
     loop {
         if stopping(jobs) { fail ModelError.Interrupted }
@@ -184,10 +186,10 @@ priv fn authenticated_socket(endpoint: ApiEndpoint, r: Recording, mut state: Soc
             return move socket
         } catch {
             ModelError.Connect => {
-                if !wait_retry(mut retries, jobs, false, 0)? { fail ModelError.Connect }
+                if !wait_connection(mut state.retries, jobs, endpoint.retry)? { fail ModelError.Connect }
             }
             ModelError.Rejected { status, after } => {
-                if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
+                if !wait_rejection(mut state.retries, jobs, after)? { fail ModelError.Rejected { status, after } }
             }
             ModelError.Auth { reason } if !state.refreshed => {
                 bearer = credentials(endpoint, r.meta.mode, bearer_id(bearer))?

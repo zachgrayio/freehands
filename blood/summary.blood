@@ -21,7 +21,8 @@ priv fn summarize(pool: PlanPool, endpoint: ApiEndpoint, window: u64, policy: Mo
     let limit = if window == 0 { 256u64 << 10 } else { std.num.min(window.saturating_sub(1400).saturating_mul(2), 1 << 20) }
     limit = std.num.max(limit, 1024)
     let reductions = 0u64
-    let retries = RetryBudget {}
+    let outer = std.mem.replace(mut state.retries, RetryBudget {})
+    defer { state.retries = outer }
     let start = std.sys.Clock.now()
     loop {
         if !conn.post && (state.completed.len() >= 1024 || !reusable(mut conn, state)) {
@@ -36,13 +37,8 @@ priv fn summarize(pool: PlanPool, endpoint: ApiEndpoint, window: u64, policy: Mo
                 reconnect(mut conn, mut state, endpoint, r, jobs, .Some(reason))?
                 continue
             }
-            ModelError.Connect => {
-                if !wait_retry(mut retries, jobs, false, 0)? { return .None }
-                reconnect(mut conn, mut state, endpoint, r, jobs)?
-                continue
-            }
             ModelError.Rejected { after, .. } => {
-                let retry = wait_retry(mut retries, jobs, true, after)?
+                let retry = wait_rejection(mut state.retries, jobs, after)?
                 reconnect(mut conn, mut state, endpoint, r, jobs)?
                 if !retry { return .None }
                 continue
@@ -54,7 +50,12 @@ priv fn summarize(pool: PlanPool, endpoint: ApiEndpoint, window: u64, policy: Mo
                 limit = source.text.len() / 2
                 continue
             }
-            _ => { reconnect(mut conn, mut state, endpoint, r, jobs)?; return .None }
+            err => {
+                let retry = reconnectable(err, false, false) && wait_connection(mut state.retries, jobs, endpoint.retry)?
+                reconnect(mut conn, mut state, endpoint, r, jobs)?
+                if !retry { return .None }
+                continue
+            }
         }
         let response = segments[0].response
         // Billed even for empty or refused notes. The summary's own input is

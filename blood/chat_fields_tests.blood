@@ -8,13 +8,20 @@ test "settings: Rust schema, project keys and selectable auto tabs share the JSO
     p.tree.bundled = ["sql","bash"]
     rebuild_fields(mut p.tree,cfg)
     assert field_label(p.tree.rows[0]) == "auto (default) ▾"
-    assert p.tree.rows[1].kind == "tabs" && p.tree.rows[7].choices.contains("phosphor-red")
+    assert p.tree.rows[1].kind == "tabs"
+    let theme = false
+    let retries = false
+    let delay = false
     let preview = false
     for i in 0..p.tree.rows.len() {
         let row = p.tree.rows[i]
+        if row.path == ["theme"] { theme = row.choices.contains("phosphor-red") }
+        if row.path == ["model_retries"] { retries = row.kind == "integer" && scalar_value(row,"0") is .Some(_) }
+        if row.path == ["model_retry_delay_ms"] { delay = row.kind == "integer" && scalar_value(row,"0") is .None }
         if row.path == ["preview_ignored_edits"] { preview = row.kind == "boolean" && row.current is .None }
         if row.path == ["projects", "/a.b"] { p.tree.selected = i }
     }
+    assert theme && retries && delay
     assert preview && p.tree.rows[p.tree.selected].choices == ["trusted","untrusted"]
     begin_field(mut p)
     advance_field(mut p,terminal.KEY_DOWN,0,terminal.KEY_PRESS)

@@ -45,10 +45,13 @@ priv fn validate_preferences(cfg: std.json.Value, entries: Vec<Registration>) fa
     for key in ["show_cost", "preview_ignored_edits", "advertise_editing"] {
         if cfg.get_view(key) is .Some(v) && !v.is_null() && v.as_bool() is .None { fail provider_error("Expected boolean: $key") }
     }
-    for key in ["parallel_reads", "peer_claim_wait_ms"] {
+    for key in ["parallel_reads", "peer_claim_wait_ms", "model_retries", "model_retry_delay_ms"] {
         if cfg.get_view(key) is .Some(v) && !v.is_null() {
             let n = v.as_u64() ?? fail provider_error("Expected nonnegative integer: $key")
-            if key == "parallel_reads" && n == 0 || key == "peer_claim_wait_ms" && n > 60000 { fail provider_error("Invalid $key") }
+            if key == "parallel_reads" && n == 0 || key == "peer_claim_wait_ms" && n > 60000 ||
+                key == "model_retries" && n > 10000 || key == "model_retry_delay_ms" && (n < 1 || n > 3600000) {
+                fail provider_error("Invalid $key")
+            }
         }
     }
     let names: Vec<str> = []

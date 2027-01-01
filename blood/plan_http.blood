@@ -163,6 +163,7 @@ priv fn post_response(pool: PlanPool, url: http.Url, session: str, token: str, b
         if stopping(jobs) { fail ModelError.Interrupted }
         let now = std.sys.Clock.now()
         if now >= s.deadline {
+            if s.status >= 300 { fail ModelError.Http { status: s.status, issue: .Other } }
             if s.status == 0 { fail ModelError.Submission { bytes: body.len(), elapsed: now.saturating_sub(started) / 1_000_000, budget } }
             fail ModelError.Transport
         }
@@ -170,6 +171,8 @@ priv fn post_response(pool: PlanPool, url: http.Url, session: str, token: str, b
         let event = match move result {
             .Ok(.Some(e)) => e
             .Ok(.None) => continue
+            // An incomplete rejection body must not turn e.g. a 401 into a reconnect.
+            .Err(_) if s.status >= 300 => fail ModelError.Http { status: s.status, issue: .Other }
             .Err(ModelError.Truncated) if s.status >= 200 && s.status < 300 => fail post_eof(s)
             .Err(e) => fail e
         }
@@ -186,6 +189,7 @@ priv fn post_response(pool: PlanPool, url: http.Url, session: str, token: str, b
             }
             .Trailers { .. } => true
             .Informational { .. } => false
+            _ if s.status >= 300 => fail ModelError.Http { status: s.status, issue: .Other }
             _ => fail ModelError.Transport
         }
         if done {

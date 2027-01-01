@@ -4,6 +4,27 @@ namespace freehands
 
 priv const RETRY_WINDOW: u64 = 60_000_000_000
 
+priv struct RetryPolicy {
+    priv limit: u64 = 100
+    priv delay_ms: u64 = 5000
+}
+
+priv fn retry_setting(cfg: std.json.Value, field: str, env: str, default_value: u64, min: u64, max: u64) -> u64 needs { std.sys.Env } fails { std.sys.IoError } {
+    let value: Option<u64> = if std.sys.Env.var(env) is .Some(s) { (try std.num.parse_u64(s)).ok() }
+        else if cfg.get_view(field) is .Some(v) && !v.is_null() { v.as_u64() }
+        else { .Some(default_value) }
+    if value is .Some(n) && n >= min && n <= max { return n }
+    fail provider_error("Invalid $field ($env): expected $min..=$max")
+}
+
+priv fn retry_policy(cfg: std.json.Value) -> RetryPolicy needs { std.sys.Env } fails { std.sys.IoError } {
+    let p = RetryPolicy {}
+    p.limit = retry_setting(cfg, "model_retries", "FREEHANDS_MODEL_RETRIES", p.limit, 0, 10000)?
+    p.delay_ms = retry_setting(cfg, "model_retry_delay_ms", "FREEHANDS_MODEL_RETRY_DELAY_MS", p.delay_ms, 1, 3600000)?
+    p
+}
+
+@derive(Copy)
 priv struct RetryBudget {
     priv connects: u64 = 0
     priv rejections: u64 = 0
@@ -57,24 +78,60 @@ priv fn retry_rejection(event: std.json.Value) -> Option<ModelError> needs { std
     .Some(.Rejected { status: status.to_u16(), after })
 }
 
-priv fn wait_retry(mut budget: RetryBudget, jobs: Jobs, rejection: bool, after: u64) -> bool needs {
+// Never regenerate across a steer or a stored response. A malformed frame,
+// explicit [DONE], policy close or provider error isn't a connection loss.
+priv fn reconnectable(error: ModelError, stored: bool, steered: bool) -> bool {
+    if steered { return false }
+    if error is .Connect { return true }
+    if stored { return false }
+    match error {
+        .Closed { code } => match code {
+            1000 | 1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1014 => true
+            _ => false
+        }
+        .StreamEnd { reason, .. } => reason != .Done
+        .Transport | .Truncated => true
+        _ => false
+    }
+}
+
+priv fn wait_connection(mut budget: RetryBudget, jobs: Jobs, policy: RetryPolicy) -> bool needs {
+    std.sys.Clock, std.sys.Process,
+} fails { ModelError } {
+    if budget.connects >= policy.limit { return false }
+    budget.connects += 1
+    if jobs.editor is .Some(editor) {
+        let text = "Connection interrupted. Discarding partial response. Reconnecting in ${policy.delay_ms} ms (${budget.connects}/${policy.limit})."
+        if editor.console { emit_live(editor, .Line { text })? }
+        else { emit_text(editor, "\n[$text]\n", false)? }
+    }
+    retry_sleep(jobs, std.sys.Clock.now().saturating_add(policy.delay_ms * 1_000_000))?
+    true
+}
+
+// Provider throttling keeps its short, independent jittered window.
+priv fn wait_rejection(mut budget: RetryBudget, jobs: Jobs, after: u64) -> bool needs {
     std.sys.Clock, std.sys.Random, std.sys.Process,
 } fails { ModelError } {
-    let count = if rejection { budget.rejections } else { budget.connects }
-    if count >= 2 || after > RETRY_WINDOW { return false }
+    if budget.rejections >= 2 || after > RETRY_WINDOW { return false }
     let now = std.sys.Clock.now()
     let started = budget.started ?? now
     budget.started = .Some(started)
-    let half = 250_000_000u64 << count
+    let half = 250_000_000u64 << budget.rejections
     let bytes = std.sys.Random.bytes(1) ?? fail ModelError.Connect
     let delay = std.num.max(after, half + half * bytes[0].to_u64() / 255)
     let end = now.saturating_add(delay)
     if end.saturating_sub(started) > RETRY_WINDOW { return false }
-    if rejection { budget.rejections += 1 } else { budget.connects += 1 }
+    budget.rejections += 1
+    retry_sleep(jobs, end)?
+    std.sys.Clock.now().saturating_sub(started) <= RETRY_WINDOW
+}
+
+priv fn retry_sleep(jobs: Jobs, end: u64) needs { std.sys.Clock, std.sys.Process } fails { ModelError } {
     loop {
         if stopping(jobs) { fail ModelError.Interrupted }
         let current = std.sys.Clock.now()
-        if current >= end { return current.saturating_sub(started) <= RETRY_WINDOW }
+        if current >= end { return }
         std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(INTERRUPT_SLICE, end - current).to_i64() })
     }
 }

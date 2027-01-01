@@ -208,7 +208,6 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     let prepare = true
     let recovered = false
     let empty_count = 0u64
-    let retries = RetryBudget {}
     defer { prefix.mirror = Mirror {} }
     let checkpoint_pending = jobs.editor is .None && !o.peer
     let calls: u64 = 0
@@ -240,22 +239,10 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 reconnect(mut conn, mut socket_state, endpoint, r, jobs, .Some(reason))?
                 continue
             }
-            ModelError.Connect if !socket_state.steered => {
-                if !wait_retry(mut retries, jobs, false, 0)? { fail ModelError.Connect }
-                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
-                continue
-            }
             ModelError.Rejected { status, after } => {
                 if socket_state.steered { fail ModelError.Rejected { status, after } }
                 event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
-                if !wait_retry(mut retries, jobs, true, after)? { fail ModelError.Rejected { status, after } }
-                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
-                continue
-            }
-            ModelError.Closed { code } => {
-                if socket_state.steered || stored || !socket_state.progress || code != 1012 && code != 1013 || !wait_retry(mut retries, jobs, false, 0)? {
-                    fail ModelError.Closed { code }
-                }
+                if !wait_rejection(mut socket_state.retries, jobs, after)? { fail ModelError.Rejected { status, after } }
                 reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
@@ -281,10 +268,14 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
-            _ => ?
+            err => {
+                if !reconnectable(err, stored, socket_state.steered) || !wait_connection(mut socket_state.retries, jobs, endpoint.retry)? { fail err }
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+                continue
+            }
         }
         socket_state.refreshed = false
-        retries = RetryBudget {}
+        socket_state.retries = RetryBudget {}
         prepare = true
         steps += 1
         let replies = validate_segments(segments, prefix, stored, results_only)?
@@ -396,6 +387,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { OutputSys, WarningLo
     let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
     let vars = assistant_settings(home, cwd, cfg)?
     let endpoint = configured_endpoint(home, mut o, vars.get_cloned_str("OPENAI_API_KEY") ?? "")?
+    endpoint.retry = retry_policy(cfg)?
     if options.command == .Doctor { return doctor(endpoint, o)? }
     if !o.peer_share && std.sys.Env.var("FREEHANDS_PEER_SHARE") is .Some(value) {
         o.peer_share = boolish(value) ?? fail provider_error("Invalid FREEHANDS_PEER_SHARE")

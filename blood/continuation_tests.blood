@@ -44,3 +44,29 @@ test "retry-after honors case-insensitive headers, seconds, dates and overflows"
         assert retry_after("Thu, 01 Jan 1970 00:00:20 GMT") == 20_000_000_000
     }
 }
+
+test "model connection policy bounds, defaults and environment overrides" {
+    provide { std.sys.Env.Empty } {
+        let defaults = retry_policy(std.json.Value.parse("{}")?)?
+        assert defaults.limit == 100 && defaults.delay_ms == 5000
+        assert (try retry_policy(std.json.Value.parse(r#"{"model_retries":10001}"#)?)) is .Err
+        assert (try retry_policy(std.json.Value.parse(r#"{"model_retry_delay_ms":0}"#)?)) is .Err
+    }
+    let vars = std.sys.EnvMap.from_in(.Exact, [("FREEHANDS_MODEL_RETRIES", "0"), ("FREEHANDS_MODEL_RETRY_DELAY_MS", "50")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let opts = retry_policy(std.json.Value.parse(r#"{"model_retries":-1,"model_retry_delay_ms":0}"#)?)?
+        assert opts.limit == 0 && opts.delay_ms == 50
+    }
+}
+
+test "connections can restart only before submission or with unsteered local history" {
+    assert reconnectable(.Connect, true, false)
+    for error in [ModelError.Closed { code: 1006 }, ModelError.Transport, ModelError.StreamEnd { reason: .Partial, count: 1 }] {
+        assert reconnectable(error, false, false)
+        assert !reconnectable(error, true, false)
+        assert !reconnectable(error, false, true)
+    }
+    assert !reconnectable(.Closed { code: 1008 }, false, false)
+    assert !reconnectable(.StreamEnd { reason: .Done, count: 1 }, false, false)
+    assert !reconnectable(.Malformed, false, false)
+}

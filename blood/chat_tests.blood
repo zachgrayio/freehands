@@ -208,6 +208,7 @@ test "settings refuse stale writes and reject invalid config before publication"
         assert (try save_preferences("/home", original, draft)) is .Err
         assert configured_theme(config("/home")?) == "dark"
         for text in ["[]", r#"{"parallel_reads":0}"#, r#"{"theme":"unknown"}"#, r#"{"peer_claim_wait_ms":60001}"#,
+            r#"{"model_retries":10001}"#, r#"{"model_retry_delay_ms":0}"#,
             r#"{"projects":{"/cwd":true}}"#, r#"{"mcp_servers":{"bad":{"command":"cmd","url":"http://localhost"}}}"#] {
             assert (try validate_preferences(std.json.Value.parse(text)?, [])) is .Err
         }

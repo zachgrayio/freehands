@@ -68,6 +68,26 @@
       "description": "Maximum peer reservation wait in milliseconds. Defaults to 5000.",
       "maximum": 60000
     },
+    "model_retries": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Connection retries per model request. Defaults to 100. Zero disables reconnects. Restart to apply.",
+      "maximum": 10000
+    },
+    "model_retry_delay_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "description": "Delay between model connection attempts in milliseconds. Defaults to 5000. Restart to apply.",
+      "maximum": 3600000
+    },
     "theme": {
       "type": [
         "string",
