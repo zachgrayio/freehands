@@ -285,13 +285,33 @@ async fn context_browser_never_overwrites_external_edits() -> Result<()> {
 }
 
 #[tokio::test]
+async fn bad_image_on_resume_uses_recovery_history_with_followups() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut s = local(home.path());
+    let first = message("user", "original");
+    let retry = message("user", "retry");
+    s.push(first.clone());
+    s.push(retry.clone());
+    s.save().await?;
+    let bad = json!({"role":"user","content":[{"type":"input_image","image_url":"data:image/jpeg;base64,"}]});
+    atomic(
+        &s.dir.join("transcript.json"),
+        &json!({"items":[first,bad,retry]}),
+    )?;
+    let restored = store::load_transcript(&s.dir)?;
+    assert_eq!(restored.items.as_slice(), [first, retry]);
+    assert!(restored.fallback.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn appended_image_keeps_reasoning_prefix_and_resume_rollback() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut s = local(home.path());
     let user = message("user", "inspect");
     s.push(user.clone());
     s.save().await?;
-    let image = user_message("IMG-1".into(), vec!["data:image/png;base64,abc".into()]);
+    let image = user_message("IMG-1".into(), vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==".into()]);
     let path = s.dir.join("transcript.json");
     s.accept(
         "resp",

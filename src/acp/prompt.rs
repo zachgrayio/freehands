@@ -54,18 +54,7 @@ impl Prompt {
         Ok(prompt)
     }
     fn image(&mut self, mime: &str, data: &str) -> Result<(), Error> {
-        if self.images.len() >= 8 {
-            return Err(Error::invalid_params());
-        }
-        let bytes = STANDARD.decode(data).map_err(|_| Error::invalid_params())?;
-        let valid = match mime {
-            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "image/jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
-            "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-            "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-            _ => false,
-        };
-        if !valid {
+        if self.images.len() >= 8 || !crate::session::images::valid_data(mime, data) {
             return Err(Error::invalid_params());
         }
         self.images.push(format!("data:{mime};base64,{data}"));

@@ -90,16 +90,8 @@ impl Transport {
             self.rejected = true;
             self.transient = Transient::http(status.as_u16(), after.as_ref(), &bytes);
             self.refresh_reason = crate::auth::refresh_reason(status.as_u16(), &body);
-            if self.refresh_reason.is_some() {
-                bail!(
-                    "HTTP {status}: ChatGPT authentication failed: {}",
-                    body.chars().take(1200).collect::<String>()
-                )
-            }
-            bail!(
-                "HTTP {status}: {}",
-                body.chars().take(1200).collect::<String>()
-            )
+            let event = serde_json::from_slice(&bytes).unwrap_or_default();
+            return Err(super::ModelFailure::new(self.status, &event, &body).into());
         }
         c.emit(super::Event::FirstResponse(start.elapsed())).await;
         // Enforce the byte budget upstream of SSE assembly, including
@@ -148,7 +140,9 @@ impl Transport {
                         Some("response.incomplete") => return Err(incomplete(&e)),
                         Some("error" | "response.failed") => {
                             self.rejection(&e, initial, false);
-                            bail!("Response failed: {}", failure(&e))
+                            return Err(
+                                super::ModelFailure::new(self.status, &e, failure(&e)).into()
+                            );
                         }
                         _ => (),
                     }

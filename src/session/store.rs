@@ -32,6 +32,7 @@ fn parse_document(bytes: &[u8]) -> Result<(Vec<Value>, bool)> {
         anyhow::bail!("Expected items array")
     };
     ensure!(items.iter().all(Value::is_object), "Expected objects");
+    super::images::validate(&items)?;
     Ok((items, pending))
 }
 
@@ -410,6 +411,9 @@ impl Session {
                 Ok(Some("Loaded edited transcript"))
             }
             Ok(None) => Ok(None),
+            Err(e) if e.is::<super::images::InvalidImage>() => Ok(Some(
+                "Invalid transcript image. Restored previous items. Check that the image was saved successfully and include nonempty base64 data matching the MIME type.",
+            )),
             Err(_) => Ok(Some(
                 "Invalid transcript; keep or remove each tool call and its output together. Restored previous items.",
             )),
