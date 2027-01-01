@@ -266,14 +266,12 @@ fn workspace(
                         } else if ev.modifiers.primary() && key.inserted_text()==Some("v") {
                             ev.prevent_default();
                             let tx=input.clone();
+                            // Preserve modifiers on an empty text clipboard. Only the exact
+                            // paste shortcut in Ask may fall back to reading image data.
+                            let fallback=input::key(key,ev.modifiers);
                             clipboard.read_text(ClipboardKind::Standard,move |text| {
                                 if let Some(text)=text.filter(|t| !t.is_empty()) {tx.send(Event::Paste(text));}
-                                else {
-                                    // Only the chat composer handles image paste. Preserve normal
-                                    // text delivery (including Wayland) in every other field.
-                                    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-                                    tx.send(Event::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)));
-                                }
+                                else if let Some(event)=fallback {tx.send(event);}
                             });
                         } else if let Some(event)=input::key(key,ev.modifiers) {
                             ev.prevent_default();
