@@ -496,7 +496,7 @@ impl Turn {
     ) -> Result<(Diff, Observation)> {
         let (_lock, end) = self.repo.command_tree(Boundary::After(from.into())).await?;
         let movement = self.advance_git(&end, false)?;
-        let mut ignored = targets.changed(&self.repo);
+        let mut ignored = targets.changed(self);
         ignored.retain(|p, _| !movement.affected.contains(p));
         let mut diff = if end == from || movement.git_only {
             Diff::default()
@@ -556,9 +556,7 @@ impl Turn {
                     .finish(&self.repo, from, &end, since, &mut diff, true)
                     .await?;
             }
-            for name in ignored.keys() {
-                diff.ignored_notice(name);
-            }
+            self.record_ignored(&mut diff, &ignored);
             diff.edits = super::CommandEdits::new(
                 from,
                 &end,

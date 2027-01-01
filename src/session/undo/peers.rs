@@ -92,7 +92,7 @@ impl PeerTurns {
             }
             for name in &entry.ignored {
                 let i = diff.paths.len();
-                diff.ignored_notice(name);
+                diff.ignored_notice(name, None);
                 if diff.paths.len() > i {
                     indices.push(i);
                 }

@@ -5,6 +5,7 @@ pub(crate) use command::CommandEdits;
 mod embedded;
 mod evidence;
 mod ignored;
+pub use ignored::IgnoredPreviews;
 pub(crate) use ignored::IgnoredTargets;
 mod migration;
 mod peers;
@@ -44,6 +45,7 @@ pub struct Snapshots {
     session: PathBuf,
     ignore_case: bool,
     timeouts: Arc<AtomicU8>,
+    preview_ignored: bool,
     #[cfg(test)]
     timeout: std::time::Duration,
 }
@@ -131,6 +133,7 @@ fn entries(session: &Path) -> Result<Vec<Entry>> {
 
 /// Active turn checkpoint handle for recording per-command and end-of-turn diffs.
 pub struct Turn {
+    ignored: std::sync::Mutex<ignored::History>,
     git: std::sync::Mutex<transition::Tracker>,
     repo: Snapshots,
     /// Commit hash recorded before the turn began.
@@ -142,6 +145,8 @@ pub type Checkpoints = HashMap<String, Restore>;
 #[non_exhaustive]
 #[derive(Debug, Default)]
 pub struct Diff {
+    /// Local-only, non-serializable data. Never part of the patch text or undo rights.
+    pub ignored_previews: IgnoredPreviews,
     /// Read-only project updates, separate from authored changes.
     pub git_updates: Vec<GitUpdate>,
     /// Formatted unified diff text for display.
@@ -251,6 +256,7 @@ impl Snapshots {
         Ok(Self {
             ignore_case: git::ignores_case(&root),
             timeouts,
+            preview_ignored: false,
             #[cfg(test)]
             timeout: git::TIMEOUT,
             git,
@@ -350,6 +356,7 @@ impl Snapshots {
         });
         self.save(&list)?;
         Ok(Turn {
+            ignored: Default::default(),
             git: std::sync::Mutex::new(transition::Tracker::new(&self, &start)),
             repo: self,
             start,
@@ -553,9 +560,7 @@ impl Turn {
                 .await?;
         }
         diff.git_updates = updates;
-        for name in &e.ignored {
-            diff.ignored_notice(name);
-        }
+        self.finish_ignored(&mut diff, &e.ignored);
         self.repo.save(&list)?;
         Ok(diff)
     }

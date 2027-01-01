@@ -439,7 +439,7 @@ async fn peer_turns_wait_for_publication_and_skip_already_displayed_command() ->
 }
 
 #[tokio::test]
-async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> {
+async fn ignored_targets_show_local_metadata_and_path_only_peer_views() -> Result<()> {
     let p = Project::new()?;
     p.write(".gitignore", "/target/\n.idea/\n");
     fs::create_dir(p.path(".idea"))?;
@@ -459,8 +459,12 @@ async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> 
     let (inline, observed) = turn
         .verify_targets(&before, true, Some(&declared), watch)
         .await?;
-    assert_eq!(inline.text.as_str(), "Ignored: target/report.txt\n");
+    assert_eq!(
+        inline.text.as_str(),
+        "Ignored: target/report.txt · Created · 15 B\n"
+    );
     assert!(inline.actions.is_empty());
+    assert!(inline.ignored_previews.is_empty());
     assert_eq!(observed.edited, [file]);
     assert_eq!(observed.observed, [file]);
     let (files, omitted) = inline.edits.context("missing ignored edit")?.read(&repo)?;
@@ -481,7 +485,107 @@ async fn ignored_targets_are_path_only_for_local_and_peer_views() -> Result<()> 
     assert!(repo.preview(None).await?.steps.is_empty());
     tx.send_replace(idle_peer(&peer));
     let (_, patch) = tokio::time::timeout(std::time::Duration::from_secs(5), feed.next()).await?;
-    assert_eq!(patch, inline.text);
+    assert_eq!(patch.as_str(), "Ignored: target/report.txt\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_previews_are_local_only_and_span_contiguous_edits() -> Result<()> {
+    let mut p = Project::new()?;
+    p.repo = p.repo.with_ignored_previews(true);
+    p.write(".gitignore", "*.tmp\n");
+    p.write("local.tmp", "private old");
+    let t = p.coordinated().await?;
+    let declared = ["local.tmp".to_owned()];
+    for value in ["middle", "private final"] {
+        let before = t.boundary().await?;
+        let watch = t.ignored_targets(&declared);
+        p.write("local.tmp", value);
+        let (inline, _) = t
+            .verify_targets(&before, true, Some(&declared), watch)
+            .await?;
+        assert!(!inline.ignored_previews.is_empty());
+        assert!(!format!("{inline:?}").contains("private"));
+        let edits = inline.edits.context("ignored edit")?;
+        assert!(!serde_json::to_string(&edits)?.contains("private"));
+        assert!(edits.read(&p.repo)?.0[0].text.is_none());
+    }
+    let mut done = t.finish().await?;
+    assert_eq!(done.text.as_str(), "Ignored: local.tmp · Modified · +2 B\n");
+    let (a, b) = done
+        .ignored_previews
+        .take(done.text.trim_end())
+        .context("preview")?;
+    assert_eq!((&*a, &*b), ("private old", "private final"));
+    assert!(done.actions.is_empty());
+    assert!(!fs::read_to_string(p.session.dir.join("snapshots.json"))?.contains("private"));
+    assert_eq!(p.repo.git(&["ls-files"]).await?, ".gitignore\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_preview_skips_binary_oversize_and_unobserved_changes() -> Result<()> {
+    let p = Project::new()?;
+    p.write(".gitignore", "*.tmp\n");
+    let t = p
+        .repo
+        .clone()
+        .with_ignored_previews(true)
+        .checkpoint("edit")
+        .await?;
+    let declared = ["local.tmp".into(), "binary.tmp".into(), "big.tmp".into()];
+    let before = t.boundary().await?;
+    let watch = t.ignored_targets(&declared);
+    p.write("local.tmp", "one");
+    p.write("binary.tmp", b"a\0b");
+    p.write("big.tmp", vec![b'x'; (256 << 10) + 1]);
+    let (mut d, _) = t
+        .verify_targets(&before, false, Some(&declared), watch)
+        .await?;
+    assert!(
+        d.ignored_previews
+            .take("Ignored: local.tmp · Created · 3 B")
+            .is_some()
+    );
+    assert!(d.ignored_previews.is_empty());
+    p.write("local.tmp", "outside");
+    let before = t.boundary().await?;
+    let watch = t.ignored_targets(&declared);
+    fs::remove_file(p.path("local.tmp"))?;
+    let (d, _) = t
+        .verify_targets(&before, false, Some(&declared), watch)
+        .await?;
+    assert_eq!(d.text.as_str(), "Ignored: local.tmp · Deleted · 7 B\n");
+    assert!(!d.ignored_previews.is_empty());
+    assert!(t.finish().await?.ignored_previews.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_preview_budget_counts_both_sides_across_commands() -> Result<()> {
+    let p = Project::new()?;
+    p.write(".gitignore", "*.tmp\n");
+    let file = "local.tmp";
+    let declared = [file.into()];
+    p.write(file, vec![b'a'; 256 << 10]);
+    let t = p
+        .repo
+        .clone()
+        .with_ignored_previews(true)
+        .checkpoint("edit")
+        .await?;
+    // Eight pairs of 256 KiB images exhaust the 4 MiB turn budget.
+    for i in 0..9 {
+        let before = t.boundary().await?;
+        let watch = t.ignored_targets(&declared);
+        p.write(file, vec![b'b' + i; if i == 8 { 1 } else { 256 << 10 }]);
+        let (d, _) = t
+            .verify_targets(&before, false, Some(&declared), watch)
+            .await?;
+        assert!(d.text.starts_with("Ignored: local.tmp · Modified"));
+        assert_eq!(d.ignored_previews.is_empty(), i == 8);
+    }
+    assert!(t.finish().await?.ignored_previews.is_empty());
     Ok(())
 }
 
