@@ -52,6 +52,10 @@ Copy a screenshot or bitmap, then paste in **Ask** (Ctrl+V, or ⌘V in the macOS
 
 The desktop app and compatible graphics terminals show a small preview strip above the draft. In a local terminal, use **Ctrl+V** directly, not the terminal’s paste-text action. If the terminal intercepts that shortcut, configure it to pass Ctrl+V through. Narrow panes, unsupported terminals and `FREEHANDS_IMAGES=off` keep the inline `[Image 1]` labels. Clipboard image reads are disabled over SSH. On Linux, install `wl-paste` (Wayland) or `xclip` (X11) to read clipboard PNGs.
 
+![Two chart previews and their markers in the desktop composer](images/paste-desktop.png)
+
+![Terminal composer with numbered image markers and graphics disabled](images/paste-terminal.png)
+
 Use an image-capable model. Send when the current turn finishes; image drafts cannot be queued or steered. A message can include up to eight images (16 megapixels and 8 MiB per PNG, 24 MiB total after base64 encoding). Sent images are part of the session history. Review screenshots for sensitive information before sending.
 
 | Goal | Command |

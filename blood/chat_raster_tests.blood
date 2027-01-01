@@ -100,3 +100,25 @@ test "sixel_skips_unchanged_frames_but_repaints_after_occlusion_and_scroll" {
     let next = raster_draw(mut g,s,mut grid,.Sixel)
     assert next.contains("q\"1;1;20;20") && g.placements[0].cut == 40
 }
+
+test "terminal clipboard previews are independent of workspace image trust" {
+    let s = raster_chat()
+    let grid = raster_grid(s)
+    let base = appearance(s.theme,.Truecolor).base
+    // Put both galleries at a visible position so the trust filter alone
+    // decides whether workspace pixels are eligible for upload.
+    let png = image.png_encode(red_image(13,11))?
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    s.photos[0].preview = s.feed.gallery.clone()
+    s.photos[0].preview.items[0].id = 42
+    let untrusted: Vec<Option<bool>> = [.Some(false), .None]
+    for trust in untrusted {
+        s.folder.trusted = trust
+        let areas = raster_regions(s,grid,base)
+        assert areas.len() == 1 && areas[0].photo == .Some(0) && areas[0].id == 42
+        let g = Graphics { enabled: true, mode: .Kitty }
+        assert raster_draw(mut g,s,mut grid,.Kitty).contains("a=T,")
+    }
+    s.images = false
+    assert raster_regions(s,grid,base).is_empty()
+}

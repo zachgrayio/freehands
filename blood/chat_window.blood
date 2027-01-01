@@ -453,11 +453,8 @@ priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, 
                 let text = sh.clipboard_read() ?? ""
                 // Some X11 owners (including xclip) answer a UTF-8 request
                 // with PNG bytes. Never insert a lossy bitmap as prose.
-                if text.is_empty() || text.starts_with("\u{fffd}PNG") {
-                    let key = terminal.Event.Key { code: 118, key: 118, us_key: .None, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }
-                    return window_dispatch(sh, mut d, move key, [], w.rail)
-                }
-                text
+                // With no text, let normal key translation preserve modifiers and repeats.
+                if text.starts_with("\u{fffd}PNG") { "" } else { text }
             } else { "" }
         }
         .Commit { text, .. } => text.clone()

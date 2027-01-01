@@ -38,6 +38,7 @@ priv fn paste_photo(mut s: Chat) -> str needs { ui.desktop.Host, std.sys.Process
 }
 
 priv fn attach_photo(mut s: Chat, png: [u8]) -> str {
+    sync_photos(mut s)
     if s.photos.len() >= 8 { return "Up to 8 images per message" }
     if png.len > 8 << 20 || png.len < 8 || !std.bytes.eq(png[0..8],b"\x89PNG\r\n\x1a\n") { return "Expected a clipboard PNG up to 8 MiB" }
     let pic = decode_picture(png,false) ?? return "Invalid or oversized image (16 MP maximum)"

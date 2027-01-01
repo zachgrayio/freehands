@@ -28,3 +28,13 @@ test "pasted images stay in draft order, respect UTF-8 boundaries, and delete as
     sync_photos(mut s)
     assert s.photos.is_empty()
 }
+
+test "attach drops stale images before enforcing the draft limit" {
+    let s = raster_chat()
+    let png = image.png_encode(red_image(8,8))?
+    for _ in 0..8 { assert attach_photo(mut s,png.view_of()).is_empty() }
+    assert !attach_photo(mut s,png.view_of()).is_empty()
+    s.draft.clear()
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    assert s.photos.len() == 1 && s.draft.text() == "[Image 1]"
+}

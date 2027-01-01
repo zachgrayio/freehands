@@ -685,7 +685,8 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             }
             return .None
         }
-        if ctrl && (code == 118 || code == 86 || code == 22) {
+        let primary = mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER
+        if primary && (code == 118 || code == 86 || code == 22) {
             if kind == terminal.KEY_PRESS {
                 close_menu(e,mut s)
                 s.notice = paste_photo(mut s)
@@ -701,7 +702,6 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
             if s.followups.pop_back() is .Some(text) { s.draft.set_text(text) }
             return .Redraw
         }
-        let primary = mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER
         if primary && (code == 97 || code == 65 || code == 1) {
             close_menu(e,mut s)
             s.draft.select_all()
