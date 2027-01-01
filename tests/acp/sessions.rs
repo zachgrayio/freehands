@@ -830,3 +830,54 @@ async fn guidance_matches_workspace_context_for_each_new_session() -> anyhow::Re
     peer.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn invalid_image_edit_never_reaches_the_model() -> anyhow::Result<()> {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    let dir = root.path().join("home/sessions").join(&sid);
+    let path = dir.join("transcript.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    doc["items"]
+        .as_array_mut()
+        .expect("items")
+        .push(json!({"role":"user","content":[
+            {"type":"input_text","text":"sheet.jpg"},
+            {"type":"input_image","image_url":"data:image/jpeg;base64,"}
+        ]}));
+    std::fs::write(&path, serde_json::to_vec(&doc)?)?;
+    bash(&mut ws, "echo tool-result").await;
+    let next = request(&mut ws).await.to_string();
+    assert!(!next.contains("sheet.jpg") && !next.contains("data:image/jpeg;base64,"));
+    assert!(
+        next.contains("Invalid transcript image") && next.contains("tool-result"),
+        "{next}"
+    );
+    finish(&mut ws, "recovered").await;
+    assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    for file in ["transcript.json", "last_good.json"] {
+        assert!(!std::fs::read_to_string(dir.join(file))?.contains("sheet.jpg"));
+    }
+    peer.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_rejection_reports_status_without_echoing_provider_text() {
+    let (root, server, mut peer) = setup().await;
+    peer.init().await;
+    let sid = peer.new_session(root.path(), json!([])).await;
+    peer.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    send(&mut ws, json!({"type":"error","status":400,"error":{"code":"invalid_base64_image","message":"private-server-text"}})).await;
+    let reply = peer.reply(3).await;
+    let error = reply["error"]["message"].as_str().expect("error message");
+    assert!(error.contains("400") && error.contains("image"), "{error}");
+    assert!(!reply.to_string().contains("private-server-text"));
+    peer.close().await;
+}

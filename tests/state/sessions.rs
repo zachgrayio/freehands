@@ -131,7 +131,7 @@ async fn invalid_transcript_then_bare_list_edit_and_resume() {
         );
         assert_eq!(s.input()["input"][0], message("user", "old"));
     }
-    let edit = json!([message("user","new"),{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,abc"}]}]);
+    let edit = json!([message("user","new"),{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}]}]);
     fs::write(&path, edit.to_string()).expect("failed to write bare list transcript");
     s.edits()
         .await

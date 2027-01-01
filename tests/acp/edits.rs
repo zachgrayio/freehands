@@ -443,7 +443,7 @@ async fn appended_transcript_image_follows_the_complete_batch() -> anyhow::Resul
     let first = request(&mut ws).await;
     let image = json!({"type":"message","role":"user","content":[
         {"type":"input_text","text":"IMG-1"},
-        {"type":"input_image","image_url":"data:image/png;base64,abc"}
+        {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
     ]});
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&live)?)?;
     doc["items"]

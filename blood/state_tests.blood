@@ -50,7 +50,7 @@ test "invalid_transcript_then_bare_list_edit_and_resume" {
             // Notices go to the caller, not the stored input of Session::edits.
             prefix.items.truncate(1)
         }
-        let edit: Vec<std.json.Value> = [message("user", "new"), message("user", "", ["data:image/png;base64,abc"])]
+        let edit: Vec<std.json.Value> = [message("user", "new"), message("user", "", [TEST_PNG.clone()])]
         std.sys.write_text("/transcript.json", std.json.encode(edit))?
         assert apply_edits("/", mut prefix)?
         assert prefix.items[0] == edit[0] && prefix.items[1] == edit[1]

@@ -18,17 +18,20 @@ fn calls(dir: &Path) -> anyhow::Result<Value> {
 
 // An unexpected request on either the current socket or a new one is a
 // failure, not something for the test to leave waiting on a model reply.
-pub(super) async fn rejected(peer: &mut Peer, ws: &mut Ws, server: &TcpListener, id: u32) {
+pub(super) async fn rejected(
+    peer: &mut Peer,
+    ws: &mut Ws,
+    server: &TcpListener,
+    id: u32,
+    expected: &str,
+) {
     let reply = tokio::select! {
         reply = peer.reply(id) => reply,
         _ = server.accept() => panic!("unexpected automatic replay"),
         Some(Ok(Message::Text(_))) = ws.next() => panic!("unexpected continuation"),
     };
     assert_eq!(reply["error"]["code"], -32603, "{reply}");
-    assert_eq!(
-        reply["error"]["message"],
-        "Turn failed. Check Freehands credentials, model and session logs."
-    );
+    assert_eq!(reply["error"]["message"], expected);
 }
 
 #[tokio::test]
@@ -52,7 +55,14 @@ async fn wrong_response_never_runs_tools_or_advances_history() -> anyhow::Result
             .await;
         }
         send(&mut ws, completed(stale, json!([edit()]))).await;
-        rejected(&mut peer, &mut ws, &server, 4).await;
+        rejected(
+            &mut peer,
+            &mut ws,
+            &server,
+            4,
+            "Turn failed. Check session logs.",
+        )
+        .await;
         peer.close().await;
         assert!(!root.path().join("marker").exists());
         assert_eq!(calls(&root.path().join("home/sessions").join(sid))?, 1);
@@ -72,7 +82,14 @@ async fn duplicate_or_missing_call_ids_reject_the_whole_batch_before_bash() -> a
         let mut invalid = edit();
         invalid["call_id"] = id;
         send(&mut ws, completed("untrusted", json!([edit(), invalid]))).await;
-        rejected(&mut peer, &mut ws, &server, 3).await;
+        rejected(
+            &mut peer,
+            &mut ws,
+            &server,
+            3,
+            "Turn failed. Check session logs.",
+        )
+        .await;
         peer.close().await;
         assert!(!root.path().join("marker").exists());
         let dir = root.path().join("home/sessions").join(sid);
@@ -131,7 +148,14 @@ async fn service_error_is_not_mistaken_for_completion() -> anyhow::Result<()> {
         json!({"type":"response.failed","response":{"error":{"message":"Usage limit reached"}}}),
     )
     .await;
-    rejected(&mut peer, &mut ws, &server, 3).await;
+    rejected(
+        &mut peer,
+        &mut ws,
+        &server,
+        3,
+        "Model request failed: Usage limit reached.",
+    )
+    .await;
     peer.close().await;
     assert_eq!(calls(&root.path().join("home/sessions").join(sid))?, 0);
     Ok(())
@@ -160,7 +184,14 @@ async fn late_error_cannot_trigger_edit_rollback_and_resubmission() -> anyhow::R
         json!({"type":"error","status":422,"error":{"message":"rejected"}}),
     )
     .await;
-    rejected(&mut peer, &mut ws, &server, 3).await;
+    rejected(
+        &mut peer,
+        &mut ws,
+        &server,
+        3,
+        "Model request failed (HTTP 422): check the request input and model settings.",
+    )
+    .await;
     peer.close().await;
     let doc: Value = serde_json::from_slice(&fs::read(live)?)?;
     assert_eq!(doc["items"][0]["content"], "edit");

@@ -97,6 +97,7 @@ pub(super) fn recover(dir: &Path, live: Option<&[Value]>) -> Result<Option<Recov
     };
     let batch: Batch<Vec<Value>> =
         serde_json::from_slice(&bytes).context("Invalid pending checkpoint")?;
+    super::images::validate(&batch.items)?;
     let suffix = if batch.full {
         batch
             .items

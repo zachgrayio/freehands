@@ -19,7 +19,7 @@ test "fork survives parent removal without inheriting spend or undo" {
             std.sys.write_text(path, "large output")?
             let note = "[123 truncated; full output: $path]"
             append_row(s, DisplayRow { role: "tool", ts: 1, text: "", tool: "bash", command: "ls", output: note.clone() })?
-            prefix.items[0] = message("user", "Original", ["data:image/png;base64,AA=="])
+            prefix.items[0] = message("user", "Original", [TEST_PNG.clone()])
             prefix.items.push(std.json.Value.parse(r#"{"type":"function_call","call_id":"call"}"#)?)
             prefix.items.push(tool_output("call", note))
             let usage = UsageTotals { calls: 3, context: 900, cost: 2.5, input: 70, cached: 20, output: 50 }

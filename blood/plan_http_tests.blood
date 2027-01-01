@@ -96,12 +96,12 @@ test "plan HTTP/2 fallback requires a refused upgrade with no retry-after" {
 
 test "plan HTTP/2 rejection distinguishes refresh, rollback, throttling and insufficient quota" {
     assert post_rejection(400, 0, "", false) == .Auth { reason: .Empty }
-    assert post_rejection(400, 0, "null", true) == .Http { status: 400 }
+    assert post_rejection(400, 0, "null", true) == .Http { status: 400, issue: .Other }
     assert post_rejection(401, 0, "", false) == .Auth { reason: .Unauthorized }
-    assert post_rejection(422, 0, "invalid input", false) == .Http { status: 422 }
+    assert post_rejection(422, 0, "invalid input", false) == .Http { status: 422, issue: .Other }
     assert post_rejection(429, 160, "rate limit", false) == .Rejected { status: 429, after: 160 }
     assert post_rejection(503, 0, "", false) == .Rejected { status: 503, after: 0 }
-    assert post_rejection(429, 0, r#"{"error":{"code":"insufficient_quota"}}"#, false) == .Http { status: 429 }
+    assert post_rejection(429, 0, r#"{"error":{"code":"insufficient_quota"}}"#, false) == .Http { status: 429, issue: .Quota }
     assert post_rejection(400, 0, "context_length_exceeded", false) == .Overflow
 }
 
@@ -117,7 +117,7 @@ test "plan HTTP/2 no replay after progress, truncated events cannot complete and
                 assert post_chunk(mut stream, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n", jobs, mut state, true)? is .None
             }
             let error = try post_chunk(mut stream, "data: $failure\n\n", jobs, mut state, true)
-            if early { assert error is .Err(ModelError.Overflow) } else { assert error is .Err(ModelError.Failed) }
+            if early { assert error is .Err(ModelError.Overflow) } else { assert error is .Err(ModelError.Failed { .. }) }
         }
         let state = SocketState {}
         let s = PlanStream { deadline: std.u64.MAX, status: 200 }
@@ -137,6 +137,17 @@ test "upgrade classification retains authentication and backoff and never rolls 
         assert upgrade_error(426, "HTTP/1.1 426 Upgrade Required\r\n\r\n", true) is .None
         assert upgrade_error(503, "HTTP/1.1 503 Unavailable\r\nRetry-After: 7\r\n\r\n", true) == .Some(.Rejected { status: 503, after: 7_000_000_000 })
         assert upgrade_error(429, "HTTP/1.1 429 Backoff\r\nretry-after: 2\r\n\r\n", false) == .Some(.Rejected { status: 429, after: 2_000_000_000 })
-        assert post_rejection(413, 0, "rate_limit_exceeded", false) == .Http { status: 413 }
+        assert post_rejection(413, 0, "rate_limit_exceeded", false) == .Http { status: 413, issue: .Rate }
     }
+}
+
+test "image diagnostics preserve HTTP status without echoing request data or authorizing replay" {
+    let body = r#"{"error":{"code":"invalid_base64_image","message":"private-server-text"}}"#
+    assert post_rejection(422, 0, body, false) == .Http { status: 422, issue: .Image }
+    let state = StreamState {}
+    let _ = model_event(mut state, r#"{"type":"response.created","response":{"id":"r"}}"#)?
+    let failed = r#"{"type":"response.failed","status":400,"response":{"id":"r","error":{"code":"invalid_image","message":"private-server-text"}}}"#
+    assert (try model_event(mut state, failed)) is .Err(ModelError.Failed { status: 400, issue: .Image })
+    let reason = model_failure(400, .Image)
+    assert reason.contains("image") && reason.contains("400") && !reason.contains("private-server-text")
 }

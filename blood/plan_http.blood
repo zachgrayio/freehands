@@ -47,7 +47,7 @@ priv fn upgrade_error(status: u16, raw: [u8], plan: bool) -> Option<ModelError> 
         }
         return .Some(post_rejection(status, after, body, false))
     }
-    .Some(.Http { status })
+    .Some(.Http { status, issue: .Other })
 }
 
 priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> ModelError {
@@ -59,16 +59,17 @@ priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> M
         if !refreshed { return .Auth { reason: .Empty } }
     }
     let event = std.json.Value.parse(text) ?? std.json.Value.Null
-    if !no_generation(event) { return .Failed }
+    let issue = model_issue(event, text)
+    if !no_generation(event) { return .Failed { status, issue } }
     if status == 429 || status >= 500 && status <= 599 {
-        if permanent_error(event) || event.get_view("error") is .Some(e) && permanent_error(e) { return .Http { status } }
+        if permanent_error(event) || event.get_view("error") is .Some(e) && permanent_error(e) { return .Http { status, issue } }
         return .Rejected { status, after }
     }
     if status >= 400 && status < 500 && status != 403 {
         if context_overflow(text) { return .Overflow }
         if status == 413 && !text.lower().replace("_", " ").replace("-", " ").contains("rate limit") && !text.lower().contains("throttl") && !text.lower().contains("too many requests") { return .Overflow }
     }
-    .Http { status }
+    .Http { status, issue }
 }
 
 priv struct PlanStream {

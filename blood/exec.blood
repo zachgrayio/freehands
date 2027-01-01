@@ -272,8 +272,8 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
                 continue
             }
-            ModelError.Http { status } => {
-                if status != 400 && status != 422 || socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status } }
+            ModelError.Http { status, issue } => {
+                if status != 400 && status != 422 || socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status, issue } }
                 let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
                 prefix.items.push(message("developer", note))
                 event_row(r.dir, "transcript_recover", "{}")?
@@ -502,6 +502,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { OutputSys, WarningLo
         std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
         ModelError.StreamEnd { reason, count } => .Err(provider_error(end_message(reason, count)))
         ModelError.Submission { bytes, elapsed, budget } => .Err(provider_error(submission_message(bytes, elapsed, budget)))
+        ModelError.Http { status, issue } | ModelError.Failed { status, issue } => .Err(provider_error(model_failure(status, issue)))
         reason => .Err(provider_error("exec failed: $reason"))
     }
     if o.sync {

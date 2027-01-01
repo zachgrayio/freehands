@@ -24,10 +24,13 @@ priv fn only_messages(items: Vec<std.json.Value>, start: u64) -> bool {
     true
 }
 
-priv enum Edit { Unchanged, Invalid, Loaded }
+priv enum Edit { Unchanged, Invalid, InvalidImage, Loaded }
 
 priv fn adopt_edit(mut prefix: SavedPrefix, bytes: [u8]) -> Edit {
-    let doc = document(bytes) ?? return .Invalid
+    let doc = try { document(bytes)? } catch {
+        Broken.Image => return .InvalidImage
+        _ => return .Invalid
+    }
     let through = prefix.saved
     let same = doc.items.len() >= through
     if same {
@@ -82,6 +85,10 @@ priv fn apply_edits(dir: str, mut prefix: SavedPrefix) -> bool needs { std.sys.F
     prefix.live = .Some(hash)
     match adopt_edit(mut prefix, bytes.view_of()) {
         .Unchanged => return false
+        .InvalidImage => {
+            prefix.items.push(message("developer", "Invalid transcript image. Restored previous items. Check that the image was saved successfully and include nonempty base64 data matching the MIME type."))
+            false
+        }
         .Invalid => {
             prefix.items.push(message("developer", "Invalid transcript; keep or remove each tool call and its output together. Restored previous items."))
             false

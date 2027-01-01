@@ -227,11 +227,11 @@ priv fn receive_update(mut state: StreamState, frame: std.json.Value, plan: bool
         fail ModelError.Auth { reason }
     }
     let update = try { model_update(mut state, frame, socket_state.steer is .Some(_))? } catch {
-        ModelError.Failed => {
+        ModelError.Failed { status, issue } => {
             if socket_state.completed.contains_str(state.active) { fail ModelError.Correlation }
             if initial && retry_rejection(frame) is .Some(reason) { fail reason }
             if initial && overflow_rejection(frame, !state.active.is_empty()) { fail ModelError.Overflow }
-            fail ModelError.Failed
+            fail ModelError.Failed { status, issue }
         }
         _ => ?
     }

@@ -8,8 +8,8 @@ priv enum PostEnd { Done, Eof, Partial }
 @derive(Show, Eq, Copy)
 priv enum ModelError {
     StreamEnd { reason: PostEnd, count: u64 }, Submission { bytes: u64, elapsed: u64, budget: u64 },
-    Auth { reason: AuthReason }, Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16 }, Transport, Truncated, Malformed, Correlation,
-    Rejected { status: u16, after: u64 }, ParentMiss, Overflow, Steps, Failed, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+    Auth { reason: AuthReason }, Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16, issue: ModelIssue }, Transport, Truncated, Malformed, Correlation,
+    Rejected { status: u16, after: u64 }, ParentMiss, Overflow, Steps, Failed { status: u16, issue: ModelIssue }, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
 }
 
 priv struct StreamState {
@@ -61,8 +61,10 @@ priv fn model_update(mut s: StreamState, event: std.json.Value, steering: bool =
     if event.get_view("response") is .Some(r) { s.bind(r, "id")? }
     match kind {
         "error" | "response.failed" => {
-            if first && s.active.is_empty() && edit_rejection(event) is .Some(status) { fail ModelError.Http { status } }
-            fail ModelError.Failed
+            let issue = model_issue(event, rejection_message(event))
+            if first && s.active.is_empty() && edit_rejection(event) is .Some(status) { fail ModelError.Http { status, issue } }
+            let code = count(event, "status") ?? 0u64
+            fail ModelError.Failed { status: if code >= 100 && code <= 599 { code.to_u16() } else { 0 }, issue }
         }
         "response.incomplete" => {
             if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {

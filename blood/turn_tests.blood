@@ -60,8 +60,8 @@ test "one stream binds exactly one response and rejects contradictory completion
 test "incomplete and error events never publish generated calls" {
     let state = StreamState {}
     assert (try model_event(mut state, "[DONE]")) is .Err(ModelError.Truncated)
-    assert (try model_event(mut state, r#"{"type":"error"}"#)) is .Err(ModelError.Failed)
-    assert (try model_event(mut state, r#"{"type":"response.failed"}"#)) is .Err(ModelError.Failed)
+    assert (try model_event(mut state, r#"{"type":"error"}"#)) is .Err(ModelError.Failed { .. })
+    assert (try model_event(mut state, r#"{"type":"response.failed"}"#)) is .Err(ModelError.Failed { .. })
     let filtered = r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}"#
     assert (try model_event(mut state, filtered)) is .Err(ModelError.Filtered)
     assert (try model_event(mut state, filtered.replace("content_filter", "max_output_tokens"))) is .Err(ModelError.Limit)

@@ -19,7 +19,7 @@ priv struct Pending {
 }
 
 @derive(Show, Eq, Copy)
-priv enum Broken { Document, Batch, Boundary, ForeignBase, Unavailable }
+priv enum Broken { Image, Document, Batch, Boundary, ForeignBase, Unavailable }
 
 priv struct History {
     priv items: Vec<std.json.Value>
@@ -36,7 +36,10 @@ priv fn document(bytes: [u8]) -> Document fails { Broken } {
     let doc = std.json.decode_bytes<Document>(bytes) ?? Document {
         items: std.json.decode_bytes<Vec<std.json.Value>>(bytes) ?? fail Broken.Document,
     }
-    for item in doc.items { if !item.is_object() { fail Broken.Document } }
+    for item in doc.items {
+        if !item.is_object() { fail Broken.Document }
+        validate_images(item)?
+    }
     doc
 }
 
@@ -110,6 +113,7 @@ priv fn Pending.suffix(p: Pending) -> u64 fails { Broken } {
     let call = false
     for i in 0..p.items.len() {
         if !p.items[i].is_object() { fail Broken.Batch }
+        validate_images(p.items[i])?
         if i < start { continue }
         let kind = field(p.items[i], "type")
         if kind == "function_call_output" { fail Broken.Batch }

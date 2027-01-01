@@ -5,10 +5,10 @@ test "first-frame cache miss requires incremental input, matching stream, code, 
     let incremental = StreamState { parent: "parent" }
     assert (try model_event(mut incremental, miss)) is .Err(ModelError.ParentMiss)
     let plain = StreamState {}
-    assert (try model_event(mut plain, miss)) is .Err(ModelError.Http { status: 400 })
+    assert (try model_event(mut plain, miss)) is .Err(ModelError.Http { status: 400, issue: .Other })
     let started = StreamState { parent: "parent" }
     let _ = model_event(mut started, r#"{"type":"response.created","response":{"id":"next"}}"#)?
-    assert (try model_event(mut started, miss)) is .Err(ModelError.Failed)
+    assert (try model_event(mut started, miss)) is .Err(ModelError.Failed { .. })
     for other in [miss.replace("main", "other"), miss.replace("400", "500"), miss.replace("previous_response_id", "model"),
         miss.replace("code", "message"), miss.replace("\"type\":", "\"response_id\":\"started\",\"type\":"),
         miss.replace("\"type\":", "\"response\":{},\"type\":")] {

@@ -1,5 +1,6 @@
 //! Responses routing, per-connection state and common event semantics.
 mod continuation;
+mod failure;
 mod http;
 mod retry;
 mod sse;
@@ -11,6 +12,7 @@ mod websocket;
 use super::{Control, Event, Limit, request::Request};
 use crate::auth::Settings;
 use anyhow::{Context, Result, ensure};
+pub(crate) use failure::ModelFailure;
 pub(super) use retry::RetryBudget;
 use retry::Transient;
 use serde::Serialize;

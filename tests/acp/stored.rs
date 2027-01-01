@@ -296,7 +296,14 @@ async fn compaction_never_replaces_remote_memory() -> anyhow::Result<()> {
         json!({"type":"error","code":"context_length_exceeded"}),
     )
     .await;
-    super::responses::rejected(&mut peer, &mut ws, &server, 4).await;
+    super::responses::rejected(
+        &mut peer,
+        &mut ws,
+        &server,
+        4,
+        "Model request failed: context_length_exceeded; reduce the input or compact the session.",
+    )
+    .await;
     peer.close().await;
     assert_eq!(metadata(&dir)?["clean"], "clean");
     assert!(!std::fs::read_to_string(dir.join("events.jsonl"))?.contains("compaction_start"));
