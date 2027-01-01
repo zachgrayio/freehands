@@ -611,6 +611,93 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 mod jobs;
 
 mod plugins;
+#[tokio::test]
+async fn filesystem_activity_is_opt_in_and_not_tool_output() -> Result<()> {
+    for enabled in [false, true] {
+        let outside = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(outside.path())?;
+        let (_root, home, mut child, mut ws) =
+            start_exec_in("javascript", tempfile::tempdir()?, dir, false, &[], enabled).await?;
+        let code = r#"write('../outside-π', 'private-body'); 'done'"#;
+        let text = call_mode(
+            &mut ws,
+            "javascript",
+            "write",
+            json!({"action":"eval", "code":code}),
+        )
+        .await?;
+        ensure!(
+            text.contains("done") && !text.contains("outside-π"),
+            "{text}"
+        );
+        // Simulate an unrelated process between cells. It must only be
+        // reported by the native observer, never as an attributed write.
+        std::fs::write(outside.path().join("unrelated"), "local only")?;
+        let meta = freehands::session::all(home.path())?
+            .pop()
+            .context("session")?;
+        let events = home
+            .path()
+            .join("sessions")
+            .join(meta.id)
+            .join("events.jsonl");
+        if enabled {
+            // Native notifications, particularly FSEvents, can be delayed.
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let output = call_mode(
+                    &mut ws,
+                    "javascript",
+                    "tick",
+                    json!({"action":"eval","code":"1"}),
+                )
+                .await?;
+                ensure!(!output.contains("unrelated"));
+                if std::fs::read_to_string(&events)?.contains("unrelated") {
+                    break;
+                }
+            }
+        }
+        send(&mut ws, done("finish", say("ok"))).await;
+        ensure!(child.wait().await?.success());
+        let log = std::fs::read_to_string(events)?;
+        let rows = log
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let helper = rows
+            .iter()
+            .find(|r| r["kind"] == "filesystem_activity" && r["data"]["source"] == "helper");
+        ensure!(
+            helper.is_some() == enabled,
+            "helper telemetry opt-in: {enabled}"
+        );
+        ensure!(rows.iter().any(|r| r["kind"] == "filesystem_coverage") == enabled);
+        let observed = rows.iter().any(|r| {
+            r["kind"] == "filesystem_activity"
+                && r["data"]["source"] == "observed"
+                && r["data"]["paths"]
+                    .as_object()
+                    .is_some_and(|paths| paths.keys().any(|p| p.ends_with("unrelated")))
+        });
+        ensure!(observed == enabled, "native observer opt-in: {enabled}");
+        if let Some(row) = helper {
+            ensure!(!row.to_string().contains("unrelated"));
+            ensure!(
+                row["data"]["provider"] == "javascript" && row["data"]["incomplete"] == false,
+                "{row}"
+            );
+            ensure!(
+                row["data"]["paths"][0]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("outside-π"))
+            );
+            ensure!(!row.to_string().contains("private-body"));
+        }
+    }
+    Ok(())
+}
+
 async fn job_session(
     tool: &str,
 ) -> Result<(
@@ -674,7 +761,7 @@ async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     let (dir, home, mut a, mut first) =
         start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
     let (dir, _home, mut b, mut second) =
-        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+        start_exec_in("starlark", home, dir, false, &["--peer"], false).await?;
     let write = |path: &str, value: &str, editing: &[&str]| {
         let code = format!("write('{path}', '{value}')");
         let args = json!({"action":"eval", "code":code, "editing":editing});
@@ -794,7 +881,15 @@ async fn start_exec(
     tokio::process::Child,
     Socket,
 )> {
-    start_exec_in(tool, home, tempfile::tempdir()?, empty_path, exec_options).await
+    start_exec_in(
+        tool,
+        home,
+        tempfile::tempdir()?,
+        empty_path,
+        exec_options,
+        false,
+    )
+    .await
 }
 
 async fn start_exec_in(
@@ -803,6 +898,7 @@ async fn start_exec_in(
     dir: tempfile::TempDir,
     empty_path: bool,
     exec_options: &[&str],
+    activity: bool,
 ) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
@@ -814,6 +910,16 @@ async fn start_exec_in(
     git2::Repository::init(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut command = tokio::process::Command::new(crate::host::executable());
+    if activity {
+        command
+            .env("FREEHANDS_FS_ACTIVITY", "1")
+            .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
+            .env_remove("FREEHANDS_WATCH_DIRS")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+    } else {
+        command.env_remove("FREEHANDS_FS_ACTIVITY");
+    }
     if empty_path {
         command
             .env("PATH", dir.path())

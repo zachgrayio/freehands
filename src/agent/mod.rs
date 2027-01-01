@@ -1,4 +1,5 @@
 //! Single-owner turn loop. Frontends interact through `Control` and `Event`.
+mod activity;
 mod control;
 mod live;
 mod reply;
@@ -74,6 +75,7 @@ pub struct Agent<R = shell::Local> {
     needs_join: bool,
     peering_warning: Option<String>,
     runner: R,
+    activity: Option<activity::Activity>,
     selected_notebook: Option<shell::ToolMode>,
     /// Persistent session metadata, transcript, and journals.
     pub session: Session,
@@ -386,7 +388,11 @@ impl Agent {
     /// Create an agent using the local tool runner.
     pub fn new(settings: Settings, session: Session, context: String) -> Self {
         let runner = shell::Local::new(settings.max_parallel_reads);
-        Self::with_runner(settings, session, context, runner)
+        let mut agent = Self::with_runner(settings, session, context, runner);
+        if std::env::var_os("FREEHANDS_FS_ACTIVITY").is_some_and(|v| v == "1") {
+            agent.activity = Some(activity::Activity::default());
+        }
+        agent
     }
 }
 impl<R: shell::Runner> Agent<R> {
@@ -423,6 +429,7 @@ impl<R: shell::Runner> Agent<R> {
             needs_join: false,
             peering_warning: None,
             runner,
+            activity: None,
             selected_notebook,
             settings,
             session,
@@ -600,13 +607,21 @@ impl<R: shell::Runner> Agent<R> {
         impl<R> Drop for Running<'_, R> {
             fn drop(&mut self) {
                 self.0.session.release_tool_cache();
+                // Also detach when a frontend drops the turn future.
+                if let Some(activity) = &mut self.0.activity {
+                    *activity = activity::Activity::default();
+                }
             }
         }
-        let r = {
+        let (r, cleanup) = {
             let active = Running(self);
-            Box::pin(active.0.run(text, pastes, &turn, &mut solo)).await
+            let r = Box::pin(active.0.run(text, pastes, &turn, &mut solo)).await;
+            let cleanup = active.0.runner.finish_turn().await;
+            if let Some(activity) = &mut active.0.activity {
+                activity.flush(&active.0.session, c, true).await;
+            }
+            (r, cleanup)
         };
-        let cleanup = self.runner.finish_turn().await;
         // As with a frontend-owned checkpoint, finalize even on cancellation,
         // after managed writers have stopped, before reporting an error.
         if let Some(snapshot) = solo

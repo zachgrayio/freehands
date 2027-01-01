@@ -28,6 +28,7 @@
 #ifndef _WIN32
 extern "C" bool fh_drain();
 #endif
+extern "C" bool fh_writes(void *, void (*)(void *, const unsigned char *, size_t));
 extern "C" bool fh_call(unsigned, const void *, size_t, int, int, void *,
                         void (*)(void *, int, const char *, size_t));
 
@@ -406,8 +407,16 @@ int main(int, char **argv) {
         return 1;
       }
       if (!inspected && !*status) bindings.record(*interp);
-      if (!sendFrame(out, Object{{"type", "completed"}, {"status", *status},
-                                 {"bindings", bindings.snapshot()}}))
+      Object done{{"type", "completed"}, {"status", *status},
+                  {"bindings", bindings.snapshot()}};
+      json::Array paths;
+      const bool truncated = fh_writes(&paths, [](void *out, const unsigned char *p, size_t n) {
+        static_cast<json::Array *>(out)->emplace_back(std::string(reinterpret_cast<const char *>(p), n));
+      });
+      if (!paths.empty() || truncated) {
+        done["writes"] = Object{{"paths", std::move(paths)}, {"truncated", truncated}};
+      }
+      if (!sendFrame(out, std::move(done)))
         return 1;
 #ifndef _WIN32
     } else if (interp && type == "drain") {

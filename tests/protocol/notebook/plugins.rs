@@ -671,7 +671,7 @@ async fn peered_inspectors_are_consumed_once_and_reaped_on_finish() -> Result<()
     let (home, control) = inspector_fixture().await?;
     let (dir, home, mut peer, mut other) = start_exec("bash", home, false, &["--peer"]).await?;
     let (_dir, _home, mut child, mut ws) =
-        start_exec_in("warm", home, dir, false, &["--peer"]).await?;
+        start_exec_in("warm", home, dir, false, &["--peer"], false).await?;
     wave(&mut ws, "first", 2).await;
     for _ in 0..2 {
         launch(&control, b"y").await?;

@@ -189,7 +189,7 @@ impl Notebook {
             }
             "fh_write" => {
                 let (path, text) = arg.split_once('\0').context("Expected path and text")?;
-                std::fs::write(path, text).with_context(|| format!("Writing {path}"))?;
+                worker::write_text(path, text).with_context(|| format!("Writing {path}"))?;
                 Ok(String::new())
             }
             "run" | "shell" => {
@@ -251,6 +251,7 @@ impl Notebook {
         drop(output);
         self.env.clear();
         send(Worker::Completed {
+            writes: freehands_code_mode::worker::take_writes(),
             status,
             launches: worker::take_launches(),
             depth: 0,

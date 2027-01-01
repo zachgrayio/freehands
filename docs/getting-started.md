@@ -142,6 +142,7 @@ In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Sp
 - **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
 - Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
 - **Estimated cost** is hidden in the chat footer by default. Set `"show_cost": true` to display it beside the context meter. `/usage` still reports usage on request.
+- **[Filesystem activity](filesystem-activity.md)** (experimental): launch with `FREEHANDS_FS_ACTIVITY=1` to log helper write paths and watch nearby directories during model turns. Off by default; paths can be sensitive and nearby changes may be unrelated.
 - **Ignored file previews** are off by default because ignored files can contain secrets. Set `"preview_ignored_edits": true` to [expand local text changes](peering.md#checkpoints-undo-and-lifecycle) in chat. Resumed sessions show metadata only.
 - **Theme** defaults to Midnight unless you select a different theme. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
 
