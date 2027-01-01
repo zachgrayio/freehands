@@ -86,6 +86,45 @@ fn save_trust(home: &Path, project: &Path, on: bool) -> Result<()> {
     })
 }
 
+/// Read a bounded regular file beneath the workspace, rejecting symlink components.
+pub fn read_file(root: &Path, name: &Path, limit: u64) -> Option<Vec<u8>> {
+    use std::path::Component;
+    let root = root.canonicalize().ok()?;
+    let mut file = root.clone();
+    for part in name.components() {
+        match part {
+            Component::CurDir => continue,
+            Component::Normal(name) => file.push(name),
+            _ => return None,
+        }
+        if file.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    let file = file.canonicalize().ok()?;
+    if !file.starts_with(root) || !file.is_file() {
+        return None;
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        // Don't wait for a writer if a FIFO replaces the file before open.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(file).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.is_symlink() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
 fn read(path: &Path, limit: u64) -> Option<String> {
     let mut text = String::new();
     if !path.symlink_metadata().ok()?.is_file() {

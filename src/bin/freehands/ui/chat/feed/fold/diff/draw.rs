@@ -119,7 +119,7 @@ impl Diff {
             let inner = at(2, w - 4);
             if self.other_row == Some(i) {
                 frame.render_widget(" Other changes".fg(p.muted).bold(), inner);
-            } else if i == self.header_row() {
+            } else if Some(i) == self.header_row() {
                 let n = if self.inline {
                     files
                 } else {
@@ -187,7 +187,9 @@ impl Counts {
 
 impl File {
     fn draw(&self, frame: &mut Frame, mut row: Rect, i: usize, p: Palette, action_width: u16) {
-        if let Some(kind) = self.notice {
+        if i == self.row
+            && let Some(kind) = self.notice
+        {
             let color = if kind == Notice::Peer {
                 p.good
             } else if self.other {
@@ -197,6 +199,9 @@ impl File {
             };
             // Path-only notices lack both the disclosure and the Git status (" ▸ M ").
             let mut line = Line::raw(if self.other { "     " } else { "" });
+            if self.private.is_some() {
+                line.push_span(if self.open { " ▾ " } else { " ▸ " }.fg(p.accent));
+            }
             preview_line(&mut line, self.name(), row.width, color);
             frame.render_widget(line, row);
             return;

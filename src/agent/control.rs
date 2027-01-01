@@ -79,6 +79,8 @@ pub enum Event {
     },
     /// Live preview of workspace unified diff changes.
     Workspace(Arc<String>),
+    /// Private in-memory disclosures for the preceding local workspace preview.
+    IgnoredPreviews(crate::session::undo::IgnoredPreviews),
     /// Undoable per-file checkpoints recorded after a command.
     Checkpoints(crate::session::undo::Checkpoints),
     /// Queued user steering message accepted by the model.

@@ -48,15 +48,20 @@ impl Diff {
     pub(super) fn visible(&self) -> &[File] {
         &self.files[..self.visible_len()]
     }
-    pub(super) fn header_row(&self) -> usize {
-        usize::from(self.inline)
+    // Inline headers contain only file totals. Notices have no counts.
+    pub(super) fn header_row(&self) -> Option<usize> {
+        if self.inline {
+            (self.file_count() > 0).then_some(1)
+        } else {
+            Some(0)
+        }
     }
     pub(super) fn file_count(&self) -> usize {
         self.files.len() - self.notices
     }
     pub(in crate::ui::chat::feed::fold) fn layout(&mut self, width: u16) -> usize {
         let preview = self.inline && self.file_count() == 1;
-        let mut row = 2; // gap + inline totals, or top border + padding
+        let mut row = 1 + usize::from(self.header_row().is_some()); // gap or padding + header
         let visible = self.visible_len();
         self.other_row = None;
         for file in &mut self.files[..visible] {
@@ -66,15 +71,22 @@ impl Diff {
             }
             file.row = row;
             file.starts.clear();
-            if file.notice.is_some() {
+            if file.notice.is_some() && !file.open {
                 row += 1;
                 continue;
             }
-            let text = file.patch[file.body.clone()].trim_end_matches('\n');
             file.more = false;
             if file.open {
-                wrap(text, width.saturating_sub(10), &mut file.starts, usize::MAX);
+                let mut starts = std::mem::take(&mut file.starts);
+                wrap(
+                    file.body(),
+                    width.saturating_sub(10),
+                    &mut starts,
+                    usize::MAX,
+                );
+                file.starts = starts;
             } else if preview {
+                let text = file.patch[file.body.clone()].trim_end_matches('\n');
                 // Keep the first three edits, not the hunk header or context.
                 // Clip long lines in place; the expanded patch wraps in full.
                 let mut offset = 0;
@@ -137,7 +149,7 @@ impl Diff {
         x: u16,
         width: u16,
     ) -> Option<usize> {
-        if self.grouped() && self.has_preview() && row == self.header_row() {
+        if self.grouped() && self.has_preview() && Some(row) == self.header_row() {
             self.list_open = !self.list_open;
             return Some(0);
         }
@@ -158,13 +170,16 @@ impl Diff {
         }
         let i = self.file_at(row)?;
         let file = &mut self.files[i];
-        if file.notice.is_some() {
+        if file.notice.is_some() && file.private.is_none() {
             return None;
         }
         if row != file.row && !((file.open || file.more) && row == file.row + file.height() - 1) {
             return None;
         }
         file.open = !file.open;
+        if file.open {
+            file.expand_private();
+        }
         Some(file.row)
     }
 }

@@ -36,7 +36,7 @@ impl CommandEdits {
         before: &str,
         after: &str,
         names: impl Iterator<Item = &'a String>,
-        targets: &BTreeMap<String, bool>,
+        targets: &BTreeMap<String, super::ignored::Change>,
     ) -> Option<Self> {
         let mut paths = Vec::new();
         let mut omitted = 0;
@@ -50,7 +50,7 @@ impl CommandEdits {
         let ignored: BTreeMap<_, _> = targets
             .iter()
             .take(MAX_FILES - paths.len())
-            .map(|(name, deleted)| (name.clone(), *deleted))
+            .map(|(name, change)| (name.clone(), change.deleted()))
             .collect();
         omitted += targets.len() - ignored.len();
         (!paths.is_empty() || !ignored.is_empty() || omitted > 0).then(|| Self {

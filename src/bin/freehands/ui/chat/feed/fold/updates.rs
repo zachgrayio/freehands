@@ -279,6 +279,16 @@ impl Feed {
             self.viewport.invalidate(row);
         }
     }
+    pub fn ignored_previews(&mut self, previews: freehands::session::undo::IgnoredPreviews) {
+        if !previews.is_empty()
+            && let Some(Fold {
+                content: Content::Diff(diff),
+                ..
+            }) = self.folds.last_mut()
+        {
+            diff.ignored_previews(previews);
+        }
+    }
     pub fn checkpoints(&mut self, saved: freehands::session::undo::Checkpoints) {
         if !saved.is_empty()
             && let Some(Fold {
