@@ -40,6 +40,9 @@ test "ignored previews stay local and closed until clicked; turn combines repeat
         feed_layout(mut f,true,72,mut rows)
         assert rows[1].contains("▸ Ignored: local.tmp") && !std.text.join(rows,"\n").contains("private")
         assert feed_input(mut f,drawer_mouse(9,1,terminal.MOUSE_PRESS))
+        let worker: Option<std.sys.Thread<()>> = .None
+        provide { std.sys.Threads.Live } { expand_ignored(mut f, mut worker) }
+        if move worker is .Some(t) { std.sys.Thread.join(move t) }
         rows.clear()
         feed_layout(mut f,true,72,mut rows)
         let screen = std.text.join(rows,"\n")
@@ -86,4 +89,16 @@ test "ignored turn preview never spans a change between commands" {
         assert capture_version(p, mut turn, "local.tmp", "two")?.previews.len() == 1
         assert finish_checkpoint(move turn)?.patch.previews.is_empty()
     }
+}
+
+test "unavailable ignored diff worker leaves the fold private and responsive" {
+    let f = ChatFeed {}
+    let preview = IgnoredPreview { before: "private", after: "changed" }
+    let file = FileFold { heading: "Ignored: a.tmp", preview: .Some(move preview), expanded: true }
+    f.diffs.push(FeedDiff { peer: false, inline: true, title: "", files: [move file] })
+    f.reveal_patch = .Some((0,0))
+    let worker: Option<std.sys.Thread<()>> = .None
+    provide { std.sys.Threads.Denied } { expand_ignored(mut f, mut worker) }
+    if move worker is .Some(t) { std.sys.Thread.join(move t) }
+    assert f.diffs[0].files[0].body == "Preview unavailable"
 }

@@ -90,13 +90,46 @@ priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline:
     feed.diffs.push(move diff)
 }
 
-/// Compute unified hunks on first disclosure only, never during capture or replay.
-priv fn toggle_patch_file(mut file: FileFold) {
-    file.expanded = !file.expanded
-    if file.expanded && file.body.is_empty() && file.preview is .Some(images) {
-        let patch = diff.format_unified(images.before, images.after, "before", "after", 3).into_str_lossy()
-        let start = patch.find("@@ ") ?? 0
-        file.body = terminal.sanitize(patch[start..patch.len()].clone()).replace("\t", "    ")
+priv linear struct DiffRequest {
+    priv images: IgnoredPreview
+    priv result: std.sync.Sink<str>
+}
+
+priv fn private_hunks(move request: DiffRequest) {
+    let DiffRequest { images, result } = move request
+    defer std.sync.Sink.release(move result)
+    let patch = diff.format_unified(images.before, images.after, "before", "after", 3).into_str_lossy()
+    let start = patch.find("@@ ") ?? 0
+    let body = terminal.sanitize(patch[start..patch.len()].clone()).replace("\t", "    ")
+    let _ = result.try_send(move body)
+}
+
+/// Bound the first disclosure to 100 ms. A late result has no route to a
+/// different fold or session. Retain at most one worker until it can be joined.
+priv fn expand_ignored(mut f: ChatFeed, mut slot: Option<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    let (i,k) = f.reveal_patch ?? return
+    if i >= f.diffs.len() || k >= f.diffs[i].files.len() { return }
+    let file = f.diffs[i].files[k]
+    if !file.expanded || !file.body.is_empty() { return }
+    let images = file.preview ?? return
+    if slot is .Some(old) && !old.is_finished() { return }
+    let reply = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move reply)
+    let task = DiffRequest { images: images.clone(), result: reply.sink() }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, private_hunks) {
+        .Ok(worker) => {
+            if move std.mem.replace(mut slot, .Some(move worker)) is .Some(old) { std.sys.Thread.join(move old) }
+            f.diffs[i].files[k].body = match reply.recv_timeout(100_000_000) {
+                .Ok(body) => move body
+                .Err(_) => "Preview timed out"
+            }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let DiffRequest { result, .. } = move arg
+            std.sync.Sink.release(move result)
+            f.diffs[i].files[k].body = "Preview unavailable"
+        }
     }
 }
 
@@ -367,7 +400,13 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
             }
             ink_text(mut b,ui.tokens.fit(file.heading,room,.Right),edge)
             patch_row(move b,width,edge,diff.inline,mut rows,mut styles)
-            if file.expanded { patch_body(file,false,hit,width,edge,diff.inline,mut rows,mut styles,mut hits,mut window) }
+            if file.expanded && file.preview is .Some(_) && file.body.is_empty() {
+                let busy = patch_rail(edge,diff.inline)
+                ink_text(mut busy,"  Preview busy · collapse and reopen to retry",edge)
+                patch_row(move busy,width,edge,diff.inline,mut rows,mut styles)
+            } else if file.expanded {
+                patch_body(file,false,hit,width,edge,diff.inline,mut rows,mut styles,mut hits,mut window)
+            }
             continue
         }
         if !file.body.is_empty() { hits.push(hit.clone()) }
