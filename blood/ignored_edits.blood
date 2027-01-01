@@ -8,11 +8,11 @@ priv struct IgnoredImage { priv stamp: Stamp, priv text: Option<str> }
 priv struct IgnoredChange { priv before: IgnoredImage, priv after: IgnoredImage }
 priv struct IgnoredPreview { priv before: str, priv after: str }
 
-priv fn ignored_text(root: str, name: str, state: Stamp, mut budget: u64) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
-    if budget == 0 { return .None }
+priv fn ignored_text(root: str, name: str, state: Stamp, mut budget: Option<u64>) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    let remaining = budget ?? return .None
     let size = match state { .Missing => return .Some(""), .File { bytes, .. } => bytes }
-    if size > 256 << 10 || size > budget { return .None }
-    budget -= size
+    if size > 256 << 10 || size > remaining { return .None }
+    budget = .Some(remaining - size)
     let data = read_local(root, name, size) ?? return .None
     if data.len() != size || stamp(root, name) != .Some(state) { return .None }
     let text = data.into_str() ?? return .None

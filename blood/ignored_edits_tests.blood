@@ -12,7 +12,7 @@ test "ignored edits show metadata by default and never grant restore rights" {
         let b = command_boundary(mut turn, ["local.tmp"])?
         std.sys.Fs.remove(child_path(p.repo.root, "local.tmp"))?
         let deleted = verify_command(mut turn, b, ["local.tmp"])?.patch
-        assert deleted.text == "Ignored: local.tmp · Deleted · 7 B\n"
+        assert deleted.text == "Ignored: local.tmp · Deleted · 7 B\n" && deleted.previews.is_empty()
         assert finish_checkpoint(move turn)?.patch.text == "Ignored: local.tmp · Created then deleted\n"
     }
 }
@@ -24,7 +24,7 @@ test "ignored previews stay local and closed until clicked; turn combines repeat
         std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
         std.sys.write_text(child_path(p.repo.root, "local.tmp"), "private old\n")?
         let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
-        turn.ignored_budget = IGNORED_TURN_BYTES
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
         let patch = capture_version(p, mut turn, "local.tmp", "middle\n")?
         assert patch.text == "Ignored: local.tmp · Modified · -5 B\n" && patch.previews.len() == 1
         let _ = capture_version(p, mut turn, "local.tmp", "private final\n")?
@@ -58,12 +58,19 @@ test "ignored previews skip binary, oversize and over-budget images" {
         defer cleanup_fixture(p)
         std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
         let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
-        turn.ignored_budget = IGNORED_TURN_BYTES
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
         assert capture_version(p, mut turn, "binary.tmp", "a\0b")?.previews.is_empty()
         assert capture_version(p, mut turn, "big.tmp", "a".repeat((256 << 10)+1))?.previews.is_empty()
-        turn.ignored_budget = 4
+        turn.ignored_budget = .Some(4)
         assert capture_version(p, mut turn, "a.tmp", "four")?.previews.len() == 1
         assert capture_version(p, mut turn, "b.tmp", "x")?.previews.is_empty()
+        turn.ignored_budget = .Some(4)
+        let b = command_boundary(mut turn, ["a.tmp"])?
+        assert turn.ignored_budget == .Some(0)
+        std.sys.Fs.remove(child_path(p.repo.root, "a.tmp"))?
+        let deleted = verify_command(mut turn, b, ["a.tmp"])?.patch
+        let preview = deleted.previews.get_cloned_str("Ignored: a.tmp · Deleted · 4 B") ?? fail Usage {}
+        assert preview.before == "four" && preview.after.is_empty()
     }
 }
 
@@ -73,7 +80,7 @@ test "ignored turn preview never spans a change between commands" {
         defer cleanup_fixture(p)
         std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
         let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
-        turn.ignored_budget = IGNORED_TURN_BYTES
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
         let _ = capture_version(p, mut turn, "local.tmp", "one")?
         std.sys.write_text(child_path(p.repo.root, "local.tmp"), "outside")?
         assert capture_version(p, mut turn, "local.tmp", "two")?.previews.len() == 1
