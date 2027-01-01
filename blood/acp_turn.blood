@@ -126,16 +126,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         ModelError.Filtered => stop_reason("refusal")
         ModelError.Limit => stop_reason("max_tokens")
         ModelError.Steps => stop_reason("max_turn_requests")
-        ModelError.StreamEnd { reason, count } => .Err(RpcError { reason: if console { end_message(reason, count) } else { "HTTP stream ended without response.completed" } })
-        ModelError.Submission { bytes, elapsed, budget } => .Err(RpcError { reason: if console { submission_message(bytes, elapsed, budget) } else { "Model submission timed out waiting for response headers; outcome unknown" } })
-        ModelError.Closed { .. } => .Err(RpcError { reason: "Model connection interrupted. Check completed work before resuming." })
-        ModelError.Http { status, issue } | ModelError.Failed { status, issue } => .Err(RpcError { reason: model_failure(status, issue) })
-        ModelError.Rejected { status, .. } => .Err(RpcError { reason: model_failure(status, .Other) })
-        ModelError.Overflow => .Err(RpcError { reason: model_failure(0, .Context) })
-        ModelError.Auth { .. } => .Err(RpcError { reason: model_failure(0, .Auth) })
-        ModelError.Connect => .Err(RpcError { reason: "Could not connect to the model provider." })
-        ModelError.Transport => .Err(RpcError { reason: "Model transport failed. Check completed work before retrying." })
-        _ => .Err(RpcError { reason: "Turn failed. Check session logs." })
+        std.sys.IoError { .. } => .Err(RpcError { reason: "Turn failed. Check session logs." })
+        error => .Err(RpcError { reason: model_error_message(error, console) })
     }
     lane.books.next_job = jobs.next
     finish_notebooks(mut lane.books, defaults.modes)

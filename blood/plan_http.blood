@@ -59,7 +59,7 @@ priv fn post_rejection(status: u16, after: u64, raw: [u8], refreshed: bool) -> M
         if !refreshed { return .Auth { reason: .Empty } }
     }
     let event = std.json.Value.parse(text) ?? std.json.Value.Null
-    let issue = model_issue(event, text)
+    let issue = model_issue(event, text, status)
     if !no_generation(event) { return .Failed { status, issue } }
     if status == 429 || status >= 500 && status <= 599 {
         if permanent_error(event) || event.get_view("error") is .Some(e) && permanent_error(e) { return .Http { status, issue } }
