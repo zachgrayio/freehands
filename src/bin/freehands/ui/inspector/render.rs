@@ -33,7 +33,11 @@ impl Inspector {
             return buf;
         }
         let [head, main, foot] = Layout::vertical([
-            Constraint::Length(if self.live_notebook { 2 } else { 1 }),
+            Constraint::Length(if self.live_notebook || self.tab == Tab::Audit {
+                2
+            } else {
+                1
+            }),
             Constraint::Min(1),
             Constraint::Length(2),
         ])
@@ -85,6 +89,24 @@ impl Inspector {
             .fg(p.accent)
             .bold()
             .render(head, &mut buf);
+        if self.tab == Tab::Audit && head.height >= 2 {
+            let query = if self.query.is_empty() {
+                "Type a path, source, operation or provider…"
+            } else {
+                &self.query
+            };
+            let count = format!("{}/{}", self.page.len(), self.page.rows.len());
+            let search = Rect::new(head.x, head.y + 1, head.width, 1);
+            Line::from(vec![
+                format!("{count}  Search  ").fg(p.muted),
+                query.fg(if self.query.is_empty() {
+                    p.muted
+                } else {
+                    p.text
+                }),
+            ])
+            .render(search, &mut buf);
+        }
         if self.live_notebook {
             self.book.history_button = Rect::new(0, head.y + 1, 16, 1).intersection(head);
             Line::raw("Back to live  F6")
@@ -97,9 +119,10 @@ impl Inspector {
             .top
             .min(self.selected)
             .max((self.selected + 1).saturating_sub(count))
-            .min(self.page.rows.len().saturating_sub(count));
+            .min(self.page.len().saturating_sub(count));
         Block::new().bg(p.panel).render(list, &mut buf);
-        for (i, row) in self.page.rows.iter().enumerate().skip(self.top).take(count) {
+        for i in self.top..(self.top + count).min(self.page.len()) {
+            let row = self.page.row(i).expect("visible row");
             let mut line = Line::raw(row.label.as_str());
             if i == self.selected {
                 let color = if self.tab == Tab::Outbox && !self.feeds.participants_focused() {
@@ -131,7 +154,7 @@ impl Inspector {
                 );
                 text.scroll((self.scroll, 0)).render(info, &mut buf);
             }
-        } else if let Some(row) = self.page.rows.get(self.selected) {
+        } else if let Some(row) = self.page.row(self.selected) {
             let text = Paragraph::new(row.lines(p, self.raw)).wrap(Wrap { trim: false });
             self.limit = text
                 .line_count(body.width)
@@ -140,7 +163,15 @@ impl Inspector {
             self.scroll = self.scroll.min(self.limit);
             text.scroll((self.scroll, 0)).render(body, &mut buf);
         } else if self.loading.is_empty() {
-            Paragraph::new("No records yet")
+            let empty = if self.tab != Tab::Audit {
+                "No records yet"
+            } else if !self.page.rows.is_empty() {
+                "No matches · Esc clears search"
+            } else {
+                "No outside activity recorded.\n\nTo collect future activity, launch Freehands with FREEHANDS_FS_ACTIVITY=1.\n\nOnly helper writes and watched locations are covered."
+            };
+            Paragraph::new(empty)
+                .wrap(Wrap { trim: false })
                 .fg(p.muted)
                 .render(body, &mut buf);
         }
@@ -179,7 +210,9 @@ impl Inspector {
             .bg(if self.confirm { p.warn } else { p.accent })
             .bold()
             .render(action, &mut buf);
-        let hint = if self.view_only {
+        let hint = if self.tab == Tab::Audit {
+            "↑↓ select · Type to search · Esc clear"
+        } else if self.view_only {
             "↑↓ select · PgUp/Dn read"
         } else if self.tab == Tab::Outbox {
             "Tab pane · ↑↓ item · PgUp/Dn read"
