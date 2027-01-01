@@ -1,0 +1,177 @@
+/// Local diagnostics only. A watcher cannot identify writers. Never put these
+/// paths in model output, edit claims, peer traffic or restore actions.
+namespace freehands
+
+priv linear struct Nearby {
+    priv enabled: bool
+    priv started: bool = false
+    priv handle: Option<watch.Watch> = .None
+    priv roots: Vec<str> = []
+    priv gap: bool = false
+}
+
+priv fn fs_activity_enabled(jobs: Jobs) -> bool {
+    if jobs.editor is .Some(u) && !u.console { return false }
+    for (key, value) in jobs.env { if key == "FREEHANDS_FS_ACTIVITY" { return value == "1" } }
+    false
+}
+
+priv fn start_nearby(mut a: Nearby, r: Recording, jobs: Jobs) needs { std.sys.Fs, std.sys.Clock } {
+    a.started = true
+    let style = std.path.host_flavor()
+    let windows = std.os.target() is .Windows
+    let dirs: Vec<str> = []
+    let at = r.meta.cwd.clone()
+    for _ in 0..2 {
+        at = std.path.parent_in(style, at) ?? break
+        dirs.push(at.clone())
+    }
+    let home = ""
+    let extra = ""
+    for (k,v) in jobs.env {
+        if k == (if windows { "USERPROFILE" } else { "HOME" }) { home = v.clone() }
+        if k == "FREEHANDS_WATCH_DIRS" { extra = v.clone() }
+    }
+    if !home.is_empty() {
+        dirs.push(home.clone())
+        let config = child_path(home, ".config")
+        if (try std.sys.Fs.stat(config)) is .Ok(m) && m.kind == .Dir { dirs.push(config) }
+    } else { a.gap = true }
+    if !extra.is_empty() {
+        for path in extra.split(if windows { ";" } else { ":" }) {
+            if dirs.len() >= 16 { a.gap = true; break }
+            if absolute_dir(path) { dirs.push(path.clone()) } else { a.gap = true }
+        }
+    }
+    // As for chat_branch: ignore all subdirectories at attachment. Recheck
+    // the parent on delivery too (some platforms supply subtree streams).
+    if (try watch.Watch.open(watch.Config { ignore: ["*/"], gitignore: false, coalesce_ms: 0 })) is .Ok(w) {
+        for d in dirs {
+            let root = std.sys.Fs.resolve(d) ?? { a.gap = true; continue }
+            if (try std.path.parent_in(style,root)) is .Err(_) || under_root(r.meta.cwd,root) || a.roots.contains(root) { continue }
+            if root.len() > 4096 || (std.sys.Fs.stat(root) ?? { a.gap = true; continue }).kind != .Dir || w.attach(root) is .None { a.gap = true; continue }
+            a.roots.push(root.clone())
+        }
+        if move std.mem.replace(mut a.handle, .Some(move w)) is .Some(old) { watch.Watch.close(move old) }
+    }
+    if a.roots.is_empty() { a.gap = true }
+    nearby_coverage(mut a,r)
+}
+
+priv fn adjacent_dir(cwd: str, name: str) -> Option<str> {
+    let style = std.path.host_flavor()
+    let dir = cwd.clone()
+    let rest = if std.os.target() is .Windows { name.replace("\\","/") } else { name.clone() }
+    if !rest.starts_with("../") { return .None }
+    for _ in 0..2 {
+        if !rest.starts_with("../") { break }
+        dir = std.path.parent_in(style, dir) ?? return .None
+        rest = rest[3..rest.len()].clone()
+    }
+    let _ = std.path.parent_in(style, dir) ?? return .None
+    if !valid_edit_path(rest) { return .None }
+    let parts = rest.split("/")
+    for i in 0..(parts.len() - 1) { dir = child_path(dir,parts[i]) }
+    if under_root(cwd,dir) || dir.len() > 4096 { return .None }
+    .Some(dir)
+}
+
+priv fn declared_nearby(mut a: Nearby, r: Recording, editing: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let count = a.roots.len()
+    let attempts = 0u64
+    for name in editing {
+        if !name.starts_with("../") && !(std.os.target() is .Windows && name.starts_with("..\\")) { continue }
+        if attempts == 16 { a.gap = true; break }
+        attempts += 1
+        let dir = adjacent_dir(r.meta.cwd,name) ?? { a.gap = true; continue }
+        if a.roots.contains(dir) { continue }
+        if a.roots.len() == 16 || (std.sys.Fs.resolve(dir) ?? "") != dir || (std.sys.Fs.stat(dir) ?? { a.gap = true; continue }).kind != .Dir {
+            a.gap = true
+            continue
+        }
+        if move a.handle.take() is .Some(w) {
+            if w.attach(dir) is .Some(_) { a.roots.push(dir.clone()) } else { a.gap = true }
+            if move std.mem.replace(mut a.handle, .Some(move w)) is .Some(old) { watch.Watch.close(move old) }
+        } else { a.gap = true }
+    }
+    if a.roots.len() > count || a.gap { nearby_coverage(mut a,r) }
+}
+
+priv fn nearby_coverage(mut a: Nearby, r: Recording) needs { std.sys.Fs, std.sys.Clock } {
+    let data = "{\"directories\":${std.json.encode(a.roots)},\"incomplete\":${std.json.encode(a.gap)}}"
+    event_row(r.dir,"filesystem_coverage",data) ?? { a.gap = true }
+}
+
+priv fn activity_notice(jobs: Jobs, label: str, names: Vec<str>, gap: bool) {
+    if jobs.editor is .Some(u) && u.console && (gap || !names.is_empty()) {
+        let short: Vec<str> = []
+        for name in names {
+            if short.len() == 3 { short.push("…"); break }
+            short.push(single(std.json.encode(preview_chars(name,120))))
+        }
+        if gap { short.push("partial coverage") }
+        let line = std.text.join(short, ", ")
+        let _ = try emit_live(u, .Line { text: "$label: $line" })
+    }
+}
+
+priv fn log_helper(r: Recording, jobs: Jobs, output: str, provider: str, writes: WriteLog) needs { std.sys.Fs, std.sys.Clock } {
+    let gap = writes.truncated || writes.paths.len() > 32
+    let paths: Vec<str> = []
+    let external: Vec<str> = []
+    for i in 0..std.num.min(writes.paths.len(), 32) {
+        let p = writes.paths[i]
+        if p.len() > 4096 || !absolute_dir(p) || p.contains("\x00") { gap = true; continue }
+        paths.push(p.clone())
+        if !under_root(r.meta.cwd,p) { external.push(p.clone()) }
+    }
+    let data = """
+    {"source":"helper","output_file":${std.json.encode(output)},"provider":${std.json.encode(provider)},"paths":${std.json.encode(paths)},"incomplete":${std.json.encode(gap)}}
+    """
+    event_row(r.dir,"filesystem_activity",data.trim()) ?? { gap = true }
+    activity_notice(jobs,"Helper wrote outside workspace",external,gap)
+}
+
+priv fn nearby_paths(events: Vec<watch.Event>, roots: Vec<str>, cwd: str, session: str, mut gap: bool) -> Map<str,str> {
+    let paths: Map<str,str> = Map.new()
+    for e in events {
+        if under_root(cwd,e.path) || under_root(session,e.path) { continue }
+        let parent = std.path.parent_in(std.path.host_flavor(),e.path) ?? continue
+        if !roots.contains(parent) { continue }
+        if e.path.len() > 4096 || paths.len() >= 128 && !paths.contains(e.path) { gap = true; continue }
+        let op = match e.kind { .Create => "create", .Delete => "delete", .Update => "update" }
+        let _ = paths.put(e.path.clone(),op)
+    }
+    paths
+}
+
+priv fn flush_nearby(mut a: Nearby, r: Recording, jobs: Jobs) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let events: Vec<watch.Event> = []
+    let gap = a.gap
+    a.gap = false
+    if move a.handle.take() is .Some(w) {
+        let overflow: Vec<watch.Overflow> = []
+        let _ = w.next_batch(mut events, 0) ?? { gap = true; 0u64 }
+        if w.take_overflow(mut overflow) != 0 || w.watch_errors() != 0 { gap = true }
+        if move std.mem.replace(mut a.handle, .Some(move w)) is .Some(old) { watch.Watch.close(move old) }
+    }
+    if events.is_empty() && !gap { return }
+    let paths = nearby_paths(events,a.roots,r.meta.cwd,r.dir,mut gap)
+    if paths.len() == 0 && !gap { return }
+    let names: Vec<str> = []
+    let pairs: Vec<str> = []
+    for (name,op) in paths.entries() {
+        names.push(name.clone())
+        pairs.push("${std.json.encode(name)}:${std.json.encode(op)}")
+    }
+    let fields = std.text.join(pairs,",")
+    let data = "{\"source\":\"observed\",\"paths\":{$fields},\"incomplete\":${std.json.encode(gap)}}"
+    event_row(r.dir,"filesystem_activity",data) ?? { gap = true }
+    activity_notice(jobs,"Observed nearby (unattributed)",names,gap)
+}
+
+priv fn close_nearby(move a: Nearby, r: Recording, jobs: Jobs) needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    if a.started { flush_nearby(mut a,r,jobs) }
+    let Nearby { handle, .. } = move a
+    if move handle is .Some(w) { watch.Watch.close(move w) }
+}

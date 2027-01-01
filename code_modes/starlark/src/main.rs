@@ -84,7 +84,7 @@ fn primitives(builder: &mut GlobalsBuilder) {
     }
     fn write(path: &str, text: &str) -> anyhow::Result<NoneType> {
         anyhow::ensure!(text.len() <= worker::TEXT_LIMIT, "String exceeds 16 MiB");
-        std::fs::write(path, text)?;
+        worker::write_text(path, text)?;
         Ok(NoneType)
     }
     fn run(
@@ -385,6 +385,7 @@ fn main() -> Result<()> {
                     .transpose()?
                     .unwrap_or_default();
                 Worker::Completed {
+                    writes: freehands_code_mode::worker::take_writes(),
                     launches: worker::take_launches(),
                     table: None,
                     status,

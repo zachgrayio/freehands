@@ -149,6 +149,19 @@ pub struct Launch {
     pub command: String,
 }
 
+/// Optional, display-only helper reports. Never use these paths for I/O.
+#[derive(Default, Serialize, Deserialize)]
+pub struct WriteLog {
+    pub paths: Vec<String>,
+    pub truncated: bool,
+}
+
+impl WriteLog {
+    pub fn empty(&self) -> bool {
+        !self.truncated && self.paths.is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Worker {
@@ -170,6 +183,8 @@ pub enum Worker {
         errors: Vec<Diagnostic>,
     },
     Completed {
+        #[serde(default, skip_serializing_if = "WriteLog::empty")]
+        writes: WriteLog,
         status: i32,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         launches: Vec<Launch>,
