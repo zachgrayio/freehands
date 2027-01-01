@@ -218,7 +218,7 @@ impl Transport {
                 if self.refresh_reason.is_some() || self.transient.is_some() {
                     self.rejected = true;
                 }
-                bail!("WebSocket upgrade failed: HTTP {status}")
+                Err(super::ModelFailure::new(self.status, &serde_json::Value::Null, "").into())
             }
             // No response.create was sent. Never classify an I/O error in the
             // established socket's send/read loop as a connect failure.
@@ -426,7 +426,7 @@ impl Transport {
                 }
                 Some("error" | "response.failed") => {
                     self.rejection(&e, initial, !self.incremental && id.is_none());
-                    bail!("Response failed: {}", failure(&e))
+                    return Err(super::ModelFailure::new(self.status, &e, failure(&e)).into());
                 }
                 _ => (),
             }

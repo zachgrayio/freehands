@@ -271,7 +271,10 @@ impl<R: shell::Runner> Agent<R> {
                     {
                         return Err(e);
                     }
-                    if compaction::overflow(status, &e.to_string()) {
+                    if e.downcast_ref::<super::ModelFailure>().map_or_else(
+                        || compaction::overflow(status, &e.to_string()),
+                        |failure| failure.overflow,
+                    ) {
                         if mode == Mode::Local && !recovered && self.compact_local(c, true).await? {
                             recovered = true;
                             continue;

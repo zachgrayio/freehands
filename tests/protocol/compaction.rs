@@ -324,7 +324,7 @@ async fn resumed_self_does_not_compact_opaque_reasoning_at_57_percent() {
         .push(json!({"type":"reasoning", "encrypted_content":"x".repeat(359_376)}));
     agent.session.push(message("assistant", "done"));
     agent.session.push(
-        json!({"role":"user","content":[{"type":"input_image","image_url":"x".repeat(120_000)}]}),
+        json!({"role":"user","content":[{"type":"input_image","image_url":format!("https://example.org/{}", "x".repeat(119_980))}]}),
     );
     agent.session.save().await.expect("failed to save session");
     let settings = agent.settings.clone();

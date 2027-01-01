@@ -5,6 +5,7 @@ mod document;
 mod environment;
 mod events;
 mod fork;
+pub(crate) mod images;
 mod input;
 pub mod journal;
 mod metadata;

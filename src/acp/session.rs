@@ -179,10 +179,13 @@ fn stop_reason(result: anyhow::Result<Outcome>) -> Result<StopReason, Error> {
                 "Model submission timed out. The server may have received the request. \
                  Check completed work before retrying.",
             )),
-            None => Err(Error::new(
-                -32603,
-                "Turn failed. Check Freehands credentials, model and session logs.",
-            )),
+            None => {
+                let message = e.downcast_ref::<crate::agent::ModelFailure>().map_or_else(
+                    || "Turn failed. Check session logs.".to_owned(),
+                    ToString::to_string,
+                );
+                Err(Error::new(-32603, message))
+            }
         },
     }
 }
@@ -203,7 +206,7 @@ mod tests {
                 anyhow::Error::new(SubmissionTimeout::default()),
                 "submission timed out",
             ),
-            (anyhow::anyhow!("unknown"), "Check Freehands credentials"),
+            (anyhow::anyhow!("unknown"), "Check session logs"),
         ] {
             let error = stop_reason(Err(cause.context("private diagnostics")))
                 .expect_err("turn failure must be an ACP error");
