@@ -82,7 +82,7 @@ The positive codes are Freehands-specific. [ACP v1](https://agentclientprotocol.
 
 If `session/prompt` returns `-32603` with **Model connection interrupted**, check the files and tool results before sending a follow-up prompt in the same session. A disconnect does not imply that credentials expired or that completed work was rolled back. The local `events.jsonl` records the request phase, size, socket timing and, when available, the numeric WebSocket close code.
 
-Freehands can reconnect before submission. For ordinary model requests and compaction, it allows up to two connection retries and two retries for explicit transient rejections (429 or 5xx) within a shared 60-second retry window. It respects `Retry-After` rather than retrying early. It does not automatically replay an ambiguous submission or rerun a completed tool to recover a connection.
+Model requests and summaries use [configurable connection retries](getting-started.md#model-connection-retries) (100 retries, 5 seconds apart by default). `session/cancel` interrupts backoff. A lost SELF stream can be regenerated from local history, even before the first event. Stored submissions, steering, explicit submission timeouts and permanent errors are not replayed on disconnect. Explicit transient rejections (429 or 5xx) retain a separate two-retry, 60-second window and respect `Retry-After`.
 
 ## Editor MCP servers
 

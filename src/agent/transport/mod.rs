@@ -265,7 +265,7 @@ impl Transport {
         let use_socket = prefer_ws && !(plan && self.http_fallback);
         // Check before selecting a socket-local delta. The request loop retains
         // the full local input, including any prepared peer tail, across attempts.
-        let replayable = body.history.full_len().is_some();
+        let replayable = body.history.replayable();
         if use_socket {
             self.incremental = self.select_input(settings, &mut body);
         } else {

@@ -139,6 +139,9 @@ impl ModelInput {
         self.previous_response_id = Some(id);
         true
     }
+    pub(crate) fn replayable(&self) -> bool {
+        matches!(self.input, Items::Standalone(_)) || self.full_len().is_some()
+    }
     pub(crate) fn full_len(&self) -> Option<usize> {
         match &self.input {
             Items::History(h)

@@ -53,6 +53,7 @@ pub(super) fn validate(
 ) -> Result<Appearance> {
     ensure!(value.is_object(), "Expected a config object");
     let cfg = Global::deserialize(value)?;
+    cfg.launch.check_retries()?;
     if let Some(mode) = cfg.launch.tool {
         ensure!(
             mode.is_auto() || plugins.contains(&mode),

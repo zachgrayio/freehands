@@ -34,6 +34,7 @@ impl Transport {
             url,
             token,
             session,
+            replayable,
             body,
             start,
             ..
@@ -66,9 +67,11 @@ impl Transport {
             // A response timeout or a failed body write is not a connect error.
             if error.is_connect() {
                 self.transient = Some(Transient::Connect);
+            } else if replayable && error.is_request() && !error.is_builder() {
+                self.transient = Some(Transient::StreamInterrupted);
             }
         })?;
-        self.read_http(r, c, start).await
+        self.read_http(r, c, start, replayable).await
     }
 
     async fn read_http(
@@ -76,6 +79,7 @@ impl Transport {
         r: reqwest::Response,
         c: &Control,
         start: std::time::Instant,
+        replayable: bool,
     ) -> Result<Vec<Segment>> {
         ensure!(
             r.version() == reqwest::Version::HTTP_2,
@@ -103,19 +107,30 @@ impl Transport {
         let mut first_event = true;
         let mut deadline = Instant::now() + FIRST;
         let mut count = 0usize;
+        let interrupted = replayable.then_some(Transient::StreamInterrupted);
+        // A busy stream of comments can also cross the deadline without
+        // ever blocking on the next chunk.
+        let check_progress = |transport: &mut Self, deadline: Instant| -> Result<()> {
+            if Instant::now() >= deadline {
+                transport.transient = interrupted;
+                bail!("No model progress");
+            }
+            Ok(())
+        };
         while let Some(chunk) = timeout_at(deadline, stream.next())
             .await
+            .inspect_err(|_| self.transient = interrupted)
             .context("No model progress")?
         {
-            ensure!(Instant::now() < deadline, "No model progress");
-            let bytes = chunk?;
+            check_progress(self, deadline)?;
+            let bytes = chunk.inspect_err(|_| self.transient = interrupted)?;
             left = left
                 .checked_sub(bytes.len())
                 .context("Model stream too large")?;
             for block in bytes.chunks(64 << 10) {
                 let mut rest = block;
                 while let Some(data) = events.next(&mut rest)? {
-                    ensure!(Instant::now() < deadline, "No model progress");
+                    check_progress(self, deadline)?;
                     if data == b"[DONE]" {
                         bail!(
                             "HTTP stream ended without response.completed ([DONE]; events received: {count})"
@@ -149,9 +164,10 @@ impl Transport {
                 }
                 // A single HTTP chunk may contain thousands of short lines.
                 tokio::task::consume_budget().await;
-                ensure!(Instant::now() < deadline, "No model progress");
+                check_progress(self, deadline)?;
             }
         }
+        self.transient = interrupted;
         let end = if events.unfinished() {
             "EOF during an SSE frame"
         } else {

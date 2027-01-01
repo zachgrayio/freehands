@@ -195,7 +195,7 @@ impl<R: shell::Runner> Agent<R> {
             }
             return result;
         }
-        let mut budget = super::transport::RetryBudget::default();
+        let mut budget = super::transport::RetryBudget::new(&self.settings);
         let mut recovered = false;
         let mut replayed = false;
         let mut retry: Option<(String, &'static str)> = None;

@@ -327,6 +327,22 @@ async fn start() -> Result<()> {
             let supervisor = s.clone();
             let mut cfg = config(&s.home)?;
             // Overrides take precedence even if the overridden file value is invalid.
+            for (key, env) in [
+                ("model_retries", "FREEHANDS_MODEL_RETRIES"),
+                ("model_retry_delay_ms", "FREEHANDS_MODEL_RETRY_DELAY_MS"),
+            ] {
+                if let Ok(value) = std::env::var(env) {
+                    cfg.as_object_mut()
+                        .context("Expected a config object")?
+                        .insert(
+                            key.into(),
+                            value
+                                .parse::<u64>()
+                                .with_context(|| format!("Invalid {env}"))?
+                                .into(),
+                        );
+                }
+            }
             let wait = std::env::var("FREEHANDS_PEER_CLAIM_WAIT_MS").ok();
             if let Some(fields) = cfg.as_object_mut() {
                 if o.agent_tool.is_some() {
@@ -349,6 +365,13 @@ async fn start() -> Result<()> {
             }
             let cfg: preferences::Launch =
                 serde_json::from_value(cfg).context("Invalid launch settings")?;
+            cfg.check_retries()?;
+            if let Some(limit) = cfg.model_retries {
+                s.model_retries = limit;
+            }
+            if let Some(delay) = cfg.model_retry_delay_ms {
+                s.model_retry_delay = std::time::Duration::from_millis(delay);
+            }
             // Interactive sessions select after loading their own metadata. The
             // GUI workspace chooser must not start an unused default provider.
             if !matches!(action, Action::Tui) {
