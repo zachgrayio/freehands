@@ -292,7 +292,17 @@ async fn apply_checks_live_changes_before_writing_and_cancel_never_commits() -> 
     click(&mut menu, "[ ] bash");
     assert!(render(&mut menu, 90, 26).contains("Launch override active"));
     ctrl(&mut menu, 's');
-    assert!(menu.changed().await.expect("applied").providers.is_none());
+    let applied = menu.changed().await.unwrap_or_else(|| {
+        panic!(
+            "pinned save failed: {}",
+            menu.page.as_ref().expect("open").message
+        )
+    });
+    assert!(applied.providers.is_none());
+    assert_eq!(
+        freehands::config(home)?["auto_providers"],
+        json!(["starlark", "bash"])
+    );
     Ok(())
 }
 

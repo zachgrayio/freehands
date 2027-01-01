@@ -13,4 +13,4 @@ pub mod workspace;
 
 pub use runtime::run;
 pub use session::compaction;
-pub use storage::{atomic, config, configure, lock, now};
+pub use storage::{atomic, config, configure, lock, now, replace_config};
