@@ -7,6 +7,15 @@ use crate::atomic;
 use std::path::Path;
 
 use super::*;
+// Session recovery operates on persisted Responses items, independent of
+// how the composer represents image positions in a draft.
+fn image_message(label: &str) -> Value {
+    json!({"type":"message", "role":"user", "content":[
+        {"type":"input_text", "text":label},
+        {"type":"input_image", "image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
+    ]})
+}
+
 fn local(home: &Path) -> Session {
     Session::open(home, home, Mode::Local, "model".into(), "low".into(), None)
         .expect("open local test session")
@@ -311,7 +320,7 @@ async fn appended_image_keeps_reasoning_prefix_and_resume_rollback() -> Result<(
     let user = message("user", "inspect");
     s.push(user.clone());
     s.save().await?;
-    let image = user_message("IMG-1".into(), vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==".into()]);
+    let image = image_message("IMG-1");
     let path = s.dir.join("transcript.json");
     s.accept(
         "resp",
