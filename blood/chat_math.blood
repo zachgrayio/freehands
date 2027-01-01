@@ -76,9 +76,10 @@ priv fn math_skip(text: [u8], at: u64) -> u64 {
             i = std.bytes.find_byte(text, i, text.len, '`')
             let tick = i
             while i < text.len && text[i] == '`' { i += 1 }
-            if i - tick == width { break }
+            if i - tick == width { return i }
         }
-        return i
+        // An unmatched run is literal, not a code span to end-of-block.
+        return start + width
     }
     if text[i] == '<' && i+1 < text.len && std.text.is_ascii_alpha(text[i+1]) {
         let end = std.bytes.find_byte(text, i, std.num.min(text.len, i+4096), '>')
@@ -88,12 +89,18 @@ priv fn math_skip(text: [u8], at: u64) -> u64 {
         i += 2
         let depth = 1u64
         while i < text.len && depth > 0 {
-            if text[i] == '(' { depth += 1 }
+            // Match md's 32 nested destination parentheses, excluding the
+            // opener. Bound repeated failed searches in text like ](](](.
+            if text[i] == '(' {
+                if depth == 33 { return at + 2 }
+                depth += 1
+            }
             if text[i] == ')' { depth -= 1 }
             if text[i] == '\\' { i += 1 }
             i += 1
         }
-        return i
+        if depth == 0 { return i }
+        return at + 2
     }
     at
 }

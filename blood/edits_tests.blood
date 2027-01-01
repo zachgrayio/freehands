@@ -135,3 +135,18 @@ test "invalid image edit and offline resume retain last good history with follow
         assert (try validate_images(bad)) is .Err(Broken.Image)
     }
 }
+
+test "camera trailers follow the primary JPEG scan, not a thumbnail or stuffed byte" {
+    let scan = b"\xff\xd8\xff\xe1\0\x06\xff\xd8\xff\xd9\xff\xda\0\x08\x01\x01\0\0\x3f\0\xff\0\xd9"
+    assert !valid_image_data("image/jpeg", std.enc.base64_str(scan, .Standard))
+    assert !jpeg_envelope(b"\xff\xd8\xff\xe1\0\x01\xff\xd9")
+    assert !jpeg_envelope(b"\xff\xd8\xff\xe1\0\x05\xff\xd9")
+    assert !jpeg_envelope(b"\xff\xd8\xff\xda\0\x02\xff")
+    assert jpeg_envelope(b"\xff\xd8\xff\xda\0\x02\xff\xd0\xff\xc4\0\x04\xff\xd9\xff\xda\0\x02\xff\xd9\0")
+    let photo = std.bytes.Bytes.new()
+    photo.push_bytes(scan)
+    photo.push_bytes(b"\xff\xd9\0\0")
+    assert valid_image_data("image/jpeg", std.enc.base64_str(photo.view_of(), .Standard))
+    photo.push_bytes(b"\0\x18ftypmp42")
+    assert valid_image_data("image/jpeg", std.enc.base64_str(photo.view_of(), .Standard))
+}

@@ -7,7 +7,7 @@ priv fn valid_image_data(mime: str, data: str) -> bool {
     let b = bytes[0..bytes.len()]
     match mime {
         "image/png" => std.bytes.starts_with(b, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") && std.bytes.ends_with(b, b"IEND\xaeB`\x82")
-        "image/jpeg" => std.bytes.starts_with(b, b"\xff\xd8\xff") && std.bytes.ends_with(b, b"\xff\xd9")
+        "image/jpeg" => jpeg_envelope(b)
         "image/gif" => (std.bytes.starts_with(b, b"GIF87a") || std.bytes.starts_with(b, b"GIF89a")) && std.bytes.ends_with(b, b";")
         "image/webp" => b.len >= 20 && std.bytes.starts_with(b, b"RIFF") && std.bytes.eq(b[8..15], b"WEBPVP8")
         _ => false
@@ -38,4 +38,32 @@ priv fn validate_images(item: std.json.Value) fails { Broken } {
             for i in 0..items.len() { if !valid_image_part(items[i]) { fail Broken.Image } }
         }
     }
+}
+
+// Skip metadata by segment length: an EXIF thumbnail can have its own EOI.
+// The primary scan can be followed by camera padding, gain maps or video.
+priv fn jpeg_envelope(b: [u8]) -> bool {
+    if !std.bytes.starts_with(b, b"\xff\xd8\xff") { return false }
+    let i = 2u64
+    let scan = false
+    while i < b.len {
+        if scan { i = std.bytes.find_byte(b, i, b.len, 0xff) }
+        else if b[i] != 0xff { return false }
+        while i < b.len && b[i] == 0xff { i += 1 }
+        if i == b.len { return false }
+        let marker = b[i]
+        i += 1
+        if marker == 0xd9 { return scan }
+        if marker == 1 { continue }
+        if marker == 0 || marker >= 0xd0 && marker <= 0xd7 {
+            if !scan { return false }
+            continue
+        }
+        if marker == 0xd8 || b.len - i < 2 { return false }
+        let len = b[i].to_u64() * 256 + b[i+1].to_u64()
+        if len < 2 || len > b.len - i { return false }
+        i += len
+        if marker == 0xda { scan = true }
+    }
+    false
 }

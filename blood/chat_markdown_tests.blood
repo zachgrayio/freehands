@@ -149,3 +149,11 @@ Last")
     assert literal.text == r"$x$ and [label](dest) or x^(abc)"
     assert markdown_body(r"\$x^2\$ and $x^2$").text == r"$x^2$ and x²"
 }
+
+test "literal backtick runs and unmatched link destinations do not hide later math" {
+    assert markdown_body(r"a ` then $x^2$").text == "a ` then x²"
+    assert markdown_body(r"`` unclosed `code $x^2$` then \(y^3\)").text == r"`` unclosed code $x^2$ then y³"
+    assert markdown_body(r"literal ]( then $x^2$").text == "literal ]( then x²"
+    let linked = markdown_body(r"literal ]( [link](https://example.org/($x^2$)) and $y^3$")
+    assert linked.links[0] == r"https://example.org/($x^2$)" && linked.text.ends_with("and y³")
+}
