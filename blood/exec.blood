@@ -133,6 +133,9 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
                     editor_emit(u, completed_call(tool_id, report, row.exit))?
                 }
             }
+            if !user && outcome.completed is .Some(done) && done.writes is .Some(writes) && fs_activity_enabled(jobs) {
+                log_helper(r, jobs, path, p.name, writes)
+            }
         }
     }
     row.ts = now_ms() / 1000
@@ -191,6 +194,8 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
     mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs { rustls.Native, std.sys.Dns,
     CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
 } fails { ModelError, std.sys.IoError } {
+    let nearby = Nearby { enabled: fs_activity_enabled(jobs) }
+    defer close_nearby(move nearby, r, jobs)
     let stored = r.meta.mode == .Api
     let prompt = modes.chat_prompt.clone() ?? (solo_prompt(modes, r.dir, jobs.env, r.meta.mode, jobs.peering.client is .None) ?? fail ModelError.Worker)
     let tools: Vec<std.json.Value> = []
@@ -325,6 +330,10 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
         let first = 0u64
         while first < pending_calls.len() {
             if stopping(jobs) { fail ModelError.Interrupted }
+            if nearby.enabled && pending_calls[first] is .Run { cell, .. } {
+                if !nearby.started { start_nearby(mut nearby, r, jobs) }
+                if jobs.peering.client is .None && !cell.editing.is_empty() { declared_nearby(mut nearby,r,cell.editing) }
+            }
             let end = if limit > 1 { wave_end(pending_calls, first) } else { first }
             let commands = 0u64
             for i in first..end { if pending_calls[i] is .Run { .. } { commands += 1 } }
@@ -345,6 +354,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 prefix.items.push(tool_output(call.id, output))
             }
             if !patch.text.is_empty() { save_inline(r, jobs, patch, "Workspace during parallel reads")? }
+            if nearby.started { flush_nearby(mut nearby, r, jobs) }
             first = std.num.max(first + 1, end)
         }
         for note in notes { prefix.items.push(message("developer", note)) }

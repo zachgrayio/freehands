@@ -204,6 +204,7 @@ priv fn slash_catalog() -> Vec<(str, str)> {
         ("code", "Open Code · NAME switches"),
         ("notebook", "Toggle inline cells"),
         ("edits", "Inspect patches by turn"),
+        ("audit", "Outside file activity"),
         ("trace", "Inspect session events"),
         ("processes", "Inspect subprocesses"),
         ("worktree", "Manage Git worktrees"),

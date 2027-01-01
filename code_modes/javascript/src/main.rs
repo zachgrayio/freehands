@@ -106,6 +106,7 @@ fn main() -> Result<()> {
                 }
                 out.flush()?;
                 Worker::Completed {
+                    writes: freehands_code_mode::worker::take_writes(),
                     launches: wire::worker::take_launches(),
                     table: None,
                     status: i32::from(result.is_err()),

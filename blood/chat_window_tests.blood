@@ -103,6 +103,7 @@ test "desktop renders trust, edits the chat draft, resizes and opens a worksheet
         assert rt.cols == 96 && rt.rows == 30 && window_row(rt.grid, 3).contains("Trust this folder?")
         assert scene.slab.v.decl.paint_texts.len() > 0 && w.theme == "phosphor-red"
         assert hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
+        assert hit_chrome(w.chrome,700.0,76.0) == .Some(.Tools { owner: .Some(1),page: .Audit })
         assert hit_chrome(w.chrome,313.0,76.0) == .Some(.Tools { owner: .Some(1),page: .Chat })
         assert hit_chrome(w.chrome,1121.0,28.0) == .Some(.Tools { owner: .Some(1),page: .Settings })
         assert hit_chrome(w.chrome,67.0,730.0) == .Some(.Tools { owner: .Some(1),page: .Processes })

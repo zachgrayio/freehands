@@ -4,6 +4,8 @@ priv struct Host {
     priv env: Vec<(str, str)> = []
     priv launches: Vec<HelperLaunch> = []
     priv printed: str = ""
+    priv writes: Vec<str> = []
+    priv truncated: bool = false
 }
 
 impl blood.eval.TextHost for Host {
@@ -252,7 +254,12 @@ priv fn serve() needs { std.sim.Disk, DrainSys, std.sys.ProcSys, std.sys.Clock, 
         }
         let launches = std.json.encode(host.launches)
         host.launches = []
-        send_frame("{\"type\":\"completed\",\"status\":$status,\"depth\":0,\"bindings\":${std.json.encode(bindings)},\"launches\":$launches}")?
+        let extra = if host.writes.is_empty() && !host.truncated { "" } else {
+            ",\"writes\":{\"paths\":${std.json.encode(host.writes)},\"truncated\":${std.json.encode(host.truncated)}}"
+        }
+        host.writes = []
+        host.truncated = false
+        send_frame("{\"type\":\"completed\",\"status\":$status,\"depth\":0,\"bindings\":${std.json.encode(bindings)},\"launches\":${launches}$extra}")?
     }
 }
 

@@ -279,6 +279,11 @@ priv fn helper(mut host: Host, op: str, arg: str) -> str needs { std.os.Libc, st
             let written = try std.sys.Fs.write_all(fd, arg[i+1..arg.len])
             std.sys.Fs.close(move fd) ?? fail gap("Closing $path")
             if written is .Err(_) { fail gap("Writing $path") }
+            if std.sys.Env.var("FREEHANDS_FS_ACTIVITY") == .Some("1") {
+                if host.writes.len() < 32 && (try std.sys.Fs.resolve(path.clone())) is .Ok(name) && name.len() <= 4096 {
+                    host.writes.push(name.clone())
+                } else { host.truncated = true }
+            }
             ""
         }
         "run" | "shell" | "capture" => {

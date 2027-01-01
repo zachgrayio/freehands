@@ -61,7 +61,14 @@ priv struct Launch {
 }
 
 @derive(std.Json)
+priv struct WriteLog {
+    priv paths: Vec<str> = []
+    priv truncated: bool = false
+}
+
+@derive(std.Json)
 priv struct Completed {
+    priv writes: Option<WriteLog> = .None
     priv status: i32
     priv depth: Option<u64> = .None
     priv bindings: Vec<Vec<str>> = []

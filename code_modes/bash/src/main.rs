@@ -173,6 +173,7 @@ fn main() -> Result<()> {
                     }
                 };
                 Worker::Completed {
+                    writes: Default::default(),
                     launches: wire::worker::take_launches(),
                     table: None,
                     status,

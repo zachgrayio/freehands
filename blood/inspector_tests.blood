@@ -63,3 +63,32 @@ test "trace interleaves events with journal rows, tolerates partial appends and 
         assert edits.rows[2].label == "T2  Patch unavailable"
     }
 }
+
+test "audit keeps helper reports separate from observations and filters outside paths only" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let cwd = if std.os.target() is .Windows { "C:\\repo" } else { "/repo" }
+        fixture(FIRST, cwd, 3)?
+        let dir = "/home/sessions/$FIRST"
+        let inside = std.json.encode(child_path(cwd,"inside"))
+        let path = std.json.encode(child_path("$cwd-sibling","π.rs"))
+        std.sys.write_text("$dir/events.jsonl", """
+            {"kind":"filesystem_coverage","data":{"incomplete":true}}
+            {"kind":"filesystem_activity","data":{"source":"helper","provider":"blood","paths":[$inside,"relative",$path]}}
+            {"kind":"filesystem_activity","data":{"source":"observed","paths":{$path:"delete"}}}
+            {"kind":
+            """)?
+        let page = audit_page(dir,cwd)?
+        assert page_for_command("/audit") == .Some(.Audit)
+        assert page.title.contains("gaps reported") && visible_rows(page) == 2
+        assert page.rows[0].body.contains("unattributed")
+        assert !audit_input(mut page,.Key { code: terminal.KEY_DOWN,mods: 0,kind: terminal.KEY_PRESS },b"")
+        assert !audit_input(mut page,.Key { code: terminal.KEY_F1+4,mods: 0,kind: terminal.KEY_PRESS },b"")
+        page.audit.query.set_text("BlOoD")
+        filter_audit(mut page)
+        assert visible_rows(page) == 1 && page.rows[visible_row(page,0)].body.contains("π.rs") && visible_row(page,0) == 1
+        assert audit_input(mut page,.Key { code: 122,mods: 0,kind: terminal.KEY_PRESS },b"") && visible_rows(page) == 0
+        let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE,mods: 0,kind: terminal.KEY_PRESS }
+        assert audit_input(mut page,esc,b"") && visible_rows(page) == 2
+        assert !audit_input(mut page,esc,b"")
+    }
+}

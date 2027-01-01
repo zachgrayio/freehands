@@ -14,6 +14,7 @@ priv struct ContextView {
     priv layout: CodeLayout = CodeLayout {}
     priv shown: Option<(u64,bool)> = .None
     priv tab: ChatPage = .Context
+    priv audit: AuditIndex = AuditIndex {}
     priv title: str = "Context"
     priv rows: Vec<ContextRow> = []
     priv revision: Option<[u8; 32]> = .None
@@ -134,8 +135,8 @@ priv fn context_key(mut e: Dispatcher, mut s: Chat, code: u32) needs { std.sys.F
         s.worksheet = v.back
         return
     }
-    else if !v.rows.is_empty() {
-        let last = v.rows.len() - 1
+    else if visible_rows(v) > 0 {
+        let last = visible_rows(v) - 1
         let before = v.selected
         if code == terminal.KEY_UP { v.selected = before.saturating_sub(1) }
         if code == terminal.KEY_DOWN { v.selected = std.num.min(last, before + 1) }
@@ -144,11 +145,11 @@ priv fn context_key(mut e: Dispatcher, mut s: Chat, code: u32) needs { std.sys.F
         if code == terminal.KEY_PAGE_UP { v.scroll = v.scroll.saturating_sub(v.page) }
         if code == terminal.KEY_PAGE_DOWN { v.scroll += v.page }
         if before != v.selected { v.raw = false; v.scroll = 0; v.notice = "" }
-        if code == terminal.KEY_F1 + 1 && v.rows[v.selected].raw is .Some(_) { v.raw = !v.raw; v.scroll = 0 }
+        if code == terminal.KEY_F1 + 1 && v.rows[visible_row(v,v.selected)].raw is .Some(_) { v.raw = !v.raw; v.scroll = 0 }
         if s.started is .None {
             if v.revision is .Some(_) && v.selected > 0 && (code == terminal.KEY_DELETE || code == terminal.KEY_ENTER) { v.confirm = true }
-            if code == terminal.KEY_ENTER && v.rows[v.selected].turn != 0 {
-                s.feed.jump = .Some(v.rows[v.selected].turn)
+            if code == terminal.KEY_ENTER && v.rows[visible_row(v,v.selected)].turn != 0 {
+                s.feed.jump = .Some(v.rows[visible_row(v,v.selected)].turn)
                 return
             }
         }
@@ -176,11 +177,11 @@ priv struct InspectorButton {
 }
 
 priv fn inspector_action(page: ContextView, busy: bool) -> str {
-    if busy || page.loading is .Some(_) || page.selected >= page.rows.len() { return "" }
+    if busy || page.loading is .Some(_) || page.selected >= visible_rows(page) { return "" }
     if page.revision is .Some(_) && page.selected != 0 {
         return if page.confirm { " Confirm delete (Y) " } else { " Delete item… " }
     }
-    if page.rows[page.selected].turn != 0 { return " Show turn in chat " }
+    if page.rows[visible_row(page,page.selected)].turn != 0 { return " Show turn in chat " }
     ""
 }
 
@@ -196,7 +197,7 @@ priv fn inspector_button(page: ContextView, ev: terminal.Event) -> Option<u32> {
 }
 
 priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui.View<TurnEvent>) {
-    let head = if page.back is .Some(_) { if page.history_tabs { 3u64 } else { 2u64 } } else { 1u64 }
+    let head = if page.tab == .Audit { 2u64 } else if page.back is .Some(_) { if page.history_tabs { 3u64 } else { 2u64 } } else { 1u64 }
     let height = v.height().to_u64().saturating_sub(2+head)
     let width = v.width().to_u64()
     let list = inspector_width(width,page.split)
@@ -205,8 +206,8 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
     page.top = start
     page.page = std.num.max(1u64, height.saturating_sub(1))
     let length = 0u64
-    if !page.rows.is_empty() {
-        let row = page.rows[page.selected]
+    if visible_rows(page) > 0 {
+        let row = page.rows[visible_row(page,page.selected)]
         let cols = std.num.max(1u64,width.saturating_sub(list))
         let raw = page.raw && row.raw is .Some(_)
         if page.shown != .Some((page.selected,raw)) {
@@ -220,24 +221,37 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
     page.scroll = std.num.min(page.scroll,length.saturating_sub(height))
     let note = if busy { "Read only during turn · Ctrl+C interrupt · Esc chat" }
         else if !page.confirm { page.notice.clone() }
-        else if page.rows[page.selected].paired { "Delete call AND output from transcript.json? Esc cancels. Chat history stays." }
+        else if page.rows[visible_row(page,page.selected)].paired { "Delete call AND output from transcript.json? Esc cancels. Chat history stays." }
         else { "Delete from transcript.json? Esc cancels. Chat history stays." }
     v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
         v.text_untrusted(page.title, foreground: t.title.foreground, bold: true)
+        if page.tab == .Audit {
+            let query = if page.audit.query.is_empty() { "Type a path, source, operation or provider…" } else { page.audit.query.text().clone() }
+            let filter = "${visible_rows(page)}/${page.rows.len()}  Search  $query"
+            v.text_untrusted(cell_prefix(filter,width), foreground: if page.audit.query.is_empty() { t.quiet.foreground } else { t.text.foreground })
+        }
         if page.back is .Some(_) { v.text("Back to live  F6",foreground: t.accent.foreground) }
         v.row(width: .Fill, height: .Fixed { cells: height.to_u16() }) { mut v =>
             if list > 0 {
                 v.col(width: .Fixed { cells: (list-1).to_u16() }, clip: true, height: .Fill, background: t.raised) { mut v =>
-                    for i in start..std.num.min(start + height, page.rows.len()) {
-                        v.text_untrusted(cell_prefix(page.rows[i].label,list-1), selection(t, i == page.selected))
+                    for i in start..std.num.min(start + height, visible_rows(page)) {
+                        v.text_untrusted(cell_prefix(page.rows[visible_row(page,i)].label,list-1), selection(t, i == page.selected))
                     }
                 }
                 draw_splitter(height,page.dragging,t,mut v)
             }
             v.col(width: .Fill, clip: true, height: .Fill) { mut v =>
-                if page.rows.is_empty() && page.loading is .None { v.text("No records yet", foreground: t.quiet.foreground) }
+                if visible_rows(page) == 0 && page.loading is .None {
+                    if page.tab != .Audit { v.text("No records yet", foreground: t.quiet.foreground) }
+                    else if !page.rows.is_empty() { v.text("No matches · Esc clears search", foreground: t.quiet.foreground) }
+                    else {
+                        v.text("No outside activity recorded.", foreground: t.quiet.foreground)
+                        v.text("To collect future activity, launch Freehands with FREEHANDS_FS_ACTIVITY=1.", foreground: t.quiet.foreground)
+                        v.text("Only helper writes and watched locations are covered.", foreground: t.quiet.foreground)
+                    }
+                }
                 for i in page.scroll..std.num.min(page.scroll + height,length) {
-                    let row = page.rows[page.selected]
+                    let row = page.rows[visible_row(page,page.selected)]
                     if page.raw && row.raw is .Some(text) { paint_code(text,page.layout,i,"",t,mut v) }
                     else { paint_code(row.body,page.layout,i,"",t,mut v) }
                 }
@@ -246,9 +260,10 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
         v.text_untrusted(note, foreground: t.warn.foreground)
         let action = inspector_action(page,busy)
         let back = if page.back is .Some(_) { "live" } else { "chat" }
-        let hint = if busy { "↑↓ select · PgUp/Dn read" }
+        let hint = if page.tab == .Audit { "↑↓ select · Type to search · Esc clear" }
+            else if busy { "↑↓ select · PgUp/Dn read" }
             else if page.back is .Some(_) { "↑↓ history · Ctrl+C copy" }
-            else if page.selected < page.rows.len() && page.rows[page.selected].raw is .Some(_) {
+            else if page.selected < visible_rows(page) && page.rows[visible_row(page,page.selected)].raw is .Some(_) {
                 if page.raw { "F2 detail · Ctrl+C copy" } else { "F2 JSON · Ctrl+C copy" }
             } else { "↑↓ select · PgUp/Dn read" }
         // Rust reserves the UTF-8 byte length of this button, including
@@ -270,12 +285,12 @@ priv fn draw_context(mut page: ContextView, busy: bool, t: tui.Theme, mut v: tui
 priv fn inspector_mouse(mut page: ContextView, ev: terminal.Event) -> bool {
     if ev is .Mouse { kind,button,col,row,.. } && !page.confirm {
         let x = col.to_u64()
-        let skip = if page.back is .None { 0u64 } else if page.history_tabs { 2u64 } else { 1u64 }
+        let skip = if page.tab == .Audit { 1u64 } else if page.back is .None { 0u64 } else if page.history_tabs { 2u64 } else { 1u64 }
         let y = row.to_u64().saturating_sub(skip)
         if kind == terminal.MOUSE_SCROLL_DOWN || kind == terminal.MOUSE_SCROLL_UP {
             let down = kind == terminal.MOUSE_SCROLL_DOWN
-            if x < page.col && y > 0 && y <= page.page+1 && !page.rows.is_empty() {
-                let next = if down { std.num.min(page.rows.len()-1,page.selected+1) } else { page.selected.saturating_sub(1) }
+            if x < page.col && y > 0 && y <= page.page+1 && visible_rows(page) > 0 {
+                let next = if down { std.num.min(visible_rows(page)-1,page.selected+1) } else { page.selected.saturating_sub(1) }
                 if next != page.selected { page.selected = next; page.raw = false; page.scroll = 0; page.notice = "" }
             } else { page.scroll = if down { page.scroll.saturating_add(1) } else { page.scroll.saturating_sub(1) } }
             return true
@@ -288,7 +303,7 @@ priv fn inspector_mouse(mut page: ContextView, ev: terminal.Event) -> bool {
         }
         if y == 0 || y > page.page+1 || x >= page.col { return false }
         if kind == terminal.MOUSE_PRESS && x+1 == page.col { page.dragging = true; return true }
-        if kind == terminal.MOUSE_PRESS && page.top+y-1 < page.rows.len() {
+        if kind == terminal.MOUSE_PRESS && page.top+y-1 < visible_rows(page) {
             page.selected = page.top+y-1
             page.scroll = 0
             page.raw = false

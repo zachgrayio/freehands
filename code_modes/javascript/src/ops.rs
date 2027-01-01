@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use freehands_code_mode::worker;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Write},
 };
 use v8::{FunctionCallbackArguments, Local, PinScope, Value};
@@ -108,7 +108,7 @@ fn invoke<'s>(
             let result = worker::read_text(&path)?;
             return string(scope, &result);
         }
-        "write" => fs::write(text(scope, args.get(1))?, text(scope, args.get(2))?)?,
+        "write" => worker::write_text(&text(scope, args.get(1))?, &text(scope, args.get(2))?)?,
         "count_matches" | "replace_once" => {
             let source = text(scope, args.get(1))?;
             let pattern = text(scope, args.get(2))?;

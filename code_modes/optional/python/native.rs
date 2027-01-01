@@ -135,6 +135,7 @@ impl Channel {
                         Option<String>,
                     ) = result?.extract()?;
                     Worker::Completed {
+                        writes: freehands_code_mode::worker::take_writes(),
                         status,
                         depth,
                         bindings,
@@ -197,7 +198,7 @@ mod _freehands {
     fn write(py: Python<'_>, path: &str, text: &str) -> PyResult<()> {
         py.detach(|| -> Result<()> {
             ensure!(text.len() <= worker::TEXT_LIMIT, "write exceeds 16 MiB");
-            Ok(std::fs::write(path, text)?)
+            Ok(worker::write_text(path, text)?)
         })
         .map_err(|error| file_error(path, error))
     }

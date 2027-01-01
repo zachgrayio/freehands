@@ -14,6 +14,19 @@ unsafe extern "C" {
     fn fh_job_write(ptr: *const u8, size: usize) -> usize;
 }
 
+// The C++ owner copies each borrowed path synchronously before we drop it.
+#[unsafe(no_mangle)]
+extern "C" fn fh_writes(
+    out: *mut c_void,
+    add: extern "C" fn(*mut c_void, *const u8, usize),
+) -> bool {
+    let log = worker::take_writes();
+    for path in log.paths {
+        add(out, path.as_ptr(), path.len());
+    }
+    log.truncated
+}
+
 struct JobPipe;
 impl io::Read for JobPipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -98,7 +111,7 @@ pub unsafe extern "C" fn fh_call(
                 if value.len() > 16 * 1024 * 1024 {
                     return Err("write exceeds 16 MiB".into());
                 }
-                std::fs::write(arg(0)?, value).map_err(error)?;
+                worker::write_text(arg(0)?, value).map_err(error)?;
             }
             2 => emit(
                 0,

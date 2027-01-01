@@ -111,10 +111,12 @@ priv fn request_page(mut e: Dispatcher, move read: ReadPage) -> u64 needs {
 priv fn open_page(mut e: Dispatcher, mut s: Chat, move tab: Inspect, back: Option<u64> = .None) needs {
     std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
 } fails { std.sys.IoError } {
-    let target: ChatPage = match tab { .Edits => .Edits, .Trace => .Trace, _ => .Notebook }
+    let target: ChatPage = match tab { .Audit => .Audit, .Edits => .Edits, .Trace => .Trace, _ => .Notebook }
     let read = ReadPage.History { root: child_path(e.defaults.home, "sessions"), sid: s.sid.clone(), tab: move tab }
     let id = request_page(mut e, move read)?
-    s.transcript = .Some(ContextView { tab: target, title: "Loading…", loading: .Some(id), back })
+    let page = ContextView { tab: target, title: "Loading…", loading: .Some(id), back }
+    if target == .Audit && s.transcript is .Some(old) && old.tab == .Audit { page.audit.query.set_text(old.audit.query.text()) }
+    s.transcript = .Some(move page)
     s.worksheet = .None
     s.notice = ""
 }
@@ -123,6 +125,10 @@ priv fn show_page(mut s: Chat, id: u64, move page: ContextView) {
     if s.transcript is .Some(current) && current.loading == .Some(id) {
         page.back = current.back
         page.tab = current.tab
+        if page.tab == .Audit {
+            page.audit.query.set_text(current.audit.query.text())
+            filter_audit(mut page)
+        }
         s.transcript = .Some(move page)
     }
 }

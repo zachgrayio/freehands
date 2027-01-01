@@ -65,6 +65,7 @@ _SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "st
         "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
         "notebook::blood_alone_uses_bgrep_when_rg_is_missing",
         "notebook::blood_resident_vm_helpers_and_isolation",
+        "notebook::filesystem_activity_is_opt_in_and_not_tool_output",
         "notebook::bash_ripgrep_fallback_preserves_pipes_and_arguments",
         "notebook::starlark_ripgrep_fallback_in_foreground_and_managed_job",
         "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",

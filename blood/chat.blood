@@ -525,7 +525,7 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         }
         if s.transcript.take() is .Some(doc) {
             let pane = doc
-            let handled = inspector_mouse(mut pane,ev)
+            let handled = audit_input(mut pane,ev,rx) || inspector_mouse(mut pane,ev)
             s.transcript = .Some(move pane)
             if handled { return .Redraw }
         }
@@ -539,12 +539,12 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
                 let back = view.back
                 if page == .Context { inspect_context(e,mut s) catch { std.sys.IoError { path, .. } => s.notice = path } }
                 else if page == .Notebook { code_history(mut e,mut s,back ?? (s.selected_sheet ?? 0),back is .Some(_)) catch { std.sys.IoError { path, .. } => s.notice = path } }
-                else { open_page(mut e,mut s,if page == .Trace { .Trace } else { .Edits },back) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                else { open_page(mut e,mut s,if page == .Trace { .Trace } else if page == .Audit { .Audit } else { .Edits },back) catch { std.sys.IoError { path, .. } => s.notice = path } }
                 return .Redraw
             } else if inspector_copy(code,mods) && s.transcript.take() is .Some(doc) {
                 let pane = doc
-                if !pane.rows.is_empty() && !pane.confirm {
-                    let row = pane.rows[pane.selected]
+                if visible_rows(pane) > 0 && !pane.confirm {
+                    let row = pane.rows[visible_row(pane,pane.selected)]
                     let value = if pane.raw && row.raw is .Some(text) { text } else { row.body }
                     s.copy = .Some(value.clone())
                 }
