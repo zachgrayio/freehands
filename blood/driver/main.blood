@@ -36,9 +36,13 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
     let compiler = input(args[2], manifest)?
     // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
     let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
-    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_JOBS=4", "BLOOD_DAEMON=0",
+    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_DAEMON=0",
         "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
         "BLOOD_CACHE_DIR=$dir/cache"]
+    // Let Blood size LLVM parallelism for the host's CPU and memory.
+    if operation != "--release" && operation != "compiler" && operation != "worker-release" {
+        env.push("BLOOD_JOBS=4")
+    }
     let sources: u64 = 5
     if std.os.target() is .Windows {
         if args.len() < 9 { fail std.sys.IoError { kind: .Invalid, path: "Windows CRT" } }
@@ -78,7 +82,9 @@ priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sy
         execute(tar, ["-xf", compiler], dir, env)?
         let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
         execute(seed, ["load", "--stage-only", "."], cwd, env)?
-        execute(seed, ["build", "--dev", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
+        // Optimize the cached build tool even for development. This does not
+        // set the optimization level of the host, worker or tests it builds.
+        execute(seed, ["build", "--release", "--opt", "1", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
         return
     }
     if operation == "worker" || operation == "worker-release" {
