@@ -61,10 +61,11 @@ priv fn model_update(mut s: StreamState, event: std.json.Value, steering: bool =
     if event.get_view("response") is .Some(r) { s.bind(r, "id")? }
     match kind {
         "error" | "response.failed" => {
-            let issue = model_issue(event, rejection_message(event))
-            if first && s.active.is_empty() && edit_rejection(event) is .Some(status) { fail ModelError.Http { status, issue } }
             let code = count(event, "status") ?? 0u64
-            fail ModelError.Failed { status: if code >= 100 && code <= 599 { code.to_u16() } else { 0 }, issue }
+            let status = if code >= 100 && code <= 599 { code.to_u16() } else { 0u16 }
+            let issue = model_issue(event, rejection_message(event), status)
+            if first && s.active.is_empty() && edit_rejection(event) is .Some(rejected) { fail ModelError.Http { status: rejected, issue } }
+            fail ModelError.Failed { status, issue }
         }
         "response.incomplete" => {
             if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {
@@ -141,9 +142,11 @@ priv fn overflow_rejection(event: std.json.Value, assigned: bool) -> bool {
     context_overflow(message)
 }
 
-priv fn context_overflow(message: str) -> bool {
+priv fn context_overflow(message: str, status: u16 = 0) -> bool {
+    if status == 401 || status == 403 || status == 429 { return false }
     let text = std.text.ascii_lower_str(message).replace("_", " ")
     for term in ["rate limit", "too many requests", "throttl"] { if text.contains(term) { return false } }
+    if status == 413 { return true }
     for term in ["maximum context", "maximum prompt length", "prompt too long", "prompt is too long",
         "too many tokens in input", "too many tokens in the input", "exceeded model token limit", "reduce the length of the messages"] {
         if text.contains(term) { return true }

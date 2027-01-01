@@ -2588,7 +2588,7 @@ async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failu
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
-    for case in ["answer", "refusal", "limit", "extra"] {
+    for case in ["answer", "refusal", "limit", "extra", "overflow"] {
         let dir = tempfile::tempdir()?;
         let home = tempfile::tempdir()?;
         let server = TcpListener::bind("127.0.0.1:0").await?;
@@ -2661,9 +2661,23 @@ async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failu
             }
             _ => say("finished"),
         };
-        send(&mut ws, done("reply", reply)).await;
+        if case == "overflow" {
+            send(
+                &mut ws,
+                json!({"type":"response.created","response":{"id":"reply"}}),
+            )
+            .await;
+            send(
+                &mut ws,
+                json!({"type":"response.failed","response":{"id":"reply",
+                "error":{"message":"private-provider-text exceeds maximum context length"}}}),
+            )
+            .await;
+        } else {
+            send(&mut ws, done("reply", reply)).await;
+        }
         let result: Value = serde_json::from_str(&lines.next_line().await?.context("result")?)?;
-        if case == "limit" {
+        if matches!(case, "limit" | "overflow") {
             assert_eq!(result, json!({"failed":true}));
         } else {
             assert_eq!(result["session_id"], session);
@@ -2703,6 +2717,10 @@ async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failu
         );
         if case == "extra" {
             assert!(String::from_utf8_lossy(&out.stderr).contains("Expected EOF"));
+        } else if case == "overflow" {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("context_length_exceeded"), "{stderr}");
+            assert!(!stderr.contains("private-provider-text"));
         }
         assert!(lines.next_line().await?.is_none());
         lock.try_lock()?;

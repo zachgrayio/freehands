@@ -18,7 +18,8 @@ priv fn issue_code(err: std.json.Value) -> ModelIssue {
     }
 }
 
-priv fn model_issue(event: std.json.Value, message: str) -> ModelIssue {
+priv fn model_issue(event: std.json.Value, message: str, status: u16) -> ModelIssue {
+    if context_overflow(message, status) { return .Context }
     if event.get_view("error") is .Some(e) && issue_code(e) != .Other { return issue_code(e) }
     if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && issue_code(e) != .Other { return issue_code(e) }
     let issue = issue_code(event)
@@ -56,4 +57,33 @@ priv fn model_failure(status: u16, issue: ModelIssue) -> str {
         }
     }
     "Model request failed$code: $reason."
+}
+
+// Only the console gets stream counters and submission timing. All hosts
+// share the same safe description for terminal provider failures.
+priv fn model_error_message(error: ModelError, console: bool) -> str {
+    match error {
+        .StreamEnd { reason, count } => if console { end_message(reason, count) } else { "HTTP stream ended without response.completed" }
+        .Submission { bytes, elapsed, budget } => if console { submission_message(bytes, elapsed, budget) } else { "Model submission timed out waiting for response headers; outcome unknown" }
+        .Closed { .. } => "Model connection interrupted. Check completed work before resuming."
+        .Http { status, issue } | .Failed { status, issue } => model_failure(status, issue)
+        .Rejected { status, .. } => model_failure(status, .Other)
+        .Overflow => model_failure(0, .Context)
+        .Auth { .. } => model_failure(0, .Auth)
+        .Connect => "Could not connect to the model provider."
+        .Transport => "Model transport failed. Check completed work before retrying."
+        // ACP keeps its generic message for local protocol and worker errors.
+        _ if !console => "Turn failed. Check session logs."
+        .Interrupted => "Turn cancelled."
+        .Filtered => "Model response filtered."
+        .Limit => "Model output token limit reached."
+        .Steps => "Turn request limit reached."
+        .Truncated | .Incomplete => "Model response ended before completion."
+        .Malformed | .Correlation => "Invalid response from the model provider."
+        .ParentMiss => "Previous model response unavailable."
+        .Empty => "Model returned an empty response."
+        .DuplicateCall | .InvalidCall => "Model returned an invalid tool call."
+        .Worker => "Code mode worker failed. Check session logs."
+        .ToolUnavailable => "Requested tool unavailable."
+    }
 }

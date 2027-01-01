@@ -566,6 +566,30 @@ impl<R: shell::Runner> Agent<R> {
         images: Vec<String>,
         c: &Control,
     ) -> Result<Outcome> {
+        let pastes = images.into_iter().map(|url| (text.len(), url)).collect();
+        self.ordered_turn(text, pastes, c).await
+    }
+    /// Send pasted images after their respective labels, in UTF-8 byte order.
+    /// ACP and plain text turns continue to append their images after all text.
+    pub async fn turn_with_pastes(
+        &mut self,
+        text: String,
+        pastes: Vec<(usize, String)>,
+        c: &Control,
+    ) -> Result<()> {
+        ensure!(
+            pastes.iter().map(|(at, _)| at).is_sorted()
+                && pastes.iter().all(|(at, _)| text.is_char_boundary(*at)),
+            "Invalid image positions"
+        );
+        self.ordered_turn(text, pastes, c).await.map(|_| ())
+    }
+    async fn ordered_turn(
+        &mut self,
+        text: String,
+        pastes: Vec<(usize, String)>,
+        c: &Control,
+    ) -> Result<Outcome> {
         ensure!(!self.needs_join, "Reopen the session before running a turn");
         let _boundary = self.session.fork_boundary().await?;
         if let Some(p) = &mut self.peer {
@@ -591,7 +615,7 @@ impl<R: shell::Runner> Agent<R> {
         }
         let (r, cleanup) = {
             let active = Running(self);
-            let r = Box::pin(active.0.run(text, images, &turn, &mut solo)).await;
+            let r = Box::pin(active.0.run(text, pastes, &turn, &mut solo)).await;
             let cleanup = active.0.runner.finish_turn().await;
             if let Some(activity) = &mut active.0.activity {
                 activity.flush(&active.0.session, c, true).await;
@@ -661,7 +685,7 @@ impl<R: shell::Runner> Agent<R> {
     async fn run(
         &mut self,
         text: String,
-        images: Vec<String>,
+        pastes: Vec<(usize, String)>,
         c: &Control,
         solo: &mut Option<std::sync::Arc<crate::session::undo::Turn>>,
     ) -> Result<Outcome> {
@@ -677,6 +701,7 @@ impl<R: shell::Runner> Agent<R> {
             self.settings.tool.prepare().await?;
         }
         self.session.begin_turn(&self.context, self.settings.tool);
+        let (offsets, images): (Vec<_>, Vec<_>) = pastes.into_iter().unzip();
         let (text, images) = self.session.record_user(text, images).await?;
         for note in &self.notes {
             self.session.push(message("developer", note));
@@ -684,7 +709,10 @@ impl<R: shell::Runner> Agent<R> {
         if self.session.meta.mode != crate::session::Mode::Api {
             self.notes.clear();
         }
-        self.session.push(user_message(text, images));
+        self.session.push(user_message(
+            text,
+            offsets.into_iter().zip(images).collect(),
+        ));
         self.session.save().await?;
         let mut empty_count = 0;
         let mut steps = 0;

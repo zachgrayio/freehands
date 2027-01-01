@@ -510,10 +510,7 @@ priv fn exec_cli(options: Options, home: str) -> u8 needs { OutputSys, WarningLo
         .Ok(exec_turn(login, o, policy, budget, endpoint, modes, mut r, context, mut peer)?)
     } catch {
         std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
-        ModelError.StreamEnd { reason, count } => .Err(provider_error(end_message(reason, count)))
-        ModelError.Submission { bytes, elapsed, budget } => .Err(provider_error(submission_message(bytes, elapsed, budget)))
-        ModelError.Http { status, issue } | ModelError.Failed { status, issue } => .Err(provider_error(model_failure(status, issue)))
-        reason => .Err(provider_error("exec failed: $reason"))
+        error => .Err(provider_error(model_error_message(error, true)))
     }
     if o.sync {
         if outcome is .Err(_) { std.sys.Stdio.write_out("{\"failed\":true}\n")? }

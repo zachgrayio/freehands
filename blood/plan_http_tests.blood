@@ -151,3 +151,24 @@ test "image diagnostics preserve HTTP status without echoing request data or aut
     let reason = model_failure(400, .Image)
     assert reason.contains("image") && reason.contains("400") && !reason.contains("private-server-text")
 }
+
+test "plain context overflow after creation is diagnostic only, never retryable" {
+    let state = StreamState {}
+    let _ = model_event(mut state, r#"{"type":"response.created","response":{"id":"r"}}"#)?
+    let failed = r#"{"type":"response.failed","response":{"id":"r","error":{"message":"private-text exceeds maximum context length"}}}"#
+    assert (try model_event(mut state, failed)) is .Err(ModelError.Failed { status: 0, issue: .Context })
+    assert !overflow_rejection(std.json.Value.parse(failed)?, true)
+}
+
+test "exec and ACP share safe model failures and keep submission details console-only" {
+    for console in [true, false] {
+        assert model_error_message(.Rejected { status: 429, after: 0 }, console) == model_failure(429, .Rate)
+        assert model_error_message(.Overflow, console) == model_failure(0, .Context)
+        assert model_error_message(.Auth { reason: .Unauthorized }, console) == model_failure(0, .Auth)
+        assert model_error_message(.Connect, console).contains("connect")
+        assert model_error_message(.Transport, console).contains("Check completed work")
+        assert model_error_message(.Submission { bytes: 123, elapsed: 5, budget: 10 }, console).contains("123") == console
+    }
+    assert model_issue(.Null, "maximum context length", 429) == .Other
+    assert model_issue(.Null, "rate limit for maximum context", 400) == .Rate
+}

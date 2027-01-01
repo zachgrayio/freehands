@@ -22,13 +22,18 @@ struct CompletedTurn {
     result: Result<()>,
 }
 
-async fn run_turn(mut agent: Agent, text: String, mut control: Control) -> Result<CompletedTurn> {
+async fn run_turn(
+    mut agent: Agent,
+    text: String,
+    pastes: Vec<(usize, String)>,
+    mut control: Control,
+) -> Result<CompletedTurn> {
     // Only tool execution needs to wait for the before image.
     let previews = freehands::config(&agent.settings.home)
         .is_ok_and(|cfg| cfg["preview_ignored_edits"] == true);
     let repo = Snapshots::new(&agent.session).map(|repo| repo.with_ignored_previews(previews));
     let start = control.checkpoint(repo, &text);
-    let (turn, result) = tokio::join!(start, agent.turn(text, &control));
+    let (turn, result) = tokio::join!(start, agent.turn_with_pastes(text, pastes, &control));
     let changes = async {
         let Some(turn) = turn else {
             return Ok(Diff::default());
@@ -185,6 +190,7 @@ impl Ui {
         keys: &mut EventStream,
         term: &mut Terminal,
         mut text: String,
+        mut pastes: Vec<(usize, String)>,
     ) -> Result<(Agent, bool)> {
         let (control, mut events) = Control::new();
         // Keep sampling enabled; each tool row receives its own readings.
@@ -203,7 +209,12 @@ impl Ui {
             self.feed.user(&text);
             self.feed.bytes = 0;
             self.feed.phase = "Recording workspace".into();
-            let mut job = tokio::spawn(run_turn(a, text, control.clone()));
+            let mut job = tokio::spawn(run_turn(
+                a,
+                text,
+                std::mem::take(&mut pastes),
+                control.clone(),
+            ));
             let mut next = tokio::time::Instant::now();
             let mut earliest = next;
             let mut scheduled = true;
@@ -365,7 +376,9 @@ impl Ui {
                     restore.push_str(line);
                     restore.push('\n');
                 }
+                let photos = std::mem::take(&mut self.prompt.photos);
                 self.prompt.set(restore.trim_end());
+                self.prompt.photos = photos;
                 break;
             }
             self.feed.line(format!(

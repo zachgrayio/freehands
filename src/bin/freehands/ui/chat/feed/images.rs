@@ -131,7 +131,7 @@ impl Preview {
     pub fn svg(&self) -> Option<&str> {
         match &self.source {
             Source::Svg(s) => Some(s),
-            Source::File(..) => None,
+            Source::File(..) | Source::Thumbnail(_) => None,
         }
     }
     // An untried file needs one visible row to schedule its lazy decode.
@@ -389,6 +389,16 @@ impl Images {
 }
 
 impl Feed {
+    pub(in crate::ui::chat) fn preview_pastes(&self) -> bool {
+        match &self.images.target {
+            Some(ImageTarget::Console(picker)) => {
+                picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks
+            }
+            #[cfg(feature = "gui")]
+            Some(ImageTarget::Native(_)) => true,
+            None => false,
+        }
+    }
     pub(in crate::ui::chat) fn configure_images(
         &mut self,
         target: Option<ImageTarget>,
@@ -449,3 +459,61 @@ impl Feed {
 
 #[cfg(test)]
 mod tests;
+
+/// Clipboard previews are already small and decoded. Keep their encoded
+/// placements separate from feed indices and reuse them until a resize.
+pub(in crate::ui::chat) struct Thumbnail {
+    source: Source,
+    cached: Option<(Size, Prepared)>,
+}
+impl Thumbnail {
+    pub(in crate::ui::chat) fn new(pic: image::DynamicImage) -> Self {
+        Self {
+            source: Source::Thumbnail(Arc::new(pic.thumbnail(320, 200))),
+            cached: None,
+        }
+    }
+    pub(in crate::ui::chat) fn paint(
+        &mut self,
+        feed: &Feed,
+        f: &mut Frame,
+        p: Palette,
+        graphics: &mut Graphics,
+        mut area: Rect,
+    ) {
+        let Some(target) = &feed.images.target else {
+            return;
+        };
+        let bounds = match target {
+            ImageTarget::Console(_) => area.as_size(),
+            #[cfg(feature = "gui")]
+            ImageTarget::Native(grid) => grid.viewer_bounds(area),
+        };
+        if !self.cached.as_ref().is_some_and(|(b, _)| *b == bounds) {
+            self.cached = self
+                .source
+                .encode(target, bounds, None)
+                .map(|img| (bounds, img));
+        }
+        let Some((_, prepared)) = &mut self.cached else {
+            return;
+        };
+        let size = prepared.size();
+        area.x += area.width.saturating_sub(size.width) / 2;
+        area.y += area.height.saturating_sub(size.height) / 2;
+        area.width = area.width.min(size.width);
+        area.height = area.height.min(size.height);
+        match &mut prepared.kind {
+            PreparedKind::Console(image) => {
+                graphics.kitty.get_or_insert_default().extend(image.kitty);
+                image.paint(f, p, area, 0);
+            }
+            #[cfg(feature = "gui")]
+            PreparedKind::Native(bitmap, _) => graphics.images.push(freehands_gui::Placement {
+                bitmap: bitmap.clone(),
+                area,
+                cut: 0,
+            }),
+        }
+    }
+}

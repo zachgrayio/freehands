@@ -1,4 +1,5 @@
 mod mentions;
+mod photos;
 use super::{feed::Scroll, theme::Theme};
 use clap::ValueEnum;
 use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers as Mod, MouseEventKind};
@@ -100,6 +101,7 @@ pub enum Input {
 }
 #[derive(Default)]
 pub struct Prompt {
+    pub(super) photos: Vec<photos::Photo>,
     pub area: TextArea<'static>,
     pub help: bool,
     pub stopping: Option<String>,
@@ -150,6 +152,7 @@ impl Prompt {
 
     pub fn set(&mut self, text: &str) {
         self.layout = None;
+        self.photos.clear();
         self.area = TextArea::default();
         self.area.set_wrap_mode(WrapMode::WordOrGlyph);
         self.area
@@ -383,7 +386,10 @@ impl Prompt {
                 } else {
                     self.area.lines().join("\n")
                 };
-                self.set("");
+                // The receiver clears an image draft only after accepting it.
+                if self.photos.is_empty() {
+                    self.set("");
+                }
                 return Input::Submit(if s.len() == s.trim().len() {
                     s
                 } else {
@@ -392,7 +398,9 @@ impl Prompt {
             }
             Key::Enter => (),
             _ => {
-                self.area.input(k);
+                if !k.modifiers.is_empty() || !self.photo_key(k.code) {
+                    self.area.input(k);
+                }
                 self.suggest();
             }
         }
