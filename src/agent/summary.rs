@@ -22,7 +22,7 @@ impl<R: shell::Runner> Agent<R> {
         };
         let mut limit = limit.max(1024);
         let mut reductions = 0;
-        let mut budget = super::transport::RetryBudget::default();
+        let mut budget = super::transport::RetryBudget::new(&self.settings);
         let start = Instant::now();
         let mut rejected = None;
         let mut segments = loop {

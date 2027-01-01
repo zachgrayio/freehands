@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::time::{Duration, SystemTime};
 use tokio::time::Instant;
 
-const MAX_RETRIES: u8 = 2;
+const MAX_REJECTIONS: u8 = 2;
 const WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug)]
@@ -75,14 +75,25 @@ impl Transient {
     }
 }
 
-#[derive(Default)]
 pub(in crate::agent) struct RetryBudget {
-    connects: u8,
+    connects: u32,
+    limit: u32,
+    delay: Duration,
     rejections: u8,
     started: Option<Instant>,
 }
 
 impl RetryBudget {
+    pub(in crate::agent) fn new(settings: &super::Settings) -> Self {
+        Self {
+            connects: 0,
+            limit: settings.model_retries,
+            delay: settings.model_retry_delay,
+            rejections: 0,
+            started: None,
+        }
+    }
+
     pub(in crate::agent) async fn wait(
         &mut self,
         transport: &Transport,
@@ -95,45 +106,51 @@ impl RetryBudget {
         {
             return Ok(false);
         }
-        let (count, reason, after) = match transport.transient {
-            Some(Transient::StreamInterrupted) => (
-                &mut self.connects,
-                "Connection interrupted. Discarding partial response. Reconnecting".to_owned(),
-                None,
-            ),
-            Some(Transient::Connect) => (
-                &mut self.connects,
-                "Model connection failed. Retrying".to_owned(),
-                None,
-            ),
-            Some(Transient::Rejected { status, after }) if transport.rejected => (
-                &mut self.rejections,
-                format!("Model request rejected ({status}). Retrying"),
-                after,
-            ),
+        let (reason, count, limit, delay) = match transport.transient {
+            Some(kind @ (Transient::StreamInterrupted | Transient::Connect)) => {
+                if self.connects >= self.limit {
+                    return Ok(false);
+                }
+                self.connects += 1;
+                let reason = if matches!(kind, Transient::StreamInterrupted) {
+                    "Connection interrupted. Discarding partial response. Reconnecting"
+                } else {
+                    "Model connection failed. Retrying"
+                };
+                (reason.to_owned(), self.connects, self.limit, self.delay)
+            }
+            // Keep server-directed throttling independent of reconnects. Never
+            // shift by an unbounded connection count or shorten Retry-After.
+            Some(Transient::Rejected { status, after }) if transport.rejected => {
+                if self.rejections >= MAX_REJECTIONS {
+                    return Ok(false);
+                }
+                let start = *self.started.get_or_insert_with(Instant::now);
+                let base = 500u64 << self.rejections;
+                let delay = Duration::from_millis(fastrand::u64(base / 2..=base))
+                    .max(after.unwrap_or_default());
+                if start.elapsed().saturating_add(delay) > WINDOW {
+                    return Ok(false);
+                }
+                self.rejections += 1;
+                (
+                    format!("Model request rejected ({status}). Retrying"),
+                    u32::from(self.rejections),
+                    u32::from(MAX_REJECTIONS),
+                    delay,
+                )
+            }
             _ => return Ok(false),
         };
-        if *count >= MAX_RETRIES {
-            return Ok(false);
-        }
-        let start = *self.started.get_or_insert_with(Instant::now);
-        let base = 500u64 << *count;
-        let delay =
-            Duration::from_millis(fastrand::u64(base / 2..=base)).max(after.unwrap_or_default());
-        if start.elapsed().saturating_add(delay) > WINDOW {
-            return Ok(false);
-        }
-        *count += 1;
         c.emit(Event::Retry(format!(
-            "{reason} in {:.2}s ({}/{MAX_RETRIES}).",
-            delay.as_secs_f64(),
-            *count
+            "{reason} in {}s ({count}/{limit}).",
+            delay.as_secs_f64()
         )))
         .await;
         tokio::select! {
             biased;
             _ = c.cancel.cancelled() => anyhow::bail!("Interrupted"),
-            _ = tokio::time::sleep(delay) => Ok(start.elapsed() <= WINDOW),
+            _ = tokio::time::sleep(delay) => Ok(!transport.rejected || self.started.is_none_or(|start| start.elapsed() <= WINDOW)),
         }
     }
 }
@@ -164,11 +181,46 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn connection_backoff_survives_the_rejection_window_and_stops_at_limit() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let settings = super::super::Settings::new(
+            home.path().into(),
+            crate::auth::BASE.into(),
+            crate::auth::Auth::Api,
+            None,
+        )?;
+        let mut budget = RetryBudget::new(&settings);
+        let mut t = Transport::default();
+        let (c, mut events) = Control::new();
+        let start = Instant::now();
+        for i in 1..=100 {
+            t.transient = Some(if i % 2 == 0 {
+                Transient::Connect
+            } else {
+                Transient::StreamInterrupted
+            });
+            assert!(budget.wait(&t, &c).await?);
+            assert!(
+                matches!(events.try_recv(), Ok(Event::Retry(s)) if s.contains(&format!("5s ({i}/100)")))
+            );
+        }
+        assert_eq!(start.elapsed(), Duration::from_secs(500));
+        assert!(!budget.wait(&t, &c).await?);
+        budget.connects = 0;
+        budget.limit = 0;
+        assert!(!budget.wait(&t, &c).await?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn retry_budgets_are_separate_and_wait_is_interruptible() -> Result<()> {
         let mut budget = RetryBudget {
-            connects: MAX_RETRIES,
-            ..Default::default()
+            connects: 100,
+            limit: 100,
+            delay: Duration::from_secs(5),
+            rejections: 0,
+            started: None,
         };
         let mut t = Transport {
             transient: Some(Transient::Connect),
