@@ -3,6 +3,7 @@ mod fold;
 mod images;
 mod links;
 mod local;
+mod math;
 mod mermaid;
 mod render;
 mod search;
