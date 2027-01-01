@@ -7,6 +7,15 @@ use crate::atomic;
 use std::path::Path;
 
 use super::*;
+// Session recovery operates on persisted Responses items, independent of
+// how the composer represents image positions in a draft.
+fn image_message(label: &str) -> Value {
+    json!({"type":"message", "role":"user", "content":[
+        {"type":"input_text", "text":label},
+        {"type":"input_image", "image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
+    ]})
+}
+
 fn local(home: &Path) -> Session {
     Session::open(home, home, Mode::Local, "model".into(), "low".into(), None)
         .expect("open local test session")
@@ -291,7 +300,7 @@ async fn appended_image_keeps_reasoning_prefix_and_resume_rollback() -> Result<(
     let user = message("user", "inspect");
     s.push(user.clone());
     s.save().await?;
-    let image = user_message("IMG-1".into(), vec!["data:image/png;base64,abc".into()]);
+    let image = image_message("IMG-1");
     let path = s.dir.join("transcript.json");
     s.accept(
         "resp",
@@ -395,4 +404,24 @@ async fn tool_cache_is_transient_and_bounded() -> Result<()> {
     assert!(s.transcript.cache.is_none());
     assert!(s.edits().await?.is_none());
     Ok(())
+}
+
+#[test]
+fn pasted_images_keep_surrounding_unicode_text() {
+    let text = "界[Image 2] vs [Image 1]?";
+    let item = user_message(
+        text.into(),
+        vec![
+            ("界[Image 2]".len(), "b".into()),
+            (text.len() - 1, "a".into()),
+        ],
+    );
+    assert_eq!(
+        item["content"],
+        json!([
+            {"type":"input_text","text":"界[Image 2]"}, {"type":"input_image","image_url":"b"},
+            {"type":"input_text","text":" vs [Image 1]"}, {"type":"input_image","image_url":"a"},
+            {"type":"input_text","text":"?"}
+        ])
+    );
 }

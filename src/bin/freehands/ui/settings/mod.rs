@@ -62,14 +62,7 @@ enum Completion {
 
 fn save(home: &Path, original: &Value, draft: &Value) -> Result<Appearance> {
     let appearance = schema::validate(draft, &ToolMode::installed(home))?;
-    let _guard = freehands::lock(&home.join("config.lock"))?;
-    ensure!(
-        freehands::config(home)? == *original,
-        "Config changed on disk. Cancel and reopen before applying."
-    );
-    if original != draft {
-        freehands::atomic(&home.join("config.json"), draft)?;
-    }
+    freehands::replace_config(home, original, draft)?;
     Ok(appearance)
 }
 

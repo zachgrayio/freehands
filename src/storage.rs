@@ -143,6 +143,19 @@ fn lock_release_does_not_wait_for_duplicate_descriptor() -> Result<()> {
     Ok(())
 }
 
+/// Save a settings draft only if the configuration still matches the one opened.
+pub fn replace_config(home: &Path, original: &Value, draft: &Value) -> Result<()> {
+    let _guard = LockGuard(lock(&home.join("config.lock"))?);
+    anyhow::ensure!(
+        config(home)? == *original,
+        "Config changed on disk. Cancel and reopen before applying."
+    );
+    if original != draft {
+        atomic(&home.join("config.json"), draft)?;
+    }
+    Ok(())
+}
+
 /// Atomically update `$FREEHANDS_HOME/config.json` under `config.lock`.
 pub fn configure(home: &Path, update: impl FnOnce(&mut Value)) -> Result<()> {
     let _guard = LockGuard(lock(&home.join("config.lock"))?);

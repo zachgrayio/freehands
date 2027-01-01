@@ -153,16 +153,26 @@ pub fn message(role: &str, text: impl Into<String>) -> Value {
     item["content"][0]["text"] = Value::String(text.into());
     item
 }
-pub(crate) fn user_message(text: String, images: Vec<String>) -> Value {
-    let mut input = message("user", text);
-    let parts = input["content"]
-        .as_array_mut()
-        .expect("message content array");
-    parts.extend(images.into_iter().map(|url| {
+pub(crate) fn user_message(text: String, images: Vec<(usize, String)>) -> Value {
+    if images.is_empty() {
+        return message("user", text);
+    }
+    let mut parts = Vec::with_capacity(2 * images.len() + 1);
+    let mut start = 0;
+    for (end, url) in images {
+        if end > start || parts.is_empty() {
+            parts.push(json!({"type":"input_text", "text": &text[start..end]}));
+        }
+        start = end;
         let mut part = json!({"type":"input_image"});
         part["image_url"] = Value::String(url);
-        part
-    }));
+        parts.push(part);
+    }
+    if start < text.len() {
+        parts.push(json!({"type":"input_text", "text": &text[start..]}));
+    }
+    let mut input = json!({"type":"message", "role":"user"});
+    input["content"] = Value::Array(parts);
     input
 }
 /// Construct an OpenAI Responses `function_call_output` item for `id`.
