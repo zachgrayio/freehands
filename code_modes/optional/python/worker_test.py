@@ -2,7 +2,6 @@
 
 import json
 import os
-import os
 import shutil
 import struct
 import subprocess
@@ -54,13 +53,13 @@ class Worker(unittest.TestCase):
         errors = self.errors.open("wb")
         self.addCleanup(errors.close)
         env = os.environ.copy()
+        env["FREEHANDS_FS_ACTIVITY"] = "1"
         if sys.platform == "win32":
             env.pop("PROCESSOR_ARCHITECTURE", None)
             env.pop("PROCESSOR_ARCHITEW6432", None)
         self.child = subprocess.Popen(
             [sys.executable, *args],
             cwd=self.root,
-            env={**os.environ, "FREEHANDS_FS_ACTIVITY": "1"},
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
