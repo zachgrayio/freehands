@@ -123,11 +123,28 @@ impl Ui {
                 viewer.feed.paint_images(f, p, graphics);
             } else {
                 self.feed.paint_images(f, p, graphics);
+                self.paint_photos(f, graphics);
             }
         })
     }
+    fn paint_photos(&mut self, f: &mut Frame, graphics: &mut crate::ui::host::Graphics) {
+        for photo in &mut self.prompt.photos {
+            if let Some(area) = photo.area.take()
+                && area
+                    .positions()
+                    .all(|pos| f.buffer_mut()[pos].symbol() == " ")
+            {
+                photo
+                    .preview
+                    .paint(&self.feed, f, self.theme.palette(), graphics, area);
+            }
+        }
+    }
     pub(super) fn render(&mut self, f: &mut Frame, busy: Option<Activity<'_>>) {
         self.composer.begin_frame();
+        for photo in &mut self.prompt.photos {
+            photo.area = None;
+        }
         let p = self.theme.palette();
         if self.preferences.active() {
             self.preferences.draw(f.buffer_mut(), p);

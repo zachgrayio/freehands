@@ -1,6 +1,6 @@
 //! Convert journal entries and incremental Markdown into display rows.
 mod fold;
-mod images;
+pub(super) mod images;
 mod links;
 mod local;
 mod math;

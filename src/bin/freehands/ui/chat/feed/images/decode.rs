@@ -21,6 +21,7 @@ type RasterCache = Arc<OnceLock<Option<Arc<DynamicImage>>>>;
 pub(super) enum Source {
     File(Arc<Path>, Arc<str>, Option<RasterCache>),
     Svg(Arc<str>),
+    Thumbnail(Arc<DynamicImage>),
 }
 
 pub(super) struct Plan {
@@ -183,6 +184,10 @@ impl Source {
         }
         match self {
             Self::Svg(source) => svg::render_view(source, size, view),
+            Self::Thumbnail(pic) => Some((
+                pic.thumbnail(u32::from(size.width), u32::from(size.height)),
+                super::ViewMetrics::default(),
+            )),
             Self::File(root, name, cache) => {
                 let is_svg = name.to_ascii_lowercase().ends_with(".svg");
                 if is_svg {
