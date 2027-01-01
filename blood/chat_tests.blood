@@ -454,3 +454,13 @@ test "branch watch tolerates drained queues and overflow but rejects lost roots 
         assert !branch_watch_live(data[0..16])
     }
 }
+
+test "Ask status leaves the column after F4 search for the model" {
+    let s = raster_chat()
+    s.frame.width = 100
+    s.model = "current-model"
+    let app = tui.TestApp.new<TurnEvent>(100,2)
+    let t = appearance(s.theme,.Truecolor)
+    let _ = app.draw { mut v => draw_status(mut s,t,mut v,false,false) }
+    assert app.contains("F4 search  current-model") && !app.contains("Alt+↓ input")
+}
