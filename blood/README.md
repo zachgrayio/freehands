@@ -15,6 +15,21 @@ bazel run -c opt //tools/distribution:package -- --check
 
 Use `--home DIR` for an isolated profile when comparing against the Rust reference. On Linux, native desktop builds require development packages for XCB, Wayland, xkbcommon, Fontconfig and FreeType, plus the HarfBuzz runtime and a Vulkan driver; Bazel supplies `wgpu-native` and HarfBuzz headers.
 
+### Release builds
+
+`bazel build -c opt //blood:host` builds just the application. The packaged notebook
+(`//blood:worker`) and the host are separate actions that share `//blood:compiler`.
+In both configurations the build-time compiler uses `--release --opt 1` to balance
+bootstrap cost against compile speed. This does not change its outputs: the host and
+notebook still use `--dev` for development and full `--release` for distribution.
+LLVM builds let Blood choose parallelism from available CPUs and memory; development
+host and notebook builds and tests keep the four-job limit.
+
+To measure a source change, add `--profile=blood.json.gz` to the build and open
+the trace in Perfetto. Check whether the compiler or worker was rebuilt before
+attributing the whole critical path to `//blood:host`. The host action
+includes loading, checking, parallel LLVM compilation and linking, not just the link.
+
 ## Architecture & ergonomics
 
 - **Single-language host + stdlib packages:** `MODULE.bazel` pins a Blood compiler fork and release seed. The host, TUI, desktop shell, session storage, Git object reader/writer, `bgrep` search engine and Blood code-mode REPL all build from one toolchain without Cargo crate sprawl (~43.1k physical lines vs ~72.7k in Rust `src/` + `gui/`).

@@ -7,6 +7,15 @@ def executable_name(name):
         "//conditions:default": name,
     })
 
+# Release actions run a parallel compiler and a pool of Clang children. Don't
+# schedule them like single-core, 250 MB actions alongside the other workers.
+def _host_resources(_os, _inputs):
+    return {"cpu": 8, "memory": 4096}
+
+def _compiler_resources(_os, _inputs):
+    # The REPL also compiles most of the compiler itself.
+    return {"cpu": 8, "memory": 12288}
+
 def _build(ctx):
     out = ctx.actions.declare_file(ctx.attr.out)
     standalone = ctx.attr.mode == "tool"
@@ -26,6 +35,11 @@ def _build(ctx):
         inputs = depset(inputs + ctx.files.native_libs + ctx.files.link_tools + ctx.files.crt),
         arguments = [args],
         outputs = [out],
+        resource_set = {
+            "--release": _host_resources,
+            "compiler": _compiler_resources,
+            "worker-release": _compiler_resources,
+        }.get(ctx.attr.mode),
         mnemonic = "BloodBuild",
         progress_message = "Building %{label} with Blood",
         use_default_shell_env = True,
