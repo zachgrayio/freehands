@@ -54,7 +54,7 @@ let read path = In_channel.with_open_bin path (fun input ->
 let write path text =
   check_text_size (String.length text);
   Out_channel.with_open_bin path (fun out -> output_string out text);
-  notebook_written path
+  notebook_written path text
 let read_lines ~start ~count path =
   if start < 1 || count < 0 then invalid_arg "read_lines: start >= 1 and count >= 0";
   In_channel.with_open_bin path (fun input ->

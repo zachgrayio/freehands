@@ -50,6 +50,7 @@ struct Job {
 }
 
 struct Completed {
+    writes: freehands_code_mode::WriteLog,
     job: Job,
     out: String,
     code: i32,
@@ -271,7 +272,7 @@ impl<R: shell::Runner> Agent<R> {
                 }
             };
             let run = self.transport.during_tools(run);
-            let done = match live.as_deref_mut() {
+            let mut done = match live.as_deref_mut() {
                 Some(w) => w.during(run, c, commands, scope).await,
                 None => run.await,
             };
@@ -293,7 +294,13 @@ impl<R: shell::Runner> Agent<R> {
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
-                Some(w) => w.verify(c, true, scope).await,
+                Some(w) => {
+                    let writes = match done.as_mut_slice() {
+                        [one] if commands == 1 => std::mem::take(&mut one.writes),
+                        _ => Default::default(),
+                    };
+                    w.verify(c, true, scope, writes).await
+                }
                 None => None,
             };
             let (mut diff, observation) = verified.unzip();
@@ -449,7 +456,7 @@ async fn run_wave(
                 .await
                 .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
             let duration_s = start.elapsed().as_secs_f32();
-            let writes = activity.map(|root| (root, tracking.take_writes()));
+            let writes = tracking.take_writes();
             let processes = tracking.finish(s).await;
             let summary = format!("{title} · exit {code} · {duration_s:.1}s");
             if c.has_display() {
@@ -462,12 +469,13 @@ async fn run_wave(
                 })
                 .await;
             }
-            if let Some((root, writes)) = writes.filter(|(_, w)| !w.empty()) {
-                super::activity::helper(s, c, root, &job.path, args.tool(), writes).await;
+            if let Some(root) = activity.filter(|_| !writes.empty()) {
+                super::activity::helper(s, c, root, &job.path, args.tool(), writes.clone()).await;
             }
             (
                 i,
                 Some(Completed {
+                    writes,
                     job,
                     out,
                     code,
@@ -497,6 +505,7 @@ async fn record(
         code,
         duration_s,
         summary,
+        ..
     } in done
     {
         let edits = edits.take();

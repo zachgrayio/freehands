@@ -1,6 +1,7 @@
-//! Observe explicit ignored file targets without staging them. Only local chat can opt into text capture.
+//! Observe explicit ignored file targets without staging them. Only live chat consumes confirmed helper edits.
 use super::{Snapshots, Turn, restore};
 use crate::peer::paths::Paths;
+use freehands_code_mode::WriteLog;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -27,7 +28,24 @@ fn stamp(repo: &Snapshots, name: &str) -> Option<Stamp> {
 }
 
 #[derive(Default)]
-pub(crate) struct IgnoredTargets(BTreeMap<String, Image>);
+pub(crate) struct IgnoredTargets {
+    files: BTreeMap<String, Image>,
+    writes: WriteLog,
+}
+
+// These common private names should not be automatically displayed, even
+// for a direct write. This is a precaution, not general secret detection.
+fn sensitive(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+        || matches!(
+            name.as_str(),
+            "id_rsa" | "id_ed25519" | ".netrc" | ".npmrc" | "credentials" | "credentials.json"
+        )
+}
 
 const FILE_LIMIT: u64 = 256 << 10;
 const TURN_LIMIT: u64 = 4 << 20;
@@ -113,7 +131,7 @@ impl Snapshots {
 
 impl Turn {
     fn capture(&self, name: &str, state: Stamp) -> Option<Arc<str>> {
-        if !self.repo.preview_ignored {
+        if !self.repo.preview_ignored || sensitive(name) {
             return None;
         }
         let Stamp::File(size, _) = state else {
@@ -129,7 +147,12 @@ impl Turn {
             history.bytes += size;
         }
         let bytes = crate::workspace::read_file(&self.repo.root, Path::new(name), size)?;
-        if bytes.len() as u64 != size || bytes.contains(&0) || stamp(&self.repo, name)? != state {
+        if bytes.len() as u64 != size
+            || bytes
+                .iter()
+                .any(|b| matches!(b, 0..=8 | 11..=12 | 14..=31 | 127))
+            || stamp(&self.repo, name)? != state
+        {
             return None;
         }
         Some(Arc::from(std::str::from_utf8(&bytes).ok()?))
@@ -186,10 +209,13 @@ impl Turn {
                 && let Some(value) = stamp(&self.repo, name)
                 && db.status_should_ignore(path).unwrap_or(false)
             {
-                targets.0.entry(name.to_owned()).or_insert_with(|| Image {
-                    stamp: value,
-                    text: self.capture(name, value),
-                });
+                targets
+                    .files
+                    .entry(name.to_owned())
+                    .or_insert_with(|| Image {
+                        stamp: value,
+                        text: self.capture(name, value),
+                    });
             }
         }
         targets
@@ -197,15 +223,38 @@ impl Turn {
 }
 
 impl IgnoredTargets {
+    pub(crate) fn with_writes(mut self, writes: WriteLog) -> Self {
+        self.writes = writes;
+        self
+    }
+
     pub(super) fn changed(self, turn: &Turn) -> BTreeMap<String, Change> {
-        self.0
+        let writes = self.writes;
+        // Only inspect paths already validated and captured before the cell.
+        // Reports are hints, never filesystem inputs or evidence for Undo.
+        self.files
             .into_iter()
-            .filter_map(|(name, before)| {
+            .filter_map(|(name, mut before)| {
                 let state = stamp(&turn.repo, &name)?;
-                let text = before
-                    .text
-                    .as_ref()
-                    .and_then(|_| turn.capture(&name, state));
+                let path = turn.repo.root.join(&name);
+                let expected = (!writes.truncated
+                    && writes.paths.len() <= 32
+                    && writes.paths.len() == writes.fingerprints.len())
+                .then(|| writes.paths.iter().rposition(|p| Path::new(p) == path))
+                .flatten()
+                .map(|i| &writes.fingerprints[i]);
+                let text = expected
+                    .filter(|hash| {
+                        !hash.is_empty() && before.text.is_some() && state != Stamp::Missing
+                    })
+                    .and_then(|hash| {
+                        turn.capture(&name, state)
+                            .filter(|s| WriteLog::fingerprint(s.as_bytes()) == *hash)
+                    });
+                if text.is_none() {
+                    // Unconfirmed changes break the chain for the turn summary.
+                    before.text = None;
+                }
                 if state == before.stamp
                     && !matches!((&before.text, &text), (Some(a), Some(b)) if a != b)
                 {
@@ -240,8 +289,6 @@ impl super::Diff {
             {
                 let status = if change.before.stamp == Stamp::Missing {
                     'A'
-                } else if change.deleted() {
-                    'D'
                 } else {
                     'M'
                 };

@@ -28,7 +28,7 @@
 #ifndef _WIN32
 extern "C" bool fh_drain();
 #endif
-extern "C" bool fh_writes(void *, void (*)(void *, const unsigned char *, size_t));
+extern "C" bool fh_writes(void *, void (*)(void *, const unsigned char *, size_t, const unsigned char *, size_t));
 extern "C" bool fh_call(unsigned, const void *, size_t, int, int, void *,
                         void (*)(void *, int, const char *, size_t));
 
@@ -409,12 +409,16 @@ int main(int, char **argv) {
       if (!inspected && !*status) bindings.record(*interp);
       Object done{{"type", "completed"}, {"status", *status},
                   {"bindings", bindings.snapshot()}};
-      json::Array paths;
-      const bool truncated = fh_writes(&paths, [](void *out, const unsigned char *p, size_t n) {
-        static_cast<json::Array *>(out)->emplace_back(std::string(reinterpret_cast<const char *>(p), n));
+      struct Writes { json::Array paths, fingerprints; } writes;
+      const bool truncated = fh_writes(&writes, [](void *out, const unsigned char *p, size_t n,
+                                                   const unsigned char *hash, size_t len) {
+        auto &log = *static_cast<Writes *>(out);
+        log.paths.emplace_back(std::string(reinterpret_cast<const char *>(p), n));
+        log.fingerprints.emplace_back(std::string(reinterpret_cast<const char *>(hash), len));
       });
-      if (!paths.empty() || truncated) {
-        done["writes"] = Object{{"paths", std::move(paths)}, {"truncated", truncated}};
+      if (!writes.paths.empty() || truncated) {
+        done["writes"] = Object{{"paths", std::move(writes.paths)},
+                                {"fingerprints", std::move(writes.fingerprints)}, {"truncated", truncated}};
       }
       if (!sendFrame(out, std::move(done)))
         return 1;

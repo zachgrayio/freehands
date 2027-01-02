@@ -16,6 +16,8 @@ freehands
 
 `FREEHANDS_WATCH_DIRS` is optional. Use absolute directories, not globs. Unset `FREEHANDS_FS_ACTIVITY` or set it to `0` before starting Freehands to turn this off. It is off by default.
 
+This switch controls outside-workspace monitoring and journal recording, not [local ignored-file previews](peering.md#checkpoints-undo-and-lifecycle). Notebook workers also return a bounded, ephemeral path and content fingerprint report for live previews when auditing is off. Fingerprints are never journaled and are not proof of authorship.
+
 ## Search this session
 
 Enter **`/audit`** in chat or select the desktop **Audit** tab, including during a turn or after resuming the session. The inspector reads the local event journal, not the destinations. Opening it never turns monitoring on or reconstructs earlier unrecorded writes.

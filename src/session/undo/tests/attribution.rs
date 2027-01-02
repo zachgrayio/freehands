@@ -14,6 +14,16 @@ impl Project {
         peer.save().await?;
         Ok(peer)
     }
+    fn writes(&self, edits: &[(&str, &[u8])]) -> freehands_code_mode::WriteLog {
+        let mut log = freehands_code_mode::WriteLog::default();
+        for (name, data) in edits {
+            log.paths
+                .push(self.path(name).to_string_lossy().into_owned());
+            log.fingerprints
+                .push(freehands_code_mode::WriteLog::fingerprint(data));
+        }
+        log
+    }
     async fn coordinated(&self) -> Result<Turn> {
         self.repo.clone().checkpoint_for("edit", true).await
     }
@@ -500,6 +510,7 @@ async fn ignored_previews_are_local_only_and_span_contiguous_edits() -> Result<(
     for value in ["middle", "private final"] {
         let before = t.boundary().await?;
         let watch = t.ignored_targets(&declared);
+        let watch = watch.with_writes(p.writes(&[("local.tmp", value.as_bytes())]));
         p.write("local.tmp", value);
         let (inline, _) = t
             .verify_targets(&before, true, Some(&declared), watch)
@@ -537,6 +548,11 @@ async fn ignored_preview_skips_binary_oversize_and_unobserved_changes() -> Resul
     let before = t.boundary().await?;
     let watch = t.ignored_targets(&declared);
     p.write("local.tmp", "one");
+    let watch = watch.with_writes(p.writes(&[
+        ("local.tmp", b"one"),
+        ("binary.tmp", b"a\0b"),
+        ("big.tmp", &vec![b'x'; (256 << 10) + 1]),
+    ]));
     p.write("binary.tmp", b"a\0b");
     p.write("big.tmp", vec![b'x'; (256 << 10) + 1]);
     let (mut d, _) = t
@@ -551,11 +567,12 @@ async fn ignored_preview_skips_binary_oversize_and_unobserved_changes() -> Resul
     p.write("local.tmp", "outside");
     let before = t.boundary().await?;
     let watch = t.ignored_targets(&declared);
-    fs::remove_file(p.path("local.tmp"))?;
+    p.write("local.tmp", "two");
+    let watch = watch.with_writes(p.writes(&[("local.tmp", b"two")]));
     let (d, _) = t
         .verify_targets(&before, false, Some(&declared), watch)
         .await?;
-    assert_eq!(d.text.as_str(), "Ignored: local.tmp · Deleted · 7 B\n");
+    assert_eq!(d.text.as_str(), "Ignored: local.tmp · Modified · -4 B\n");
     assert!(!d.ignored_previews.is_empty());
     assert!(t.finish().await?.ignored_previews.is_empty());
     Ok(())
@@ -578,7 +595,9 @@ async fn ignored_preview_budget_counts_both_sides_across_commands() -> Result<()
     for i in 0..9 {
         let before = t.boundary().await?;
         let watch = t.ignored_targets(&declared);
-        p.write(file, vec![b'b' + i; if i == 8 { 1 } else { 256 << 10 }]);
+        let data = vec![b'b' + i; if i == 8 { 1 } else { 256 << 10 }];
+        p.write(file, &data);
+        let watch = watch.with_writes(p.writes(&[(file, &data)]));
         let (d, _) = t
             .verify_targets(&before, false, Some(&declared), watch)
             .await?;
@@ -665,7 +684,7 @@ async fn mixed_undo_rechecks_peers_and_reverses_multiple_local_intervals() -> Re
 }
 
 #[tokio::test]
-async fn ignored_build_outputs_carry_private_file_status_only_for_declared_edits() -> Result<()> {
+async fn ignored_previews_require_declared_direct_writes_matching_the_final_text() -> Result<()> {
     let p = Project::new()?;
     p.write(".gitignore", "/target/\n");
     fs::create_dir(p.path("target"))?;
@@ -681,12 +700,29 @@ async fn ignored_build_outputs_carry_private_file_status_only_for_declared_edits
         "target/report".into(),
         "target/deleted".into(),
         "target/modified".into(),
+        "target/build.txt".into(),
+        "target/overwritten".into(),
+        "target/.env.local".into(),
+        "target/control".into(),
     ];
     let before = t.boundary().await?;
     let watch = t.ignored_targets(&declared);
     p.write("target/report", "private report\n");
     p.write("target/modified", "private new\n");
     p.write("target/incidental", "unrelated\n");
+    p.write("target/build.txt", "build log");
+    p.write("target/overwritten", "built");
+    p.write("target/.env.local", "token");
+    p.write("target/control", b"a\x01b");
+    let watch = watch.with_writes(p.writes(&[
+        ("target/report", b"intermediate"),
+        ("target/report", b"private report\n"),
+        ("target/modified", b"private new\n"),
+        ("target/incidental", b"unrelated\n"),
+        ("target/overwritten", b"draft"),
+        ("target/.env.local", b"token"),
+        ("target/control", b"a\x01b"),
+    ]));
     fs::remove_file(p.path("target/deleted"))?;
     let (inline, _) = t
         .verify_targets(&before, false, Some(&declared), watch)
@@ -700,10 +736,7 @@ async fn ignored_build_outputs_carry_private_file_status_only_for_declared_edits
             .into_files()
             .map(|(_, f)| f.label)
             .collect();
-        assert_eq!(
-            files,
-            ["D target/deleted", "M target/modified", "A target/report"]
-        );
+        assert_eq!(files, ["M target/modified", "A target/report"]);
     }
     Ok(())
 }

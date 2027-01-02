@@ -29,9 +29,7 @@ async fn run_turn(
     mut control: Control,
 ) -> Result<CompletedTurn> {
     // Only tool execution needs to wait for the before image.
-    let previews = freehands::config(&agent.settings.home)
-        .is_ok_and(|cfg| cfg["preview_ignored_edits"] == true);
-    let repo = Snapshots::new(&agent.session).map(|repo| repo.with_ignored_previews(previews));
+    let repo = Snapshots::new(&agent.session).map(|repo| repo.with_ignored_previews(true));
     let start = control.checkpoint(repo, &text);
     let (turn, result) = tokio::join!(start, agent.turn_with_pastes(text, pastes, &control));
     let changes = async {
