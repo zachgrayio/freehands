@@ -1,0 +1,467 @@
+namespace freehands
+
+test "slash expansion keeps built-ins local and arguments literal" {
+    let commands: Map<str, str> = Map.new()
+    commands.put("quit", "not a model prompt")
+    commands.put("plan", "Read $$ARGUMENTS then discuss $$ARGUMENTS")
+    assert expand_prompt(commands, "/quit") is .None
+    assert expand_prompt(commands, "/unknown arg") is .None
+    assert expand_prompt(commands, "/plan /quit") == .Some("Read /quit then discuss /quit")
+    assert expand_prompt(commands, "/plan $$ARGUMENTS") == commands.get_cloned_str("plan")
+    assert expand_prompt(commands, "plain text") == .Some("plain text")
+}
+
+test "interruption restores pending turns before the edited multiline draft" {
+    let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+    s.followups.push_back("first")
+    s.followups.push_back("second")
+    s.draft.set_text("part\nnext  ")
+    restore_followups(mut s)
+    assert s.draft.text() == "first\nsecond\npart\nnext"
+    assert s.followups.is_empty()
+    assert s.draft.caret() == s.draft.text().len()
+    assert s.draft.undo_len() == 0
+}
+
+test "composer moves and deletes by grapheme, not scalar or byte" {
+    let editor = tui.TextInputState.multiline()
+    editor.set_text("left e\u{301}右")
+    let _ = editor.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT })
+    let _ = editor.handle_key(tui.KeyEvent { code: terminal.KEY_BACKSPACE })
+    assert editor.text() == "left 右"
+    assert editor.paste("here ")
+    assert editor.text() == "left here 右"
+}
+
+test "notebook switch preserves bare flag and allows classic chat only for interactive sessions" {
+    assert parse(["--notebook", "tui"])?.exec.notebook == .Some(true)
+    assert parse(["tui", "--notebook=false"])?.exec.notebook == .Some(false)
+    assert parse(["--notebook=true"])?.command == .Tui
+    assert parse(["tui"])?.exec.notebook is .None
+    assert (try parse(["--notebook=false", "exec", "task"])) is .Err
+    assert (try parse(["acp", "--notebook"])) is .Err
+    assert (try parse(["tui", "--notebook", "false"])) is .Err
+}
+
+priv fn feed_click(mut f: ChatFeed, row: u64) -> bool {
+    feed_input(mut f, .Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 3, row: row.to_u32(), mods: 0, sub_x: 128, sub_y: 128 })
+}
+
+priv fn feed_snapshot(mut f: ChatFeed, notebook: bool) -> str {
+    let rows: Vec<str> = []
+    feed_layout(mut f, notebook, 90, mut rows)
+    let _ = feed_viewport(mut f, rows.len(), 38)
+    std.text.join(rows, "\n")
+}
+
+test "notebook auto interleaves in submission order and keeps classic folds" {
+    let f = ChatFeed {}
+    for lang in ["sql", "javascript", "bash"] { feed_start(mut f, lang, lang, "Check $lang", "same command") }
+    feed_complete(mut f, "javascript", "Check javascript · exit 0 · 0.1s", "javascript result\n[inspect 0]", .None)
+    feed_complete(mut f, "bash", "Check bash · exit 0 · 0.1s", "bash result\n[eval 0]", .None)
+    feed_complete(mut f, "sql", "Check sql · exit 0 · 0.1s", "sql result\n[cell 0]", .Some(Completed { status: 0, depth: .Some(1) }))
+    feed_finish(mut f)
+    let closed = feed_snapshot(mut f, true)
+    assert closed.contains("▸ sql [1]") && closed.contains("isolated") && !closed.contains("Tasks")
+    let header = cell_header(f.cells[0], "▸", 90)
+    assert header.text.ends_with("0.1s") && header.spans[header.spans.len()-1].ink.tone == .Comment
+    assert !closed.contains("same command") && !closed.contains("sql result")
+    for i in 0..3 { let row = f.hits[i].row; assert feed_click(mut f, row) }
+    let opened = feed_snapshot(mut f, true)
+    assert opened.find("sql result")? < opened.find("javascript result")?
+    assert !opened.contains("[cell") && !opened.contains("[inspect")
+    assert feed_snapshot(mut f, false) == " │  ▸ Tasks (3)"
+    assert feed_click(mut f, 0)
+    assert feed_snapshot(mut f, false).contains("▸ same command")
+    assert feed_snapshot(mut f, true) == opened
+}
+
+test "only a final numeric provider marker is hidden; direct cells never belong to model tasks" {
+    let (body, inspect) = cell_body("first\n[cell 0]\n[inspect -1]")
+    assert body == "first\n[cell 0]" && inspect
+    for text in ["info\n[Timeout; notebook reset]", "x\n[cell oops]", "x\n[cell 2147483648]", "[cell 1]", "x\n[exit 1]"] {
+        let (result, isolated) = cell_body(text)
+        assert result == text && !isolated
+    }
+    let f = ChatFeed {}
+    feed_start(mut f, "prev", "SQL", "check", "select 1")
+    feed_complete(mut f, "prev", "check", "1", .None)
+    feed_start(mut f, "", "SQL", "User REPL · exit 0 · 0.1s", "select 42")
+    feed_complete(mut f, "", "User REPL · exit 0 · 0.1s", "42", .None)
+    assert feed_snapshot(mut f, false).contains("▸ Tasks (1)")
+    assert feed_snapshot(mut f, true).contains("select 42")
+    assert f.cells[1].group is .None && f.cells[1].label == "You"
+}
+
+
+test "notebook split restores preferred width after snap and narrow overlay" {
+    let d = ChatDock {}
+    let f = ChatFeed {}
+    assert dock_layout(mut d, true, 120, 32) == 90 && d.pane == 29
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 90, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_DRAG, 0, 85, 16)
+    assert dock_layout(mut d, true, 120, 32) == 85
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 85, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 85, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_DRAG, 0, 118, 16)
+    assert dock_layout(mut d, true, 120, 32) == 120 && d.pane == 0
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 118, 16)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_PRESS, 0, 118, 15)
+    assert dock_pointer(mut d, mut f, terminal.MOUSE_RELEASE, 0, 118, 15)
+    assert dock_layout(mut d, true, 120, 32) == 85
+    assert dock_layout(mut d, true, 68, 32) == 68 && d.pane == 0
+    dock_toggle(mut d)
+    assert dock_layout(mut d, true, 68, 32) == 68 && d.pane == 34
+    assert dock_layout(mut d, true, 120, 32) == 85 && !d.overlay
+}
+
+test "source and result have independent preview limits across reflow" {
+    let f = ChatFeed {}
+    let src = "source\n".repeat(12)
+    let data = "data\n".repeat(12)
+    feed_start(mut f, "r", "Bash", "Read data", "${src}last source")
+    feed_complete(mut f, "r", "Read data · exit 1 · 0.4s", "${data}last result\n[cell 1]", .None)
+    let closed = feed_snapshot(mut f, true)
+    assert closed.contains("0.4s") && !closed.contains("error")
+    let header = cell_header(f.cells[0], "▸", 90)
+    assert header.text.ends_with("0.4s") && header.spans[header.spans.len()-1].ink.tone == .Deletion
+    assert !closed.contains("Show all output") && !closed.contains("last result")
+    assert feed_click(mut f, 0)
+    let open = feed_snapshot(mut f, true)
+    assert open.contains("Show all code") && open.contains("Show all output")
+    let output = f.hits[2].row
+    assert feed_click(mut f, output)
+    let lines: Vec<str> = []
+    feed_layout(mut f, true, 70, mut lines)
+    let after = std.text.join(lines, "\n")
+    assert !after.contains("last source") && after.contains("last result")
+    let source = f.hits[1].row
+    assert feed_click(mut f, source)
+    let full = feed_snapshot(mut f, true)
+    assert full.contains("last source") && full.contains("last result")
+    for w in [2u64, 12, 26, 58, 88, 89, 120] {
+        lines.clear()
+        feed_layout(mut f, true, w, mut lines)
+        assert !lines.is_empty() && std.text.str_width(lines[0]) <= w
+    }
+}
+
+test "binding rows are grouped, sorted and filtered by name only" {
+    let rows: Vec<str> = []
+    let items: Vec<Vec<str>> = [["Types", "A", ""], ["Values", "north", "omega"], ["Values", "Alpha", "int = 1"]]
+    binding_rows(items, "", mut rows)
+    assert rows[0] == "  Values  2" && rows[1] == "  Alpha" && rows[3] == "  north" && rows[6] == "  Types  1"
+    rows.clear()
+    binding_rows(items, "a", mut rows)
+    assert rows[0] == "  Values  1" && rows[1] == "  Alpha" && !rows.contains("  north")
+}
+
+test "Auto settings reject duplicate, missing and recursive selections but startup reports partial availability" {
+    let entries: Vec<Registration> = [Registration { mode: plugin(MANIFEST, "demo")?, directory: "", pending: false, bundled: true }]
+    for ids in ["[]", "[\"demo\",\"demo\"]", "[\"auto\"]", "[\"demo\",\"missing\"]"] {
+        let cfg = std.json.Value.parse("{\"auto_providers\":$ids}")?
+        assert (try validate_preferences(cfg, entries)) is .Err
+    }
+    for ids in ["null", "[\"demo\"]"] {
+        validate_preferences(std.json.Value.parse("{\"auto_providers\":$ids}")?, entries)?
+    }
+    provide { std.sys.SystemEnv } {
+        let config = std.json.Value.parse(r#"{"auto_providers":["demo","missing"]}"#)?
+        let loose = route(ExecOptions { tool: "auto" }, config, entries)?
+        assert mode_label(loose).contains("Auto · 1/2") && loose.warnings[0].starts_with("missing:")
+        assert (try route(ExecOptions { tool: "auto" }, config, entries, true)) is .Err
+        assert (try route(ExecOptions { providers: .Some("demo,missing") }, config, entries)) is .Err
+    }
+}
+
+test "Auto reorder moves open drafts by provider, not index, and retires removed slots" {
+    provide { std.sys.SystemProcess, std.sys.MemFs } {
+        let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+        let books = notebooks()
+        defer close_books(move books)
+        std.sys.write_text("/retired", "[]")?
+        std.sys.write_text("/live", "[]")?
+        books.rows.files = [("bash", "/retired"), ("sql", "/live")]
+        for name in ["sql", "bash", "cpp"] {
+            let sheet = Sheet {}
+            sheet.editor.set_text(name.clone())
+            s.sheets.push(sheet)
+            books.slots.push_linear(.None)
+        }
+        s.worksheet = .Some(2)
+        s.selected_sheet = .Some(2)
+        reorder_books(mut books, mut s, ["sql", "bash", "cpp"], ["cpp", "sql", "ocaml"])
+        assert books.rows.files == [("sql", "/live")]
+        assert (try std.sys.Fs.stat("/retired")) is .Err && (try std.sys.Fs.stat("/live")) is .Ok
+        assert s.worksheet == .Some(0) && s.selected_sheet == .Some(0)
+        assert s.sheets[0].editor.text() == "cpp" && s.sheets[1].editor.text() == "sql" && s.sheets[2].editor.is_empty()
+        assert books.slots.len_linear() == 3 && books.notes.len() == 1 && books.notes[0].contains("providers: bash.")
+    }
+}
+
+test "settings refuse stale writes and reject invalid config before publication" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let original = config("/home")?
+        let draft = std.json.Value.parse(r#"{"theme":"paper"}"#)?
+        std.sys.write_text("/home/config.json", r#"{"theme":"dark"}"#)?
+        assert (try save_preferences("/home", original, draft)) is .Err
+        assert configured_theme(config("/home")?) == "dark"
+        for text in ["[]", r#"{"parallel_reads":0}"#, r#"{"theme":"unknown"}"#, r#"{"peer_claim_wait_ms":60001}"#,
+            r#"{"model_retries":10001}"#, r#"{"model_retry_delay_ms":0}"#,
+            r#"{"projects":{"/cwd":true}}"#, r#"{"mcp_servers":{"bad":{"command":"cmd","url":"http://localhost"}}}"#] {
+            assert (try validate_preferences(std.json.Value.parse(text)?, [])) is .Err
+        }
+    }
+}
+
+test "long checkout paths cannot hide the changing branch behind the provider" {
+    let s = Chat { cwd: "/tmp/目录/".repeat(18), folder: Project { trusted: .Some(false), root: "/work", git: true }, branch: "wt: feat/isolated" }
+    for pct in [0u64, 25] {
+        s.percent = pct
+        for n in [0u64, 12, 36, 90, 300] {
+            let line = chat_footer(s, n)
+            assert std.text.str_width(line) <= n
+            if n >= 36 { assert line.ends_with(" · wt: feat/isolated") }
+        }
+    }
+}
+
+test "cut requires a successful clipboard write, preserves whitespace and is undoable" {
+    let s = Chat { cwd: "/work", folder: Project { trusted: .Some(false), root: "/work", git: false } }
+    let draft = "  Héllo\n猫 and a blank line\n\n"
+    s.draft.set_text(draft.clone())
+    s.draft.select_all()
+    s.cutting = true
+    clipboard_done(mut s,.Some("unavailable"))
+    assert !s.cutting && s.draft.selected_text() == .Some(draft.clone())
+    clipboard_done(mut s,.None)
+    assert s.draft.text() == draft
+    s.cutting = true
+    clipboard_done(mut s,.None)
+    assert s.draft.is_empty() && !s.cutting
+    assert s.draft.handle_editor_key(tui.KeyEvent { code: 'u', mods: terminal.MOD_CTRL }) == .Changed
+    assert s.draft.text() == draft
+}
+
+test "settings select all, replace and undo retain original JSON, not a cleared field" {
+    let p = Preferences { original: .Null, focus: true }
+    p.json.set_text("{\"theme\":\"paper\"}")
+    for key in [settings_key(97,true),settings_key(90),settings_key(117,true)] {
+        let _ = field_input(mut p,key,[],90)
+    }
+    assert p.json.is_empty() && !p.invalid.is_empty()
+    let _ = field_input(mut p,settings_key(117,true),[],90)
+    assert p.invalid.is_empty() && p.json.text() == "{\"theme\":\"paper\"}"
+    let _ = field_input(mut p,settings_key(terminal.KEY_ENTER),[],90)
+    assert p.json.text().ends_with("\n")
+}
+
+test "collapsed results retain compact exact output and expand only on disclosure" {
+    let f = ChatFeed {}
+    // The terminal removes CR before storage. Exercise worker CRLF explicitly,
+    // independently of the line endings of this source file.
+    let text = "résumé 🧠\n".repeat(800)
+    let raw = "résumé 🧠\r\n".repeat(800)
+    feed_start(mut f, "a", "Bash", "Read", "cat file")
+    feed_complete(mut f, "a", "Read", "${raw}END\r\n[eval 0]", .None)
+    let rows: Vec<str> = []
+    feed_layout(mut f, true, 80, mut rows)
+    assert f.cells[0].body.is_empty()
+    assert f.cells[0].packed is .Some(block) && block.data.len() < text.len()/4
+    f.cells[0].expanded = true
+    rows.clear()
+    feed_layout(mut f, true, 80, mut rows)
+    assert f.cells[0].packed is .None && f.cells[0].body == "${text}END"
+    f.cells[0].expanded = false
+    pack_output(mut f.cells[0], mut f.compressor)
+    assert f.cells[0].body.is_empty() && f.cells[0].packed is .Some(_)
+    f.cells[0].classic = true
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert f.cells[0].body == "${text}END"
+    feed_start(mut f, "b", "Bash", "Read", "echo ok")
+    feed_complete(mut f, "b", "Read", "ok", .None)
+    assert f.cells[1].body == "ok" && f.cells[1].packed is .None
+}
+
+test "notebook source keeps syntax across reflow; success is muted and errors are red" {
+    let f = ChatFeed {}
+    for i in 0..2 {
+        feed_start(mut f,"x","Bash","Read","echo 'red blue green'")
+        feed_complete(mut f,"x","Read · exit $i · 0.2s","result\n[eval $i]",.None)
+        f.cells[i].expanded = true
+    }
+    for width in [80u64,15,60] {
+        let lines: Vec<str> = []
+        feed_layout(mut f,true,width,mut lines)
+        assert !lines[0].contains("Bash   ")
+        let colored = 0u64
+        let results = 0u64
+        for style in f.styles {
+            let text = lines[style.row]
+            assert style.spans[style.spans.len()-1].end == text.len()
+            if text == "  │  result" {
+                assert style.spans[0].ink.gutter
+                assert style.spans[1].ink.tone == (if results == 0 { syntax.Tone.Comment } else { syntax.Tone.Deletion })
+                results += 1
+            }
+            for span in style.spans { if span.ink.tone == .StringLit { colored += 1 } }
+        }
+        assert results == 2 && colored >= (if width == 15 { 4u64 } else { 2u64 })
+    }
+}
+
+test "live parallel commands tick inside cached headers and leave descriptions out of the input border" {
+    let s = Chat { cwd: "work", folder: Project { root: "work",git: false,trusted: .None } }
+    for id in ["a","b"] { feed_start(mut s.feed,id,"Bash","Read file $id","cat $id",.Some(100)) }
+    s.activity = tool_phase(s.feed.running.len())
+    assert s.activity == "Running 2 commands" && composer_phase(s,100,"") == "Running 2 commands"
+    let banner: Vec<str> = []
+    let rows = take_flow(mut s.feed,true,85,18,move banner)
+    live_headers(mut s.feed,85,0,rows.len(),100,false,mut rows)
+    assert rows[0].contains("Bash ⠋  Read file a") && rows[1].ends_with("0.0s")
+    keep_flow(mut s.feed,move rows,2)
+    let next = take_flow(mut s.feed,true,85,18,[])
+    live_headers(mut s.feed,85,0,2,1_040_000_100,false,mut next)
+    assert s.feed.cache.measured == 0 && !next[0].contains("⠋") && next[1].ends_with("1.0s")
+    feed_complete(mut s.feed,"a","Read file a · exit 0 · 1.1s","first result",.None)
+    assert composer_phase(s,100,"") == "Running command"
+    assert !feed_snapshot(mut s.feed,true).contains("first result")
+    feed_complete(mut s.feed,"b","Read file b · exit 0 · 1.1s","second result",.None)
+    s.activity = "Writing"
+    assert composer_phase(s,100,"") == "Writing"
+    s.activity = "private tool title"
+    assert composer_phase(s,100,"") == "Thinking"
+    s.waiting = .Some(100)
+    s.activity = "Thinking"
+    append_summary(mut s.summary,"Read")
+    append_summary(mut s.summary,"ing the file")
+    assert s.summary == "Reading the file"
+    append_summary(mut s.summary,"é".repeat(300))
+    assert s.summary == "é".repeat(256)
+    assert composer_phase(s,5_000_000_099,"https://api.example/v1") == "Thinking"
+    assert composer_phase(s,5_000_000_100,"https://api.example/v1") == "Waiting for api.example…"
+}
+
+test "notebook shell command positions and Blood calls keep their lexer colors" {
+    for (mode,code,name) in [("Bash","git status | head -3","git"),("Blood","let text = read(\"notes\")","read")] {
+        let feed = ChatFeed {}
+        feed_start(mut feed,"cell",mode,"Test",code)
+        feed.cells[0].expanded = true
+        let rows: Vec<str> = []
+        feed_layout(mut feed,true,80,mut rows)
+        let found = false
+        for style in feed.styles {
+            let at = 0u64
+            for span in style.spans {
+                if span.ink.tone == .Function && rows[style.row][at..span.end] == name { found = true }
+                at = span.end
+            }
+        }
+        assert found
+    }
+    assert syntax_label("rust,no_run") == "rust" && syntax_label("mermaid title=Example") == "mermaid"
+}
+
+test "footer: opt-in price, plan approximation, working budget marker and no overlapping compact controls" {
+    let s = Chat { cwd: "/repo",folder: Project { root: "/repo",git: false,trusted: .None } }
+    let budget = EditorBudget { working: true, size: 40, window: 100, fallback: false, compact_threshold: 90, automatic: .Some(90) }
+    update_meter(mut s,32,budget)
+    assert s.percent == 32 && meter_tick(s.meter,20) == .Some(8u64) && meter_tick(s.meter,5) is .None
+    s.meter.cost = .Some(99.12)
+    assert meter_cost(s.meter,false).is_empty() && meter_cost(s.meter,true) == "  $$99.120"
+    s.meter.plan = true
+    s.api = true
+    update_meter(mut s,8,budget)
+    assert meter_cost(s.meter,true) == "  ≈$$99.120" && meter_tick(s.meter,20) == .Some(18u64)
+    for height in [9u64,11,12,24,42] {
+        let f = chat_bounds(80,height,1,0,false)
+        f.context = 54
+        let first = height - if height < 12 { 2u64 } else { 3u64 }
+        assert !meter_hit(f,60,first-1) && meter_hit(f,60,first) && meter_hit(f,60,first+1)
+        assert !meter_hit(f,60,first+2) && !meter_hit(f,50,first)
+    }
+}
+
+
+test "native clipboard passes selection as literal input and checks the helper exit" {
+    provide { std.sys.SystemProcess } {
+        if !(std.os.target() is .Windows) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(r#"  $(pwd) ' 🧠  "#)
+            bytes.push_str("\n")
+            assert copy_pipe("/bin/sh", ["-c", r#"IFS= read -r line && test "$line" = '  $(pwd) '\'' 🧠  '"#],bytes.view_of())
+            assert !copy_pipe("/bin/false",[],bytes.view_of())
+        }
+    }
+}
+
+test "desktop face preferences match the Rust selector" {
+    assert desk_font(" IBm Plex Mono ") == "IBMPlexMono"
+    assert desk_font("SYSTEM MONO").is_empty()
+    assert desk_font("unknown") == "JetBrainsMono"
+}
+
+
+test "Windows clipboard sends Unicode explicitly, including surrogate pairs" {
+    let bytes = clip_payload("a🧠")
+    assert bytes.view_of() == b"\xff\xfea\x00\x3e\xd8\xe0\xdd"
+}
+
+test "idle scenes reuse images but invalidate on pan, GPU slot reuse and removal" {
+    let key = TextureKey { tab: 1, request: 7, left: 0, top: 0, width: 12, height: 24 }
+    let old: Vec<TexturePlacement> = [TexturePlacement { key, handle: ui.ImageId.none(), left: 0.0, top: 30.0, width: 12.0, height: 24.0 }]
+    let next = old.clone()
+    assert same_textures(old,next)
+    next[0].top = 29.0
+    assert !same_textures(old,next)
+    next[0].top = 30.0
+    next[0].key.request = 8
+    assert !same_textures(old,next) && !same_textures(old,[])
+}
+
+test "cold multiline code keeps its classic summary and restores the exact highlighted source" {
+    let f = ChatFeed {}
+    let source = "echo first\n${"echo résumé 🧠\n".repeat(300)}echo last"
+    feed_start(mut f, "c", "bash", "Review", source)
+    feed_complete(mut f, "c", "Review", "done", .None)
+    assert f.cells[0].source_tail is .Some(block) && block.data.len() < source.len()/4
+    assert feed_snapshot(mut f, false).contains("▸ echo first…")
+    assert f.cells[0].code == "echo first\n"
+    for notebook in [true, false] {
+        if notebook { f.cells[0].expanded = true } else { f.cells[0].classic = true }
+        let _ = feed_snapshot(mut f, notebook)
+        assert f.cells[0].code == source && f.cells[0].source_style is .Some(_)
+        f.cells[0].expanded = false
+        f.cells[0].classic = false
+        pack_output(mut f.cells[0], mut f.compressor)
+        assert f.cells[0].source_style is .None && f.cells[0].code == "echo first\n"
+    }
+}
+
+test "branch watch tolerates drained queues and overflow but rejects lost roots and partial records" {
+    let data = [0u8; 48]
+    assert branch_watch_live(data[0..0])
+    std.bytes.store_u32_le_slice(mut data, 4, 0x4000)
+    std.bytes.store_u32_le_slice(mut data, 16+4, 0x80)
+    std.bytes.store_u32_le_slice(mut data, 16+12, 16)
+    assert branch_watch_live(data)
+    assert !branch_watch_live(data[0..47]) && !branch_watch_live(data[0..17])
+    std.bytes.store_u32_le_slice(mut data, 16+12, 0xffffffff)
+    assert !branch_watch_live(data)
+    for mask in [0x400u32,0x800,0x2000,0x8000] {
+        std.bytes.store_u32_le_slice(mut data, 4, mask)
+        assert !branch_watch_live(data[0..16])
+    }
+}
+
+test "Ask status leaves the column after F4 search for the model" {
+    let s = raster_chat()
+    s.frame.width = 100
+    s.model = "current-model"
+    let app = tui.TestApp.new<TurnEvent>(100,2)
+    let t = appearance(s.theme,.Truecolor)
+    let _ = app.draw { mut v => draw_status(mut s,t,mut v,false,false) }
+    assert app.contains("F4 search  current-model") && !app.contains("Alt+↓ input")
+}

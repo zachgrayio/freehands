@@ -1,0 +1,88 @@
+/// The package owns parsing and layout. Cache a bounded, theme-independent
+/// cell rendition with the Markdown body, not with each terminal frame.
+namespace freehands
+
+priv struct DiagramBlock { priv start: u64, priv end: u64, priv width: u64, priv rows: Vec<str> }
+
+priv fn diagram_x(p: f32) -> u64 { std.num.clamp(p / 7.0 + 0.5, 0.0, 256.0).to_u64() }
+priv fn diagram_y(p: f32) -> u64 { std.num.clamp(p / 14.0 + 0.5, 0.0, 160.0).to_u64() }
+
+priv fn diagram_box(mut g: terminal.Grid, r: mermaid.Rect) {
+    let x = diagram_x(r.x)
+    let y = diagram_y(r.y)
+    let w = diagram_x(r.x+r.w) - x + 1
+    let h = diagram_y(r.y+r.h) - y + 1
+    if w >= 3 && h >= 3 { terminal.draw_box(mut g, terminal.rect(x, y, w, h), .Single, terminal.default_style()) }
+}
+
+priv fn diagram_arrow(mut g: terminal.Grid, tip: mermaid.Pt, prev: mermaid.Pt, head: mermaid.ArrowHead) {
+    if head == .None { return }
+    let dx = tip.x - prev.x
+    let dy = tip.y - prev.y
+    let x = diagram_x(tip.x)
+    let y = diagram_y(tip.y)
+    let arrow = if dx*dx > dy*dy {
+        if dx > 0.0 { x = x.saturating_sub(1); "▶" } else { x += 1; "◀" }
+    } else if dy > 0.0 { y = y.saturating_sub(1); "▼" } else { y += 1; "▲" }
+    if x < g.cols && y < g.rows {
+        let _ = terminal.put_str(mut g, x, y, match head { .Circle => "○", .Cross => "×", _ => arrow }, terminal.default_style())
+    }
+}
+
+priv fn diagram_block(code: str, start: u64, end: u64) -> Option<DiagramBlock> {
+    let limits = mermaid.Limits { max_input_bytes: 4096, max_nodes: 64, max_edges: 128, max_subgraphs: 12, max_depth: 8 }
+    let diagram = mermaid.parse_with_limits(code, limits) ?? return .None
+    let style = mermaid.Style.dark()
+    style.max_width = 0.0
+    style.padding = 10.0
+    let scene = mermaid.layout(diagram, style) ?? return .None
+    if scene.labels.is_empty() || scene.width > 1700.0 || scene.height > 2100.0 { return .None }
+    let g = terminal.new_grid(diagram_x(scene.width)+1, diagram_y(scene.height)+1)
+    let st = terminal.default_style()
+    for line in scene.strokes {
+        if line.kind == .Arc { continue }
+        let x = diagram_x(line.p0.x)
+        let y = diagram_y(line.p0.y)
+        let x2 = diagram_x(line.p1.x)
+        let y2 = diagram_y(line.p1.y)
+        let left = std.num.min(x, x2)
+        let top = std.num.min(y, y2)
+        if x != x2 { terminal.hline(mut g, left, y, std.num.max(x,x2)-left+1, .Single, st) }
+        if y != y2 { terminal.vline(mut g, x2, top, std.num.max(y,y2)-top+1, .Single, st) }
+    }
+    for fill in scene.fills {
+        if fill is .Rect { x, y, w, h, layer, .. } && layer == 2 { diagram_box(mut g, mermaid.Rect { x, y, w, h }) }
+    }
+    for group in scene.subgraphs { diagram_box(mut g, group.rect) }
+    for node in scene.nodes { diagram_box(mut g, node.rect) }
+    for edge in scene.edges {
+        let p = edge.waypoints
+        if p.len() < 2 || edge.line == .Invisible { continue }
+        diagram_arrow(mut g, p[0], p[1], edge.head_from)
+        diagram_arrow(mut g, p[p.len()-1], p[p.len()-2], edge.head_to)
+    }
+    for label in scene.labels {
+        let text = terminal.sanitize(label.text)
+        let width = std.text.str_width(text)
+        let x = match label.align {
+            .Left => diagram_x(label.x)
+            .Center => diagram_x(label.x + label.w / 2.0).saturating_sub(width / 2)
+            .Right => diagram_x(label.x + label.w).saturating_sub(width)
+        }
+        let y = diagram_y(label.y + label.h / 2.0)
+        if x + width > g.cols || y >= g.rows { return .None }
+        let _ = terminal.put_str(mut g, x, y, text, st)
+    }
+    let rows: Vec<str> = []
+    let width = 0u64
+    for y in 0..g.rows {
+        let line = ""
+        for x in 0..g.cols { if terminal.cell_width(g,x,y) != 0 { line.push(terminal.cell_text(g,x,y)) } }
+        let row = line.trim_end()
+        if !row.is_empty() || !rows.is_empty() { rows.push(row.clone()) }
+        width = std.num.max(width, std.text.str_width(row))
+    }
+    while !rows.is_empty() && rows[rows.len()-1].is_empty() { rows.truncate(rows.len()-1) }
+    if rows.is_empty() { return .None }
+    .Some(DiagramBlock { start, end, width, rows })
+}

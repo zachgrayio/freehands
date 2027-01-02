@@ -1,0 +1,518 @@
+/// Shared Responses loop for exec and ACP. Only SELF continuations are
+/// socket-local; API sessions resume from the last clean server response.
+namespace freehands
+
+priv fn request_body(r: Recording, policy: ModelPolicy, tools: Vec<std.json.Value>, prompt: str, budget: EditorBudget, history: Vec<std.json.Value>, start: u64, previous: str, instructions: str = "", plan: bool = false, tail: str = "", post: bool = false, base: str = API_BASE) -> str {
+    let input: Vec<std.json.Value> = []
+    if r.meta.mode == .Local && previous.is_empty() {
+        input.push(message("developer", prompt))
+        if !instructions.is_empty() { input.push(message("developer", instructions)) }
+    }
+    for i in start..history.len() {
+        if replay_item(history[i]) is .Some(item) { input.push(item) }
+    }
+    let stable = input.len()
+    if !tail.is_empty() { input.push(message("developer", tail)) }
+    if r.meta.mode == .Local && base != API_BASE && r.meta.model.contains("claude") {
+        bridge_history(mut input,history,start,stable,policy.cache_ttl)
+    }
+    let continuation = if previous.is_empty() { "" } else { "\"previous_response_id\":${std.json.encode(previous)}," }
+    let memory = if r.meta.mode == .Api {
+        let text = std.json.encode("$prompt$instructions")
+        """
+        "store":true,"instructions":$text,"context_management":[{"type":"compaction","compact_threshold":${budget.compact_threshold}}],
+        """
+    } else { r#""store":false,"include":["reasoning.encrypted_content"],"# }
+    let wire = wire_fields(plan, post)
+    """
+    {$wire$memory
+     "prompt_cache_key":${std.json.encode(r.meta.id)},"model":${std.json.encode(r.meta.model)},
+     ${model_fields(policy, r.meta.effort)}
+     "tools":${std.json.encode(tools)},"parallel_tool_calls":true,${continuation}"input":${std.json.encode(input)}}
+    """
+}
+
+priv fn output_path(r: Recording, turn: u64, i: u64) -> str needs { std.sys.Random } fails { ModelError } {
+    let dir = r.dir
+    if r.meta.forked_from is .Some(_) {
+        let id = std.Uuid.v4() ?? fail ModelError.Worker
+        return child_path(child_path(dir, "outputs"), "tool-${id.text()}.txt")
+    }
+    let number = "0".repeat(3u64.saturating_sub("$turn".len()))
+    child_path(child_path(dir, "outputs"), "t${number}${turn}_c$i.txt")
+}
+
+priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Route, call: Invocation, planned: Dispatch, move read: Option<TimedOutcome>, turn: u64, i: u64, mut notes: Vec<str>, mut calls: u64, user: bool = false) -> (str, i32) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+    std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let path = if user {
+        let id = std.Uuid.v4() ?? fail ModelError.Worker
+        child_path(child_path(r.dir, "outputs"), "user-${id.text()}.txt")
+    } else if read is .Some(timed) { timed.path.clone() } else { output_path(r, turn, i)? }
+    let tool_id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
+    let row = DisplayRow { ts: now_ms() / 1000, role: "tool", text: "", tool: call.name.clone() }
+    let patch = InlineDiff {}
+    match planned {
+        .Invalid { text } => return (text.clone(), -1)
+        .Help { index } => {
+            let p = modes.modes[index]
+            let instructions = provider_instructions(modes, p, r.dir, jobs.env, jobs.peering.client is .None) ?? fail ModelError.Worker
+            row.output = instructions.replace("Your only tool is", "This provider is")
+            row.text = "${provider_label(p)} provider help"
+            row.command = "help ${p.name}"
+            std.sys.Fs.write_atomic(path, row.output)?
+            let data = """
+            {"provider":${std.json.encode(p.name)},"action":"help","command":${std.json.encode(row.command)},"exit_code":0,"output_file":${std.json.encode(path)},"duration_s":0}
+            """
+            event_row(r.dir, "tool_call", data.trim())?
+            if jobs.editor is .Some(u) {
+                if u.console {
+                    emit_live(u, .Tool { id: tool_id.clone(), mode: provider_label(p), title: row.text.clone(), code: row.command.clone() })?
+                    let display = CellDisplay { index, title: row.text.clone(), code: row.command.clone(), action: .Eval, reset: false, checkpoints: false, completed: .None }
+                    emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
+                } else { editor_emit(u, completed_call(tool_id, command_report(row.output, .None, row.edits), 0, .Some(row.text.clone())))? }
+            }
+        }
+        .Run { index, cell, seconds } => {
+            let p = modes.modes[index]
+            let batch = read is .Some(_)
+            errdefer { if !batch && jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, user) } }
+            if !batch {
+                if reserve_cell(mut jobs, r, cell, user)? is .Some(text) { return (text.clone(), -1) }
+                if jobs.editor is .Some(u) { editor_started(u, tool_id, p, cell, command_only(modes))? }
+            }
+            let before: Option<Boundary> = if read is .None { before_interval(mut jobs, cell.editing) } else { .None }
+            let unrestricted = user || jobs.peering.client is .None || !jobs.peering.advertise
+            let timed = read ?? {
+                let preview = follow_command(jobs, before, tool_id, cell.editing, unrestricted)
+                defer { if move preview is .Some(task) { stop_task(move task) } }
+                let start = std.sys.Clock.now()
+                let outcome = try { invoke_cell(mut jobs, mut books, index, p, cell, seconds, r, path, user)? } catch {
+                    ModelError.Interrupted => {
+                        if p.capabilities.persistent && cell.action != .Inspect { books.notes.push(reset_note(p)) }
+                        let data = """
+                        {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(cell.code)},"exit_code":124,"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(std.sys.Clock.now().saturating_sub(start).to_f64()/1e9)}}
+                        """
+                        let _ = (try event_row(r.dir, "tool_call", data.trim())).ok()
+                        fail ModelError.Interrupted
+                    }
+                    _ => ?
+                }
+                TimedOutcome { path: path.clone(), result: outcome, elapsed: std.sys.Clock.now().saturating_sub(start) }
+            }
+            let outcome = timed.result
+            remember_rows(mut books.rows, p.name, outcome.table_file)
+            let elapsed = std.text.fmt_f64_fixed_ties_even(timed.elapsed.to_f64() / 1e9, 1)
+            if outcome.reset {
+                notes.push(reset_note(p))
+                if r.meta.mode == .Api { books.notes.push(reset_note(p)) }
+            }
+            row.command = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
+            let title = cell_title(cell.description, row.command)
+            row.text = "$title · exit ${outcome.status} · ${elapsed}s"
+            row.exit = outcome.status
+            row.output = outcome.output
+            let seconds = timed.elapsed.to_f64() / 1e9
+            let data = """
+            {"provider":${std.json.encode(p.name)},"action":${std.json.encode(cell.action)},"command":${std.json.encode(row.command)},"exit_code":${row.exit},"output_file":${std.json.encode(path)},"duration_s":${std.json.encode(seconds)}}
+            """
+            event_row(r.dir, "tool_call", data.trim())?
+            if !batch {
+                let writes = if !user && outcome.completed is .Some(done) { done.writes ?? WriteLog {} } else { WriteLog {} }
+                let capture = verify_interval(mut jobs, before, cell.editing, unrestricted, writes)
+                finish_cell(mut jobs, capture, user)?
+                row.edits = capture.edits
+                patch = capture.patch
+            }
+            if jobs.editor is .Some(u) {
+                if u.console {
+                    let display = CellDisplay { index, user, title: title.clone(), elapsed_ms: timed.elapsed/1_000_000, table_file: outcome.table_file.clone(), checkpoints: p.capabilities.stack || p.capabilities.pop, code: row.command.clone(), action: cell.action, reset: outcome.reset, completed: outcome.completed.clone() }
+                    emit_live(u, .ToolEnd { id: tool_id.clone(), title: row.text.clone(), output: row.output.clone(), cell: display })?
+                } else {
+                    let repo: Option<Snapshots> = if jobs.checkpoint is .Some(turn) { .Some(turn.repo.clone()) } else { .None }
+                    let report = command_report(row.output, repo, row.edits)
+                    editor_emit(u, completed_call(tool_id, report, row.exit))?
+                }
+            }
+            if !user && outcome.completed is .Some(done) && done.writes is .Some(writes) && fs_activity_enabled(jobs) {
+                log_helper(r, jobs, path, p.name, writes)
+            }
+        }
+    }
+    row.ts = now_ms() / 1000
+    append_row(r, row)?
+    if !patch.text.is_empty() { save_inline(r, mut jobs, move patch)? }
+    calls += 1
+    (row.output, row.exit)
+}
+
+priv fn final_answer(o: ExecOptions, r: Recording, modes: Route, usage: UsageTotals, calls: u64, edits: u64, answer: str) -> str {
+    if !o.json { return answer.clone() }
+    let cost = if usage.calls == usage.priced { std.json.encode(usage.cost) } else { "null" }
+    let name = route_name(modes)
+    "{\"answer\":${std.json.encode(answer)},\"session_id\":${std.json.encode(r.meta.id)},\"tool\":${std.json.encode(name)},\"tool_calls\":$calls,\"transcript_edits\":$edits,\"usage\":{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"calls\":${usage.calls},\"cost\":$cost}}"
+}
+
+priv fn exec_turn(login: Vec<(str,str)>, o: ExecOptions, policy: ModelPolicy, budget: EditorBudget, endpoint: ApiEndpoint, modes: Route, mut r: Recording, context: str, mut peer: Peering) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys,
+    std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let watch = provide { std.sys.Signals.Live } { std.sys.Signals.open([.Int])? }
+    let jobs = job_pool(.Some(move watch), notebook_env(login))
+    defer close_jobs(move jobs)
+    close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut peer, Peering {})))
+    defer close_peer(std.mem.replace(mut peer, std.mem.replace(mut jobs.peering, Peering {})))
+    if o.peer { arm_snapshot(mut jobs, r, o.prompt, false) }
+    if o.peer && jobs.checkpoint is .None {
+        let reason = if setting_on(std.sys.Env.var("FREEHANDS_NO_SNAPSHOTS") ?? "") { "FREEHANDS_NO_SNAPSHOTS" } else { "cannot capture workspace" }
+        std.sys.Stdio.eprintln("Warning: snapshots unavailable: $reason. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected.")
+    }
+    defer { if jobs.checkpoint.take() is .Some(turn) { let _ = try finish_checkpoint(move turn) } }
+    let pin = pin_turn(r, UsageTotals {})?
+    defer unpin_turn(move pin)
+    reload_outbox(mut jobs)?
+    let prefix = begin_save(r, o.prompt, context)?
+    defer { let _ = try publish_session(mut jobs.peering, r.meta, prefix, "idle") }
+    let usage = UsageTotals {}
+    errdefer { let _ = try save_interrupted(r, mut prefix, mut usage, "exec interrupted") }
+    let socket_state = SocketState {}
+    let conn = authenticated_socket(endpoint, r, mut socket_state, jobs, credentials(endpoint, r.meta.mode)?)?
+    defer abort_socket(move conn)
+    let books = notebooks()
+    defer close_books(move books)
+    let pool = plan_pool()
+    defer close_plan_pool(move pool)
+    let result = run_model(pool, o, endpoint, policy, modes, mut r, mut jobs, mut books, mut prefix, mut usage, mut conn, mut socket_state, budget)?
+    let line = final_answer(o, r, modes, usage, result.calls, prefix.edits, result.answer)
+    std.sys.Stdio.write_out("$line\n")?
+    // Agent::turn discards Outcome. A completed refusal is an answer, not
+    // a failed request (ACP reports the stop reason separately).
+    0
+}
+
+priv struct TurnResult { priv refused: bool, priv calls: u64, priv answer: str, priv streamed: bool }
+
+priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy: ModelPolicy, modes: Route, mut r: Recording, mut jobs: Jobs,
+    mut books: Notebooks, mut prefix: SavedPrefix, mut usage: UsageTotals, mut conn: ResponseSocket, mut socket_state: SocketState, budget: EditorBudget, instructions: str = "") -> TurnResult needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let nearby = Nearby { enabled: fs_activity_enabled(jobs) }
+    defer close_nearby(move nearby, r, jobs)
+    let stored = r.meta.mode == .Api
+    let prompt = modes.chat_prompt.clone() ?? (solo_prompt(modes, r.dir, jobs.env, r.meta.mode, jobs.peering.client is .None) ?? fail ModelError.Worker)
+    let tools: Vec<std.json.Value> = []
+    while books.slots.len_linear() < modes.modes.len() { books.slots.push_linear(.None) }
+    for p in modes.modes {
+        tools.push(tool_schema(p, modes.auto, modes.interactive, jobs.peering.advertise, modes.peered)?)
+    }
+    let base: Vec<std.json.Value> = []
+    if !stored { for p in modes.modes { base.push(tool_schema(p, modes.auto, modes.interactive, false, modes.peered)?) } }
+    let context = local_context(r.meta.model, prompt, instructions, base)
+    let incremental = !stored && o.continuation
+    let signature = request_signature(r.meta, prompt, instructions, tools)
+    let chain = if stored { r.meta.clean.clone() ?? "" } else { "" }
+    let steps = 0u64
+    let prepare = true
+    let recovered = false
+    let empty_count = 0u64
+    defer { prefix.mirror = Mirror {} }
+    let checkpoint_pending = jobs.editor is .None && !o.peer
+    let calls: u64 = 0
+    while steps < o.max_turns {
+        let results_only = socket_state.steer is .Some(_)
+        if !results_only && steps > 0 && prepare {
+            reconnect(mut conn, mut socket_state, endpoint, r, jobs, .None, true)?
+        }
+        if !results_only && !conn.post && (socket_state.completed.len() >= 1024 || !reusable(mut conn, socket_state)) {
+            reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+        }
+        if prepare && !results_only {
+            prepare = false
+            recovered = false
+            observe_notebooks(mut books, modes, mut jobs, mut prefix, stored)
+            let _ = compact_local(pool, endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, false)?
+        }
+        let (parent, start) = select_parent(mut socket_state, signature, prefix, incremental && !conn.post)
+        let previous = if stored { chain.clone() } else { parent.clone() }
+        let tail = if results_only { "" } else { prepare_peers(mut jobs.peering, r.meta, prefix)? }
+        let body = if socket_state.steer is .Some(s) {
+            let results = required_results(s, prefix.items)?
+            request_body(r, policy, tools, prompt, budget, results, 0, s.parent, instructions, conn.identity is .Some(_))
+        } else { request_body(r, policy, tools, prompt, budget, prefix.items, start, previous, instructions, conn.identity is .Some(_), tail, conn.post, endpoint.base) }
+        let segments = try { api_call(pool, mut conn, mut socket_state, jobs, r, body, parent)? } catch {
+            // A pending or even rejected steer cannot be regenerated on
+            // a fresh connection. Leave its input available for review.
+            ModelError.Auth { reason } if !socket_state.refreshed && !socket_state.steered => {
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs, .Some(reason))?
+                continue
+            }
+            ModelError.Rejected { status, after } => {
+                if socket_state.steered { fail ModelError.Rejected { status, after } }
+                event_row(r.dir, "api_error", "{\"status\":$status,\"error\":\"Model request rejected ($status)\"}")?
+                if !wait_rejection(mut socket_state.retries, jobs, after)? { fail ModelError.Rejected { status, after } }
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+                continue
+            }
+            ModelError.Overflow => {
+                if socket_state.steered || recovered || !compact_local(pool, endpoint, budget, context, policy, jobs, mut r, mut prefix, mut usage, mut conn, mut socket_state, true)? {
+                    fail ModelError.Overflow
+                }
+                recovered = true
+                continue
+            }
+            ModelError.ParentMiss => {
+                event_row(r.dir, "api_error", r#"{"status":400,"error":"WebSocket previous_response_not_found"}"#)?
+                // A fresh socket has no parent, so the same miss can't loop.
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+                continue
+            }
+            ModelError.Http { status, issue } => {
+                if status != 400 && status != 422 || socket_state.steered || stored || !previous.is_empty() || !rollback_edit(mut prefix) { fail ModelError.Http { status, issue } }
+                let note = "[harness] HTTP $status: transcript edit rejected. Restored the unedited history with recent work."
+                prefix.items.push(message("developer", note))
+                event_row(r.dir, "transcript_recover", "{}")?
+                finish_response(r, mut prefix, usage)?
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+                continue
+            }
+            err => {
+                if !reconnectable(err, stored, socket_state.steered) || !wait_connection(mut socket_state.retries, jobs, endpoint.retry)? { fail err }
+                reconnect(mut conn, mut socket_state, endpoint, r, jobs)?
+                continue
+            }
+        }
+        socket_state.refreshed = false
+        socket_state.retries = RetryBudget {}
+        prepare = true
+        steps += 1
+        let replies = validate_segments(segments, prefix, stored, results_only)?
+        if !results_only { jobs.peering.previous = std.mem.replace(mut jobs.peering.pending, freehands.peer.PeerView {}) }
+        let response = segments[0].response
+        if !stored && !results_only && segments[0].before is .None && (budget.proactive || !budget.fallback) {
+            let tokens = if response.get_view("usage") is .Some(u) { count(u, "input_tokens") ?? 0u64 } else { 0u64 }
+            r.meta.compaction_usage = measured_input(context, prefix.items, tokens)
+        }
+        let accepted = record_segments(r, mut prefix, mut usage, mut chain, policy, jobs, socket_state, segments, replies,
+            body.len(), !stored && !previous.is_empty(), results_only)?
+        if accepted.retry {
+            finish_response(r, mut prefix, usage)?
+            recorded(jobs, accepted.recorded)
+            empty_count += 1
+            if empty_count == 3 { fail ModelError.Empty }
+            continue
+        }
+        empty_count = 0
+        if incremental && !conn.post && !socket_state.steered && reproducible(response, modes) {
+            socket_state.parent = .Some(Parent { signature, edits: prefix.edits, through: prefix.items.len(), id: field(response, "id") })
+        }
+        let maintenance: Option<ToolWatch> = if accepted.calls.is_empty() { .None } else { during_tools(mut conn,socket_state,pool) }
+        defer finish_tools(mut conn,move maintenance)
+        if !accepted.calls.is_empty() {
+            recorded(jobs, accepted.recorded)
+            await_snapshot(mut jobs)
+        }
+        let notes: Vec<str> = []
+        let pending_calls: Vec<Dispatch> = []
+        let results: Vec<Option<TimedOutcome>> = []
+        for call in accepted.calls { pending_calls.push(arguments(modes, call)); results.push(.None) }
+        // Only solo exec defers. Pure text, invalid requests and help cannot
+        // write. Take one baseline before *any* worker, including a parallel
+        // inspect batch: declarations alone never guarantee a read-only cell.
+        if checkpoint_pending {
+            for planned in pending_calls {
+                if planned is .Run { .. } {
+                    arm_snapshot(mut jobs,r,o.prompt,false)
+                    checkpoint_pending = false
+                    break
+                }
+            }
+        }
+        let limit = o.parallel_reads ?? 4
+        let chars = 0u64
+        let first = 0u64
+        while first < pending_calls.len() {
+            if stopping(jobs) { fail ModelError.Interrupted }
+            if nearby.enabled && pending_calls[first] is .Run { cell, .. } {
+                if !nearby.started { start_nearby(mut nearby, r, jobs) }
+                if jobs.peering.client is .None && !cell.editing.is_empty() { declared_nearby(mut nearby,r,cell.editing) }
+            }
+            let end = if limit > 1 { wave_end(pending_calls, first) } else { first }
+            let commands = 0u64
+            for i in first..end { if pending_calls[i] is .Run { .. } { commands += 1 } }
+            let patch = InlineDiff {}
+            if commands > 1 {
+                let (rejected, diff) = run_inspections(pending_calls, first, end, commands, limit, modes, r, usage.calls, mut jobs, mut results)?
+                patch = diff
+                if rejected is .Some(text) {
+                    for i in first..end {
+                        if pending_calls[i] is .Run { .. } { pending_calls[i] = .Invalid { text: text.clone() } }
+                    }
+                }
+            }
+            for i in first..std.num.max(first + 1, end) {
+                let call = accepted.calls[i]
+                let (output, _) = dispatch(mut jobs, mut books, r, modes, call, pending_calls[i], results[i].take(), usage.calls, i, mut notes, mut calls)?
+                if (modes.interactive || modes.peered) && !stored { chars += output.char_count() }
+                prefix.items.push(tool_output(call.id, output))
+            }
+            if !patch.text.is_empty() { save_inline(r, mut jobs, move patch, "Workspace during parallel reads")? }
+            if nearby.started { flush_nearby(mut nearby, r, jobs) }
+            first = std.num.max(first + 1, end)
+        }
+        for note in notes { prefix.items.push(message("developer", note)) }
+        let pending = !accepted.calls.is_empty()
+        if stored && !pending {
+            // Never persist a tool-call or compaction ID as a resume point.
+            r.meta.clean = .Some(chain.clone())
+            r.meta.clean_context = .Some(usage.context)
+            r.meta.clean_tool = .Some(route_name(modes))
+        } else {
+            let meter = if stored || modes.interactive || modes.peered { editor_meter(usage, budget, r.meta.started, chars) }
+                else { compact_meter(usage, r.meta.started) }
+            prefix.items.push(message("developer", meter))
+        }
+        if !stored && pending { let _ = apply_edits(r.dir, mut prefix)? }
+        if pending && !stopping(jobs) && socket_state.steer is .None {
+            while next_instruction(jobs) is .Some(text) {
+                prefix.items.push(message("user", text))
+                record_steer(r, text)?
+                recorded(jobs, 1)
+                show_instruction(jobs, text)?
+            }
+        }
+        finish_response(r, mut prefix, usage, true)?
+        if pending { predict_inspectors(jobs, r, modes, pending_calls, limit) }
+        if !pending {
+            recorded(jobs, accepted.recorded)
+            let streamed = !segments[segments.len() - 1].deltas.is_empty()
+            return TurnResult { refused: accepted.refused, calls, answer: accepted.answer, streamed }
+        }
+    }
+    fail ModelError.Steps
+}
+
+priv fn exec_cli(options: Options, home: str) -> u8 needs { OutputSys, WarningLog, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, ui.WindowWakeSys, std.os.ExitCleanup,
+    std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let o = options.exec.clone()
+    let cfg = config(home)?
+    let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
+    let vars = assistant_settings(home, cwd, cfg)?
+    let endpoint = configured_endpoint(home, mut o, vars.get_cloned_str("OPENAI_API_KEY") ?? "")?
+    endpoint.retry = retry_policy(cfg)?
+    if options.command == .Doctor { return doctor(endpoint, o)? }
+    if !o.peer_share && std.sys.Env.var("FREEHANDS_PEER_SHARE") is .Some(value) {
+        o.peer_share = boolish(value) ?? fail provider_error("Invalid FREEHANDS_PEER_SHARE")
+    }
+    if o.advertise is .None {
+        if std.sys.Env.var("FREEHANDS_ADVERTISE_EDITING") is .Some(s) {
+            o.advertise = .Some(match s { "true" => true, "false" => false, _ => fail provider_error("Invalid advertise_editing") })
+        } else if cfg.get_view("advertise_editing") is .Some(value) && !value.is_null() {
+            o.advertise = .Some(value.as_bool() ?? fail provider_error("Invalid advertise_editing"))
+        }
+    }
+    if std.sys.Env.var("FREEHANDS_PEER_CLAIM_WAIT_MS") is .Some(s) {
+        o.peer_wait_ms = std.num.parse_u64(s) ?? fail provider_error("Invalid peer wait")
+    } else { o.peer_wait_ms = count(cfg, "peer_claim_wait_ms") ?? 5000 }
+    if o.peer_wait_ms > 60000 { fail provider_error("Peer wait must be 0..=60000 ms") }
+    let resume: Option<Meta> = if options.command == .Tui { chat_selection(options, home)? } else { .None }
+    let launch_tool = o.tool.clone()
+    if resume is .Some(row) && o.tool.is_empty() && o.providers is .None &&
+        std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        o.tool = row.code_mode.clone() ?? ""
+    }
+    let login = notebook_login()
+    let modes = if options.gui { Route { auto: true } } else { route(o, cfg, registry(home)?)? }
+    if options.command != .Tui && modes.auto {
+        let stop = std.sync.Channel.new<()>(1)
+        defer std.sync.Channel.release(move stop)
+        let receiver = stop.with_receiver(|r| r.share())
+        defer std.sync.Receiver.release(move receiver)
+        let scratch = std.os.temp_dir(std.sys.temp_dir(), "check") ?? fail provider_error("Temporary probe directory unavailable")
+        defer { let _ = (try std.sys.Fs.remove_tree(scratch)).ok() }
+        modes = prepare_route(move modes, scratch, notebook_env(login), false, receiver)?
+    }
+    modes.peered = o.peer
+    if o.parallel_reads is .None {
+        if std.sys.Env.var("FREEHANDS_PARALLEL_READS") is .Some(n) {
+            o.parallel_reads = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid parallel reads"))
+        } else if cfg.get_view("parallel_reads") is .Some(n) && !n.is_null() {
+            o.parallel_reads = .Some(n.as_u64() ?? fail provider_error("Invalid parallel reads"))
+        }
+        if o.parallel_reads is .Some(0) { fail provider_error("Invalid parallel reads") }
+    }
+    model_settings(mut o, vars, cfg)?
+    if options.launch_tree is .Some(branch) {
+        let cwd = std.os.physical_path(".") ?? fail provider_error("Workspace root unavailable")
+        let name = if !branch.is_empty() { branch.clone() } else {
+            let id = (std.Uuid.v4() ?? fail provider_error("Branch UUID")).text()
+            "freehands/${id[0..8]}"
+        }
+        o.checkout = .Some(add_checkout(home, cwd, name, options.base)?)
+        cfg = config(home)? // Includes the trust decision copied by worktree add.
+    }
+    if options.command == .Acp { provide { std.sys.SystemStdio } { return serve_editor(login, home, o, endpoint, cfg, modes)? } }
+    if options.gui {
+        o.tool = launch_tool
+        let defaults = EditorDefaults { login, home: home.clone(), options: o, endpoint, modes, cfg }
+        return run_desktop(move defaults, cwd, options, resume)?
+    }
+    let mode: Mode = if resume is .Some(row) { row.mode } else if o.memory == "api" { .Api } else { .Local }
+    if !plan(home, endpoint, o.auth, mode)? { let _ = api_key(endpoint)? }
+    if options.command == .Tui {
+        if options.fork && resume is .Some(source) { resume = .Some(fork_session(home, source)?) }
+        o.tool = launch_tool // A resumed session is not a launch override.
+        return run_chat(EditorDefaults { login, home: home.clone(), options: o, endpoint, modes, cfg }, resume, options.picker, options.fork)?
+    }
+    if !o.sync && o.prompt == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(32 << 20)?
+        o.prompt = raw.into_str() ?? fail provider_error("Expected UTF-8")
+    }
+    if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
+    let cwd = std.sys.Fs.resolve(".")?
+    let context = solo_context(modes, home, cwd, cfg, login)?
+    let id = std.Uuid.v4() ?? fail provider_error("session UUID")
+    let policy = model_policy(o.model, cfg)?
+    let r = create_recording(home, NewSession { id: id.text(), cwd, model: o.model.clone() }, o.prompt)?
+    defer close_recording(move r)
+    r.meta.title = ""
+    r.meta.effort = o.effort.clone()
+    if o.memory == "api" { r.meta.mode = .Api }
+    r.meta.compaction = compaction_policy(cfg)?
+    if o.threshold is .Some(n) {
+        if r.meta.mode != .Local { fail provider_error("--compaction-threshold requires --memory self") }
+        r.meta.compaction.enabled = true
+        r.meta.compaction.threshold_tokens = .Some(n)
+    }
+    let budget = editor_budget(r.meta, o.window, cfg)
+    let peer = Peering {}
+    defer close_peer(move peer)
+    if o.peer {
+        let warning = join_workspace(mut peer, home, r, SavedPrefix {}, o)?
+        if !warning.is_empty() { std.sys.Stdio.eprintln(warning); modes.peered = false }
+    }
+    // Use the same buffered reader after the result: a second line can be
+    // in the read-ahead buffer even if the sender has already closed stdin.
+    let input = std.io.StdinLineReader.new(std.io.Options.bounded(32 << 20))
+    if o.sync {
+        std.sys.Stdio.write_out("{\"ready\":true}\n")?
+        let ticket = input.next_line() ?? fail provider_error("Invalid sync ticket")
+        o.prompt = std.json.decode<str>(ticket ?? "") ?? fail provider_error("Expected a JSON string")
+        if o.prompt.trim_view().is_empty() { fail provider_error("Expected a nonempty task") }
+    }
+    let outcome: Result<u8, std.sys.IoError> = try {
+        .Ok(exec_turn(login, o, policy, budget, endpoint, modes, mut r, context, mut peer)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.sys.IoError { kind, path })
+        error => .Err(provider_error(model_error_message(error, true)))
+    }
+    if o.sync {
+        if outcome is .Err(_) { std.sys.Stdio.write_out("{\"failed\":true}\n")? }
+        if (input.next_line() ?? fail provider_error("Expected EOF after one task")) is .Some(_) {
+            fail provider_error("Expected EOF after one task")
+        }
+    }
+    match outcome {
+        .Ok(code) => code
+        .Err(error) => fail error
+    }
+}

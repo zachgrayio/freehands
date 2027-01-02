@@ -1,0 +1,72 @@
+/// src/peer/roster/{open_roster,gate/recovery::recover_last_owner}.
+/// No stale service is removed without holding the workspace ports lock and
+/// excluding every possible owner. A service is not stale merely because
+/// opening it failed: its dynamic details must actually be missing.
+namespace freehands.peer
+
+priv const EVENT: iceoryx2.Pattern = .Event
+
+priv fn backing(node: iceoryx2.Node, name: str, pattern: iceoryx2.Pattern = .Blackboard) -> iceoryx2.Backing needs { Iox } fails { iceoryx2.Error } {
+    iceoryx2.backing(node, name, pattern)?
+}
+
+priv fn remove_orphan(node: iceoryx2.Node, name: str, pattern: iceoryx2.Pattern = .Blackboard) needs { Iox } fails { iceoryx2.Error } {
+    match backing(node, name, pattern)? {
+        .Absent => return
+        .Live => fail iceoryx2.Error.Unavailable
+        .StaticOnly => ()
+    }
+    let _ = iceoryx2.force_remove(node, name, pattern)?
+}
+
+priv fn previous_command(node: iceoryx2.Node, scope: str, workspace: std.Uuid, m: Member) -> u64 needs { WriterSys, std.os.Libc, std.sys.Fs, Iox } fails { std.sys.IoError, iceoryx2.Error, WireError } {
+    if std.os.target() is .Windows {
+        if !empty_job(session_job(m.session))? { fail iceoryx2.Error.Interrupted }
+        return 0
+    }
+    if owner_command(m.instance)? is .Some(command) { return command }
+    // Older participants have no separate owner slot. Preserve any remaining
+    // per-session evidence, including a busy legacy (untagged) command.
+    let name = "$scope/s/${m.session.text()}"
+    if backing(node, name)? != .Live { return 0 }
+    let board = open_board(node, name, .State)?
+    defer iceoryx2.close_board(move board)
+    let view = iceoryx2.board_view(board)?
+    defer iceoryx2.close_view(move view)
+    let data = iceoryx2.read_board(view)
+    let r = Directory { workspace, epoch: std.bytes.load_u64_le(data.view_of(), 0) }
+    read_state(data.view_of(), r, m)?.command
+}
+
+priv fn recover_last_owner(node: iceoryx2.Node, scope: str, workspace: std.Uuid, home: str, root: str, session: std.Uuid, vars: Vec<(str, str)>) -> bool needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock,
+} fails { Invalid, iceoryx2.Error, WireError, std.sys.IoError } {
+    let scan = Scan { inventory: true }
+    expect_owner(mut scan, scope, session, node.id)?
+    scan_nodes(node, mut scan)?
+    if scan.uncertain { return false }
+    let dead: Vec<(Member, u64)> = []
+    for i in 1..scan.count {
+        let probe = scan.probes[i]
+        let text = std.text.from_utf8_slice(probe.name[20..56]) ?? return false
+        let sid = std.Uuid.parse(text) ?? return false
+        if sid.text() != text { return false }
+        let m = Member { session: sid, instance: std.Uuid { hi: probe.high, lo: probe.low }, membership: .Active }
+        if !confirmed_dead(node, scope, m, false)? { return false }
+        let command = previous_command(node, scope, workspace, m)?
+        if command != 0 && !quiet(command, sid)? { fail iceoryx2.Error.Interrupted }
+        dead.push((m, command))
+    }
+    // Verify the whole set before deleting even one service tag.
+    for (m, _) in dead { freehands.reverify(home, root, m.session, vars)? }
+    let start = std.sys.Clock.now()
+    for (m, command) in dead {
+        while !confirmed_dead(node, scope, m, true)? {
+            if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 { fail iceoryx2.Error.Unavailable }
+            std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+        }
+        if command >> 56 == TRACKED >> 56 { retire_mapping("/fh-w-${serial(command)}") }
+        retire_owner(m.instance)
+    }
+    true
+}

@@ -1,0 +1,311 @@
+/// src/bin/freehands/main.rs. Decode before consulting the profile, project,
+/// dotenv or credentials, including when requesting nested command help.
+namespace freehands
+
+@derive(cli.Command)
+@cli.Command(name: "freehands", version: "freehands 0.2.0", about: "Freehands · coding assistant with unsandboxed code modes", after_help: "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Search; see 'freehands rg --help'")
+priv struct HostArgs {
+    priv options: GlobalFlags
+    priv action: HostAction
+}
+
+// Option<bool> in cli.Command describes a switch. These three options
+// instead take an explicit true/false value (or their default_missing).
+@derive(cli.Value, Copy)
+priv enum BoolValue { True, False }
+
+priv fn switch_value(v: Option<BoolValue>) -> Option<bool> {
+    match v { .Some(value) => .Some(value is .True), .None => .None }
+}
+
+@derive(cli.Command)
+priv struct GlobalFlags {
+    @cli.Command(help: "Select a profile (FREEHANDS_HOME)")
+    priv home: Option<str>
+    priv base_url: Option<str>
+    @cli.Command(value_name: "auto|api|chatgpt")
+    priv auth: Option<str>
+    @cli.Command(help: "Open the native workspace instead of the terminal")
+    priv gui: bool
+    @cli.Command(default_missing: "true", help: "Show inline notebook cells; --notebook=false for classic Chat")
+    priv notebook: Option<BoolValue>
+    @cli.Command(value_name: "BRANCH", help: "Launch in a new managed Git worktree")
+    priv worktree: Option<str>
+    @cli.Command(value_name: "REF", help: "Starting Git revision for --worktree or worktree add")
+    priv base: Option<str>
+    @cli.Command(short: "c", long: "continue", help: "Continue the latest session here")
+    priv latest: bool
+    @cli.Command(value_name: "ID", help: "Browse sessions or resume a unique ID prefix")
+    priv resume: Option<str>
+    @cli.Command(value_name: "self|api")
+    priv memory: Option<str>
+    @cli.Command(default_missing: "true", help: "Use WebSockets for ChatGPT steering; false selects HTTP/2")
+    priv chatgpt_websocket: Option<BoolValue>
+    @cli.Command(default_missing: "true", help: "Reuse SELF responses on a live WebSocket")
+    priv self_continuation: Option<str>
+    @cli.Command(help: "Choose a code mode (see code_mode list)")
+    priv tool: Option<str>
+    @cli.Command(value_name: "ID,ID,...", help: "Restrict Auto to these providers in tab order")
+    priv auto_providers: Option<str>
+    @cli.Command(value_name: "N", default_missing: "4", help: "Maximum independent reads (bare flag: 4)")
+    priv parallel_reads: Option<u64>
+    @cli.Command(help: "Allow explicit peer requests for up to 8 KiB of recent conversation")
+    priv peer_share: bool
+    priv advertise_editing: Option<BoolValue>
+    priv model: Option<str>
+    priv effort: Option<str>
+    priv context_window: Option<u64>
+}
+
+@derive(cli.Command)
+priv enum HostAction {
+    @cli.Command(root: true)
+    Default { @cli.Command(help: "Browse saved sessions across all folders") all: bool },
+    /// Start the interactive terminal (default).
+    Tui,
+    /// Fork a saved conversation by ID prefix, or choose one interactively.
+    Fork { @cli.Command(positional: true) id: Option<str>, @cli.Command(positional: true) prompt: Option<str> },
+    /// Run one unsandboxed task in the current directory and print the final answer.
+    Exec {
+        @cli.Command(positional: true, help: "Task text, or - to read UTF-8 from stdin") prompt: Option<str>,
+        @cli.Command(help: "Emit the answer, session ID and usage as JSON") json: bool,
+        @cli.Command(help: "Emit ready, read one JSON string and hold until stdin closes (requires --json)") sync: bool,
+        @cli.Command(help: "Join workspace peers (default: solo)") peer: bool,
+        @cli.Command(default: "1000", help: "Maximum model steps") max_turns: u64,
+        @cli.Command(help: "Enable SELF compaction at this token threshold") compaction_threshold: Option<u64>,
+        @cli.Command(help: "Allow plaintext API requests to a private IPv4 address; use a scoped proxy token") allow_private_http: bool,
+    },
+    /// Serve Agent Client Protocol v1 over stdio (unsandboxed).
+    Acp,
+    /// Sign in with ChatGPT using the browser or revoke a saved login.
+    Login { logout: bool },
+    /// Check credentials and list the number of available models.
+    Doctor,
+    /// Manage trusted executable code modes.
+    @cli.Command(alias: "code_mode")
+    CodeMode(ModeAction),
+    /// List, export or delete local sessions.
+    Sessions(SessionFlags),
+    /// List, add, merge, remove or finish linked Git checkouts.
+    Worktree(TreeAction),
+    /// Inspect and coordinate with live sessions in this workspace.
+    Peer(PeerAction),
+    /// Manage user-level MCP servers and call tools.
+    Mcp(McpAction),
+}
+
+@derive(cli.Command)
+priv struct SessionFlags {
+    @cli.Command(help: "Include sessions from every folder") priv all: bool
+    @cli.Command(default: "30", help: "Maximum sessions to list") priv limit: u64
+    priv action: SessionAction
+}
+
+@derive(cli.Command)
+priv enum SessionAction {
+    @cli.Command(root: true) Default,
+    /// Show recent conversations (default).
+    List,
+    /// Export by ID or unique prefix, defaulting to Markdown on stdout.
+    Export { @cli.Command(positional: true) id: str, html: bool, @cli.Command(short: "o") output: Option<str> },
+    /// Rename a closed session.
+    Rename { @cli.Command(positional: true) id: str, @cli.Command(positional: true) title: str },
+    /// Permanently delete a closed session.
+    Rm { @cli.Command(positional: true) id: str, @cli.Command(short: "y", help: "Skip confirmation") yes: bool },
+}
+
+@derive(cli.Command)
+priv enum ModeAction {
+    /// List installed and pending providers without running them.
+    List,
+    /// Register a trusted directory using its manifests.
+    Add {
+        @cli.Command(positional: true, value_name: "DIRECTORY_OR_NAME") source: str,
+        @cli.Command(positional: true) directory: Option<str>,
+        @cli.Command(help: "Require mise and approve locked installation and worker verification") mise: bool,
+        @cli.Command(short: "y", help: "Approve installation and verification without prompting") yes: bool,
+    },
+    /// Install a pending provider by name.
+    Install { @cli.Command(positional: true) name: str, @cli.Command(short: "y") yes: bool },
+    /// Remove a registration, not the original files.
+    Remove { @cli.Command(positional: true) name: str },
+    /// Verify the worker handshake in a temporary directory.
+    Check { @cli.Command(positional: true) name: str },
+}
+
+@derive(cli.Command)
+priv enum TreeAction {
+    @cli.Command(root: true) Default,
+    /// Show branch, path, dirty state and open sessions.
+    List,
+    /// Create a managed checkout.
+    Add { @cli.Command(positional: true) branch: str },
+    /// Merge a clean linked branch into the main checkout.
+    Merge { @cli.Command(positional: true) target: Option<str> },
+    /// Remove an inactive, clean checkout.
+    Rm { @cli.Command(positional: true) target: str, @cli.Command(short: "d") delete_branch: bool },
+    /// Merge, remove and optionally delete the merged branch.
+    Finish { @cli.Command(positional: true) target: str, @cli.Command(short: "d") delete_branch: bool },
+}
+
+@derive(cli.Command)
+priv enum PeerAction {
+    List,
+    Context { @cli.Command(positional: true) id: str },
+    Diff { @cli.Command(positional: true) id: str },
+    Say { to: Option<str>, @cli.Command(positional: true) message: str },
+}
+
+@derive(cli.Command)
+priv enum McpAction {
+    List,
+    /// Register an HTTP URL or supply a stdio command after --.
+    Add { @cli.Command(positional: true) name: str, url: Option<str>, @cli.Command(positional: true) command: Vec<cli.RawOperand> },
+    Remove { @cli.Command(positional: true) name: str },
+    Tools { @cli.Command(positional: true) server: str, @cli.Command(positional: true) tool: Option<str> },
+    Call { @cli.Command(positional: true) server: str, @cli.Command(positional: true) tool: str, @cli.Command(positional: true) arguments: Option<str> },
+}
+
+// Clap takes an optional separated value for just these three flags, with
+// subcommands taking precedence. cli.Command accepts optional values with '='.
+// Never inspect the literal tail (especially a registered MCP process argv).
+priv fn launch_args(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let flag = args[i]
+        i += 1
+        if flag == "--" {
+            for j in i-1..args.len() { out.push(args[j].clone()) }
+            break
+        }
+        if flag == "--worktree" || flag == "--resume" || flag == "--parallel-reads" {
+            let named = i < args.len() && !args[i].starts_with("-") && match args[i] {
+                "login" | "doctor" | "tui" | "acp" | "exec" | "fork" | "peer" | "mcp" | "code_mode" | "code-mode" | "sessions" | "worktree" => false
+                _ => true
+            }
+            if named { out.push("$flag=${args[i]}"); i += 1 }
+            else if flag == "--parallel-reads" { out.push(flag.clone()) }
+            else { out.push("$flag=") }
+        } else { out.push(flag.clone()) }
+    }
+    out
+}
+
+priv fn parse(args: Vec<str>) -> Options fails { cli.Usage } {
+    let parsed = cli.matches(cli.describe<HostArgs>("freehands"), launch_args(args))?
+    // cli.Command accepts repeated switches. The reference rejects them,
+    // including mixtures of short and long spellings. Only MCP's raw tail
+    // can repeat; -- also ends option recognition there.
+    let seen: Vec<cli.ArgId> = []
+    for hit in parsed.hits {
+        if hit.after_double_dash { continue }
+        if seen.contains(hit.arg) { fail cli.refuse("Repeated argument: ${parsed.spec.field(hit.arg)}") }
+        seen.push(hit.arg)
+    }
+    let HostArgs { options: g, action } = cli.Command.decode<HostArgs>(parsed, cli.ROOT_CMD)?
+    if g.parallel_reads == .Some(0) { fail cli.refuse("--parallel-reads must be positive") }
+    if g.auth is .Some(auth) && auth != "auto" && auth != "api" && auth != "chatgpt" { fail cli.refuse("Expected --auth auto, api or chatgpt") }
+    if g.memory is .Some(memory) && memory != "self" && memory != "api" { fail cli.refuse("Expected --memory self or api") }
+    let o = Options { command: .Tui, home: g.home.clone(), gui: g.gui, latest: g.latest, launch_tree: g.worktree.clone(), base: g.base.clone() }
+    let e = ExecOptions {
+        auth: g.auth.clone() ?? "", base_url: g.base_url.clone() ?? "", memory: g.memory.clone() ?? "", notebook: switch_value(g.notebook),
+        model: g.model.clone() ?? "", effort: g.effort.clone() ?? "", window: g.context_window, tool: g.tool.clone() ?? "",
+        providers: g.auto_providers.clone(), parallel_reads: g.parallel_reads, advertise: switch_value(g.advertise_editing),
+        peer_share: g.peer_share, chatgpt_websocket: switch_value(g.chatgpt_websocket),
+    }
+    if e.window == .Some(0) { e.window = .Some(1) }
+    if g.self_continuation is .Some(text) {
+        e.continuation = boolish(text) ?? fail cli.refuse("Expected a boolean for --self-continuation")
+        e.custom_continuation = e.continuation
+    }
+    match move action {
+        .Default { all } => {
+            if all { o.all = true; o.command = if o.gui { .Gui } else { .Browse } }
+        }
+        .Tui => ()
+        .Fork { id, prompt } => {
+            if g.latest || g.resume is .Some(_) || o.launch_tree is .Some(_) { fail cli.refuse("fork cannot be combined with --continue, --resume or --worktree") }
+            o.fork = true
+            o.picker = id is .None
+            o.prefix = move id ?? ""
+            e.prompt = move prompt ?? ""
+        }
+        .Exec { prompt, json, sync, peer, max_turns, compaction_threshold, allow_private_http } => {
+            if sync && (!json || prompt is .Some(_)) { fail cli.refuse("--sync requires --json and conflicts with a prompt") }
+            if max_turns == 0 || compaction_threshold == .Some(0) { fail cli.refuse("Step and token limits must be positive") }
+            o.command = .Exec
+            e.prompt = move prompt ?? "-"
+            e.sync = sync
+            e.peer = peer
+            e.json = json
+            e.max_turns = max_turns
+            e.threshold = compaction_threshold
+            if allow_private_http && g.auth is .None { fail cli.refuse("--allow-private-http requires --auth") }
+            e.allow_private_http = allow_private_http
+        }
+        .Login { logout } => o.command = if logout { .Logout } else { .Login }
+        .Doctor => o.command = .Doctor
+        .Acp => o.command = .Acp
+        .Sessions(s) => {
+            o.all = s.all
+            o.limit = s.limit
+            match move s.action {
+                .List | .Default => o.command = .List
+                .Export { id, html, output } => { o.command = .Export; o.prefix = id; o.html = html; o.output = output }
+                .Rename { id, title } => {
+                    if title.trim_view().is_empty() { fail cli.refuse("Expected a nonempty title") }
+                    o.command = .Rename; o.prefix = id; o.label = title.trim()
+                }
+                .Rm { id, yes } => { o.command = .Remove; o.prefix = id; o.yes = yes }
+            }
+        }
+        .CodeMode(mode) => {
+            let check_name = !(mode is .List) && !(mode is .Add { .. })
+            match move mode {
+                .List => o.command = .Providers
+                .Add { source, directory, mise, yes } => {
+                    o.command = .AddMode; o.mise = mise; o.yes = yes
+                    if directory is .Some(dir) { o.label = dir.clone(); o.prefix = source } else { o.label = source }
+                    if o.label.is_empty() { fail cli.refuse("Expected a provider directory") }
+                }
+                .Check { name } => { o.command = .Providers; o.prefix = name }
+                .Install { name, yes } => { o.command = .InstallMode; o.prefix = name; o.yes = yes }
+                .Remove { name } => { o.command = .RemoveMode; o.prefix = name }
+            }
+            if check_name && !valid_id(o.prefix) { fail cli.refuse("Invalid code mode name") }
+        }
+        .Worktree(tree) => {
+            o.command = .Worktrees
+            o.worktree = match move tree {
+                .List | .Default => .List
+                .Add { branch } => .Add(branch)
+                .Merge { target } => .Manage { target, integrate: true, remove: false, delete: false }
+                .Rm { target, delete_branch } => .Manage { target: .Some(target), integrate: false, remove: true, delete: delete_branch }
+                .Finish { target, delete_branch } => .Manage { target: .Some(target), integrate: true, remove: true, delete: delete_branch }
+            }
+        }
+        .Peer(peer) => {
+            o.command = .Peer
+            o.peer = match move peer {
+                .List => .List
+                .Say { to, message } => .Say { to, message }
+                .Diff { id } => .Diff(id)
+                .Context { id } => .Context(id)
+            }
+        }
+        .Mcp(action) => { o.command = .Mcp; o.mcp = parse_mcp(move action)? }
+    }
+    if g.resume is .Some(prefix) {
+        if o.latest { fail cli.refuse("--continue conflicts with --resume") }
+        o.picker = prefix.is_empty()
+        o.prefix = prefix.clone()
+    }
+    if (o.latest || g.resume is .Some(_)) && (o.command != .Tui || o.launch_tree is .Some(_)) { fail cli.refuse("Resume requires an interactive session without --worktree") }
+    if o.gui && o.command != .Tui && o.command != .Gui { fail cli.refuse("--gui is only available for interactive sessions") }
+    if e.notebook is .Some(_) && o.command != .Tui { fail cli.refuse("--notebook is only available for interactive sessions") }
+    if o.launch_tree is .Some(_) && o.command != .Tui && o.command != .Acp { fail cli.refuse("Use --worktree only at TUI or ACP launch") }
+    if o.base is .Some(_) && o.launch_tree is .None && !(o.worktree is .Add(_)) { fail cli.refuse("Use --base with --worktree or worktree add") }
+    o.exec = e
+    o
+}

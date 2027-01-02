@@ -1,11 +1,101 @@
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel:host_test.bzl", "host_test")
 
+# Reuse the actual black-box tests and their Rust fixtures. Only the host
+# changes. Keep the complete reference suites enabled throughout the port.
+_RUST = "//src/bin:freehands-rust"
+_BLOOD = "//src/bin:freehands"
+_STRESS = "//src/bin:blood_stress_host"
+
+_SUITES = [(s, _RUST, []) for s in ["acp", "mcp", "peer_stress", "protocol", "state"]] + [
+    ("acp", _BLOOD, []),
+    ("peer_stress", _STRESS, []),
+    ("state", _BLOOD, ["management::", "credentials::doctor_cli", "credentials::logout_cli"]),
+    ("mcp", _BLOOD, []),
+    ("protocol", _BLOOD, ["notebook::plugins::" + case for case in [
+        "directory_add_reads_the_manifest_without_running_the_worker",
+        "list_reports_bad_manifests_and_rejects_mixed_case_ids",
+        "mise_requires_approval_and_checks_before_publish",
+        "mise_code_switch_checks_the_current_source_and_requires_approval",
+        "mise_settings_can_extend_a_live_custom_registry",
+        "inspector_counts_successes_without_optional_depth",
+        "cancel_auto_prompt_at_startup_and_on_session_switch",
+        "switch_cancels_stalled_handshake_before_discarding_current_mode",
+        "auto_skips_bundled_cpp_when_only_the_prompt_works",
+        "peered_inspectors_are_consumed_once_and_reaped_on_finish",
+        "failed_speculation_keeps_healthy_slot_and_stops_refilling",
+        "external_worker_cannot_keep_a_detached_child_between_cells",
+        "mise_shipped_definitions_are_pending_until_installed_per_user",
+        "shipped_mise_providers_are_pending_without_setup",
+        "mise_shipped_manifests_and_locks_stay_in_sync",
+        "python_notebook",
+        "worker_rejects_invalid_or_oversized_greetings",
+        "external_worker_registration_capabilities_and_reset",
+        "stateless_worker_and_descriptor_mismatch",
+        "babashka_example_worker",
+        "nbb_example_worker",
+    ]] + ["notebook::jobs::" + case for case in [
+        "solo_bash_background_work_spans_fresh_shells_and_stops_at_turn_end",
+        "launch_failures_release_slots_and_simultaneous_exits_preserve_history",
+        "supervisor_unblocks_signals_and_allows_graceful_timeout",
+        "cancel_stops_job_tree",
+        "interrupt_between_cells_drains_job_tree",
+        "interrupt_during_await_drains_job_tree",
+        "parent_death_stops_job_tree",
+        "parent_death_stops_shell_tree",
+        "parent_death_stops_foreground_tree",
+        "foreground_helper_cleanup_preserves_bindings_and_managed_build",
+        "direct_session_child_preserves_bindings_and_managed_build",
+        "detached_foreground_helper_preserves_bindings_and_managed_build",
+        "starlark_drains_detached_helper_ignoring_term",
+        "blood_drains_detached_helper_ignoring_term",
+        "leader_exit_stops_job_tree",
+        "subreaper_collects_detached_descendant",
+        "deadline_forces_stubborn_tree_to_stop",
+        "cell_timeout_during_await_drains_before_notebook_reuse",
+        "javascript_timeout_drains_job_tree_before_reuse",
+        "starlark_timeout_drains_job_tree_before_reuse",
+    ]] + [
+        "steering::terminal_automatic_and_empty_successors_replay_the_steer_once",
+        "steering::terminal_result_only_successor_preserves_rollback_and_never_repeats_bash",
+        "steering::terminal_interrupted_successor_restores_steer_before_followups",
+        "terminal::",
+        "notebook::ripgrep_subcommand_preserves_",
+        "notebook::ripgrep_subcommand_respects_gitignore_in_exported_trees",
+        "notebook::ripgrep_subcommand_owns_flags_and_skips_agent_startup",
+        "notebook::blood_alone_uses_bgrep_when_rg_is_missing",
+        "notebook::blood_resident_vm_helpers_and_isolation",
+        "notebook::filesystem_activity_is_opt_in_and_not_tool_output",
+        "notebook::bash_ripgrep_fallback_preserves_pipes_and_arguments",
+        "notebook::starlark_ripgrep_fallback_in_foreground_and_managed_job",
+        "notebook::javascript_ripgrep_fallback_and_pending_continuation_reset",
+        "notebook::javascript_checkpoints_restore_bindings_without_replaying_effects",
+        "notebook::starlark_checkpoints_inspect_and_managed_jobs",
+        "notebook::peered_exec_rejects_stale_write_with_only_the_exact_modified_hunk",
+        "notebook::peered_exec_invalidates_only_observed_paths",
+        "notebook::sync_exec_waits_for_a_ticket_and_holds_the_session_until_eof",
+        "notebook::jobs::peered_bash_drains_detached_writers_before_returning",
+        "notebook::solo_text_exec_does_not_snapshot_the_workspace",
+        "notebook::solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure",
+        "notebook::exec_inspections_overlap_without_resetting_the_live_notebook",
+        "notebook::peered_inspections_share_one_workspace_grant",
+        "notebook::ocaml_notebook_persists_bindings_and_pops_without_replaying_writes",
+        "notebook::exec_jobs_span_cells_and_keep_output_separate",
+        "notebook::auto_provider_overrides_are_ordered_and_process_local",
+        "notebook::auto_cli_preserves_sql_across_other_calls_and_isolated_reset",
+    ]),
+]
+
 [host_test(
-    name = suite,
+    name = ("blood_" if host != _RUST else "") + suite,
+    host = host,
+    args = cases,
     # The protocol suite launches real compilers. Peer stress also runs the
     # three additional capacity trials in a single Bazel invocation on Unix.
     size = "medium" if suite in ["protocol", "peer_stress"] else "small",
+    # ACP runs dozens of independent editor/agent processes; on Windows
+    # startup alone puts both hosts near the 60-second small target limit.
+    windows_size = "medium" if suite == "acp" else None,
     crate_root = "mcp.rs" if suite == "mcp" else suite + "/main.rs",
     srcs = ["//bazel:runfiles.rs"] + glob(["common/*.rs"]) + (["mcp.rs"] if suite == "mcp" else glob([suite + "/**/*.rs"])),
     compile_data = [
@@ -24,7 +114,7 @@ load("//bazel:host_test.bzl", "host_test")
         "//code_modes/optional/python:mise.lock",
         "//code_modes/optional/python:mise.toml",
     ] if suite == "protocol" else [],
-    data = [
+    data = (["//src/bin:providers"] if host == _STRESS else []) + ([_RUST] if host == _BLOOD and suite == "acp" else []) + ([
         "//code_modes:bb-launcher",
         "@optional_python//:python",
         "@optional_python//:files",
@@ -35,10 +125,10 @@ load("//bazel:host_test.bzl", "host_test")
         "@optional_nbb//:node",
         "@optional_nbb//:nbb_bin",
         "@optional_nbb//:nbb_modules",
-    ] if suite == "protocol" else [],
+    ] if suite == "protocol" else []),
     rustc_env = {
-        "CARGO_BIN_EXE_freehands": "$(rootpath //src/bin:freehands)",
-    } | ({
+        "CARGO_BIN_EXE_freehands": "$(rootpath %s)" % host,
+    } | ({"FH_BLOOD_STRESS": "1"} if host == _STRESS else {}) | ({"FH_REFERENCE_EDITOR": "$(rootpath %s)" % _RUST} if host == _BLOOD and suite == "acp" else {}) | ({
         "FREEHANDS_BB_LAUNCHER": "$(rootpath //code_modes:bb-launcher)",
         "FREEHANDS_TEST_PYTHON": "$(rlocationpath @optional_python//:python)",
         "FREEHANDS_TEST_NUMPY": "$(rlocationpath @notebook_wheels//numpy:whl)",
@@ -51,4 +141,13 @@ load("//bazel:host_test.bzl", "host_test")
     aliases = aliases(),
     crate_features = crate_data()["crate_features"],
     deps = ["//src:core"] + all_crate_deps(normal = True, normal_dev = True),
-) for suite in ["acp", "mcp", "peer_stress", "protocol", "state"]]
+) for suite, host, cases in _SUITES]
+
+# Only the ignored tree_fixture and held_job run here. Blood owns the job,
+# supervisor, live sample collection, cancellation, and history assertions.
+filegroup(
+    name = "tree_fixture",
+    testonly = True,
+    srcs = [":protocol"],
+    visibility = ["//blood:__pkg__"],
+)

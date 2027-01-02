@@ -1,0 +1,461 @@
+/// src/session/undo/tests/{restore,safety}.rs. Exercise real Git objects,
+/// including the private index, rather than stubbing the dry-run plan.
+namespace freehands
+
+priv struct UndoFixture { priv repo: Snapshots, priv dir: str }
+
+priv fn undo_fixture() -> UndoFixture needs { std.sys.Fs, std.os.Libc, std.sys.Env } fails { std.sys.IoError, std.os.Errno } {
+    let parent = if std.os.target() is .Windows { "C:\\fh" } else { std.sys.temp_dir() }
+    std.sys.Fs.make_dir_all(parent)?
+    let base = std.os.temp_dir(parent, "undo")?
+    errdefer { let _ = try std.sys.Fs.remove_tree(base) }
+    let home = std.os.physical_path(base)?
+    let dir = child_path(child_path(home, "sessions"), FIRST)
+    let work = child_path(home, "work")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.make_dir_all(work)?
+    let repo = workspace_snapshots(work, dir, std.sys.Env.vars()) ?? fail provider_error("No snapshots")
+    UndoFixture { repo, dir }
+}
+
+priv fn cleanup_fixture(f: UndoFixture) needs { std.sys.Fs } {
+    let home = std.path.parent_in(std.path.host_flavor(), f.repo.sessions) ?? return
+    let _ = try std.sys.Fs.remove_tree(home)
+}
+
+priv fn UndoFixture.path(f: UndoFixture, name: str) -> str { child_path(f.repo.root, name) }
+priv fn UndoFixture.write(f: UndoFixture, name: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(f.path(name), data)?
+}
+priv fn UndoFixture.read(f: UndoFixture, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(f.path(name))?
+}
+priv fn UndoFixture.start(f: UndoFixture) -> SnapshotTurn needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    begin_snapshot(f.repo.clone(), f.dir, FIRST, "edit")?
+}
+priv fn finish_edit(move turn: SnapshotTurn, names: Vec<str>) -> str needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let id = turn.row.commit.clone()
+    let before = Boundary { before: id.clone() }
+    let _ = verify_command(mut turn, before, names)?
+    let _ = finish_checkpoint(move turn)?
+    id
+}
+
+test "modified deleted added unicode binary and two undos" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("说明 [1].md", "old\n")?
+        p.write("gone", "removed")?
+        p.write("binary", "\0a")?
+        let one = p.start()?
+        p.write("说明 [1].md", "new\n")?
+        p.write("added", "")?
+        p.write("binary", "\0b")?
+        std.sys.Fs.remove(p.path("gone"))?
+        let _ = finish_edit(move one, ["说明 [1].md", "added", "binary", "gone"])?
+        let two = p.start()?
+        p.write("added", "second")?
+        let _ = finish_edit(move two, ["added"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert p.read("added")? == ""
+        let all = preview_undo(p.repo, p.dir, FIRST)?
+        assert all.steps.len() == 4
+        assert undo_turn(p.repo, p.dir, FIRST, all, false)? is .None
+        assert !std.sys.Fs.exists(p.path("added"))?
+        assert p.read("说明 [1].md")? == "old\n" && p.read("gone")? == "removed" && p.read("binary")? == "\0a"
+        assert session_history(p.dir)?.is_empty()
+    }
+}
+
+test "undo and rewind keep other lines between and after turns" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"
+        p.write("a", lines)?
+        p.write("b", "before")?
+        let one = p.start()?
+        p.write("a", lines.replace("one", "agent"))?
+        let start = finish_edit(move one, ["a"])?
+        p.write("a", p.read("a")?.replace("eight", "user8"))?
+        let two = p.start()?
+        p.write("b", "after")?
+        let _ = finish_edit(move two, ["b"])?
+        p.write("a", p.read("a")?.replace("five", "user5"))?
+        let plan = preview_undo(p.repo, p.dir, FIRST, .Some(start))?
+        assert plan.kept == ["a"] && plan.conflicts.is_empty()
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert p.read("a")? == lines.replace("eight", "user8").replace("five", "user5")
+        assert p.read("b")? == "before"
+    }
+}
+
+test "conflicts stop whole plan and put back only replaced files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("a", "original")?
+        p.write("b", "before")?
+        p.write("pic", "\0one")?
+        let one = p.start()?
+        p.write("a", "agent")?
+        p.write("new", "created")?
+        p.write("pic", "\0two")?
+        let start = finish_edit(move one, ["a", "new", "pic"])?
+        p.write("a", "human")?
+        p.write("pic", "\0three")?
+        p.write("new", "later")?
+        p.write("notes", "mine")?
+        let two = p.start()?
+        p.write("b", "after")?
+        let _ = finish_edit(move two, ["b"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST, .Some(start))?
+        assert plan.conflicts == ["a", "new", "pic"]
+        assert (try undo_turn(p.repo, p.dir, FIRST, plan, false)) is .Err(_)
+        assert p.read("b")? == "after" && session_history(p.dir)?.len() == 2
+        let recovery = undo_turn(p.repo, p.dir, FIRST, plan, true)? ?? fail std.NotFound {}
+        assert p.read("b")? == "before" && p.read("a")? == "original" && !std.sys.Fs.exists(p.path("new"))?
+        put_back(p.repo, FIRST, recovery)?
+        assert p.read("a")? == "human" && p.read("pic")? == "\0three" && p.read("new")? == "later"
+        assert p.read("b")? == "before" && p.read("notes")? == "mine"
+    }
+}
+
+test "changing files after confirmation and overlapping sessions stop restore" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("a", "old")?
+        let turn = p.start()?
+        p.write("a", "first")?
+        let _ = finish_edit(move turn, ["a"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        p.write("a", "external")?
+        assert (try undo_turn(p.repo, p.dir, FIRST, plan, true)) is .Err(_)
+        assert p.read("a")? == "external"
+        p.write("a", "first")?
+        let dir = child_path(p.repo.sessions, SECOND)
+        std.sys.Fs.create_dir(dir)?
+        std.sys.write_text(child_path(dir, "session.json"), "{\"cwd\":${std.json.encode(p.repo.root)}}")?
+        let peer = begin_snapshot(p.repo.clone(), dir, SECOND, "another editor")?
+        assert (try undo_turn(p.repo, p.dir, FIRST, plan, true)) is .Err(_)
+        p.write("a", "peer")?
+        let _ = finish_edit(move peer, ["a"])?
+        p.write("a", "first")?
+        assert (try undo_turn(p.repo, p.dir, FIRST, plan, true)) is .Err(_)
+        assert p.read("a")? == "first" && session_history(p.dir)?.len() == 1
+    }
+}
+
+test "write during restore planning stops the whole plan" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("b", "old")?
+        let turn = p.start()?
+        p.write("a", "added")?
+        p.write("b", "changed")?
+        let _ = finish_edit(move turn, ["a", "b"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        let db = transfer_db(p.repo, plan.now)?
+        p.write("b", "later save from another program")?
+        assert (try apply_inverse(p.repo, plan, true, mut db)) is .Err(_)
+        assert p.read("a")? == "added" && p.read("b")? == "later save from another program"
+    }
+}
+
+test "missing restore blob preserves failing file and rolls back previous" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("a", "before a")?
+        p.write("b", "before b")?
+        let turn = p.start()?
+        p.write("a", "edited a")?
+        p.write("b", "edited b")?
+        let _ = finish_edit(move turn, ["a", "b"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        let db = transfer_db(p.repo, plan.now)?
+        let (oid, _) = plan.steps[1].after ?? fail std.NotFound {}
+        let id = oid.to_hex()
+        let blob = child_path(child_path(child_path(p.repo.dir, "objects"), id[0..2].clone()), id[2..id.len()].clone())
+        std.sys.Fs.rename(blob, p.path("missing-blob"))?
+        assert (try apply_inverse(p.repo, plan, false, mut db)) is .Err(_)
+        assert p.read("a")? == "edited a" && p.read("b")? == "edited b"
+    }
+}
+
+test "ignored file at deleted path aborts before any install" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("b", "before")?
+        let turn = p.start()?
+        std.sys.Fs.remove(p.path("b"))?
+        p.write("a", "added")?
+        let _ = finish_edit(move turn, ["a", "b"])?
+        p.write(".gitignore", "b\n")?
+        p.write("b", "not in index")?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert (try undo_turn(p.repo, p.dir, FIRST, plan, true)) is .Err(_)
+        assert p.read("a")? == "added" && p.read("b")? == "not in index"
+    }
+}
+
+test "a directory or a newly nested repository never becomes a restore target" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.Fs.make_dir_all(p.path("container/deep/.git"))?
+        for name in ["container", "container/deep/old", ".git/HEAD", "../outside", "sub/../other", "sub/.GIT/config"] {
+            assert (try restore_path(p.repo.root, name, true)) is .Err(_)
+        }
+    }
+}
+
+test "an external symlink parent is never followed even if the replacement bytes match" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        if std.os.target() is .Windows { return }
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let outside = child_path(p.dir, "outside")
+        std.sys.write_text(outside, "unchanged")?
+        let links = p.start()?
+        std.sys.Fs.create_dir(p.path("container"))?
+        std.os.symlink(outside, p.path("link"))?
+        std.os.symlink(outside, p.path("container/link"))?
+        let _ = finish_edit(move links, ["link", "container/link"])?
+        let remove = preview_undo(p.repo, p.dir, FIRST)?
+        let _ = undo_turn(p.repo, p.dir, FIRST, remove, false)?
+        assert !std.sys.Fs.exists(p.path("container"))? && !std.sys.Fs.exists(p.path("link"))?
+        assert std.sys.Fs.read_text(outside)? == "unchanged"
+        std.sys.Fs.create_dir(p.path("dir"))?
+        p.write("dir/tracked", "old")?
+        let turn = p.start()?
+        p.write("dir/tracked", "external")?
+        let _ = finish_edit(move turn, ["dir/tracked"])?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        let target = child_path(p.dir, "moved")
+        std.sys.Fs.rename(p.path("dir"), target)?
+        std.os.symlink(target, p.path("dir"))?
+        let db = transfer_db(p.repo, plan.now)?
+        assert (try apply_inverse(p.repo, plan, true, mut db)) is .Err(_)
+        assert std.sys.Fs.read_text(child_path(target, "tracked"))? == "external"
+    }
+}
+
+/// src/session/undo/tests/{restore,attribution}.rs. Exercise the same private
+/// commit graph and journal handles as the terminal, including replay.
+priv fn capture_version(p: UndoFixture, mut turn: SnapshotTurn, path: str, text: str) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let start = command_boundary(mut turn, [path.clone()])?
+    p.write(path, text)?
+    verify_command(mut turn, start, [path.clone()])?.patch
+}
+
+priv fn action_for(diff: InlineDiff, key: str) -> Restore fails { std.sys.IoError } {
+    let saved = std.json.encode(diff.actions)
+    let actions = std.json.decode<Map<str, Restore>>(saved) ?? fail provider_error("Invalid restore header")
+    actions.get_cloned_str(key) ?? fail provider_error("No action for $key")
+}
+
+test "rejecting an earlier command keeps later turn edits out of the revised patch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let path = "a [1].txt"
+        let key = "M a [1].txt"
+        let original = "first\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\nlast\n"
+        p.write(path, original)?
+        let turn = p.start()?
+        let first = original.replace("first", "command one")
+        let both = first.replace("last", "command two\nextra")
+        let one = capture_version(p, mut turn, path, first)?
+        let _ = capture_version(p, mut turn, path, both)?
+        let full = finish_checkpoint(move turn)?.patch
+        assert full.text.contains("+3 -2")
+        p.write(path, both.replace("7", "external"))?
+        let result = restore_file(p.repo, p.dir, FIRST, action_for(one, key)?)?
+        assert result.remaining.text.contains("+2 -1") && result.remaining.text.contains("+command two")
+        assert !result.remaining.text.contains("command one") && !result.remaining.text.contains("external")
+        let stale = action_for(full, key)?
+        assert (try restore_file(p.repo, p.dir, FIRST, stale)) is .Err(_)
+        assert p.read(path)? == original.replace("7", "external").replace("last", "command two\nextra")
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert plan.steps.len() == 1 && plan.kept == [path.clone()] && plan.conflicts.is_empty()
+        let _ = undo_turn(p.repo, p.dir, FIRST, plan, false)?
+        assert p.read(path)? == original.replace("7", "external")
+    }
+}
+
+test "successive inline undos reach zero and leave other file actions valid" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let turn = p.start()?
+        let add = capture_version(p, mut turn, "a", "created\n")?
+        let from = command_boundary(mut turn, ["a", "b"])?
+        p.write("a", "created\nupdated\n")?
+        p.write("b", "other")?
+        let edit = verify_command(mut turn, from, ["a", "b"])?.patch
+        let full = finish_checkpoint(move turn)?.patch
+        let event = restore_file(p.repo, p.dir, FIRST, action_for(edit, "M a")?)?
+        assert event.remaining.text.starts_with("A a +1 -0") && p.read("a")? == "created\n"
+        let again = restore_file(p.repo, p.dir, FIRST, action_for(add, "A a")?)?
+        assert again.event.command is .None && again.remaining.text.is_empty()
+        assert !std.sys.Fs.exists(p.path("a"))?
+        p.write("a", "unrelated new file")?
+        let _ = restore_file(p.repo, p.dir, FIRST, action_for(full, "A b")?)?
+        assert !std.sys.Fs.exists(p.path("b"))? && preview_undo(p.repo, p.dir, FIRST)?.steps.is_empty()
+        assert p.read("a")? == "unrelated new file"
+    }
+}
+
+test "selective undo preserves unclaimed and later edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        for undeclared in [false, true] {
+            let p = undo_fixture()?
+            defer cleanup_fixture(p)
+            p.write("file", "base\n2\n3\n4\n5\n6\n7\n")?
+            let turn = p.start()?
+            let _ = capture_version(p, mut turn, "file", "ours\n2\n3\n4\n5\n6\n7\n")?
+            let gap = command_boundary(mut turn, [])?
+            p.write("file", "ours\n2\n3\n4\n5\n6\nexternal\n")?
+            if undeclared { let _ = verify_command(mut turn, gap, [])? }
+            p.write("other", "unrelated\n")?
+            let diff = finish_checkpoint(move turn)?.patch
+            assert diff.text.contains("+external") && diff.text.contains("+unrelated") && diff.actions.len() == 1
+            let action = action_for(diff, "M file")?
+            assert action.local_only && preview_undo(p.repo, p.dir, FIRST)?.steps.is_empty()
+            p.write("file", "later\n2\n3\n4\n5\n6\nexternal\n")?
+            assert (try restore_file(p.repo, p.dir, FIRST, action)) is .Err(_)
+            assert p.read("file")?.starts_with("later")
+            p.write("file", "ours\n2\n3\nlater\n5\n6\nexternal\n")?
+            let remaining = restore_file(p.repo, p.dir, FIRST, action)?.remaining
+            assert remaining.text.contains("+external") && !remaining.text.contains("later") && remaining.actions.is_empty()
+            assert p.read("file")? == "base\n2\n3\nlater\n5\n6\nexternal\n"
+            assert (try restore_file(p.repo, p.dir, FIRST, action)) is .Err(_)
+        }
+    }
+}
+
+test "selective undo refuses overlapping turn edits and forged partial handles" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("file", "base\n")?
+        let turn = p.start()?
+        let _ = capture_version(p, mut turn, "file", "ours\n")?
+        p.write("file", "external\n")?
+        let diff = finish_checkpoint(move turn)?.patch
+        assert diff.actions.is_empty()
+        let row = session_history(p.dir)?[0]
+        let action = Restore { local_only: true, turn: row.commit.clone(), before: row.commit.clone(), after: row.end.clone() ?? fail std.NotFound {}, status: "M", path: "file" }
+        assert (try restore_file(p.repo, p.dir, FIRST, action)) is .Err(_)
+        assert p.read("file")? == "external\n"
+    }
+}
+
+test "mixed undo rechecks peers and reverses multiple local intervals" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("file", "base\n2\n3\n4\n5\n6\n7\n")?
+        let turn = p.start()?
+        for text in ["one", "two"] { let _ = capture_version(p, mut turn, "file", "$text\n2\n3\n4\n5\n6\n7\n")? }
+        p.write("file", "two\n2\n3\n4\n5\n6\nother\n")?
+        let action = action_for(finish_checkpoint(move turn)?.patch, "M file")?
+        let dir = child_path(p.repo.sessions, SECOND)
+        std.sys.Fs.create_dir(dir)?
+        std.sys.write_text(child_path(dir, "session.json"), "{\"cwd\":${std.json.encode(p.repo.root)}}")?
+        let peer = begin_snapshot(p.repo.clone(), dir, SECOND, "read")?
+        assert (try restore_file(p.repo, p.dir, FIRST, action)) is .Err(_)
+        assert p.read("file")?.starts_with("two")
+        let _ = finish_checkpoint(move peer)?
+        let _ = restore_file(p.repo, p.dir, FIRST, action)?
+        assert p.read("file")? == "base\n2\n3\n4\n5\n6\nother\n"
+    }
+}
+
+test "comparison combines verified intervals across turns and never lends out a restore handle" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let file = "a [1].txt"
+        assert (try snapshot_changes(p.repo, p.dir, FIRST, false, "")) is .Err(_)
+        p.write(file, "original\n")?
+        let one = p.start()?
+        let _ = capture_version(p, mut one, file, "initial\n")?
+        let _ = finish_checkpoint(move one)?
+        let two = p.start()?
+        let _ = capture_version(p, mut two, file, "final\n")?
+        let _ = finish_checkpoint(move two)?
+        p.write("a 1.txt", "unselected\n")?
+        let path = child_path(p.dir, "snapshots.json")
+        let saved = std.sys.Fs.read_text(path)?
+        let full = snapshot_changes(p.repo, p.dir, FIRST, true, file)?
+        assert full.starts_with("M a [1].txt +1 -1") && full.contains("-original") && full.contains("+final")
+        assert !full.contains("unselected")
+        let feed = ChatFeed {}
+        show_comparison(mut feed, full)
+        let item = feed.diffs[0].files[0]
+        assert item.expanded && item.action is .None
+        p.write(file, "another edit\n")?
+        let external = snapshot_changes(p.repo, p.dir, FIRST, false, "")?
+        assert external.contains("External: a 1.txt") && external.contains("Shared: a [1].txt")
+        assert external.contains("-initial") && external.contains("+another edit")
+        assert std.sys.Fs.read_text(path)? == saved
+    }
+}
+
+test "Git comparison is one disclosure even when body text resembles a checkpoint header" {
+    let feed = ChatFeed {}
+    show_comparison(mut feed, "diff --git a/a b/a\nM a +1 -1\n+added\n")
+    let diff = feed.diffs[0]
+    assert diff.expanded && diff.files.len() == 1 && diff.files[0].expanded
+    assert diff.files[0].action is .None && diff.files[0].body.contains("M a +1 -1")
+}
+
+test "an unrestricted command owns its patch even with no advertised paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        p.write("solo", "old")?
+        let turn = p.start()?
+        let before = command_boundary(mut turn, [])?
+        p.write("solo", "new")?
+        let diff = verify_command(mut turn, before, [], true)?
+        assert diff.patch.text.contains("solo") && !diff.patch.actions.is_empty()
+        let _ = finish_checkpoint(move turn)?
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert plan.steps.len() == 1
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert p.read("solo")? == "old"
+    }
+}
+
+test "diff all omits newly ignored index removals but retains actual deletions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root,"local 说明.log"),"private\n")?
+        std.sys.write_text(child_path(p.repo.root,"deleted.log"),"deleted\n")?
+        let first = begin_snapshot(p.repo.clone(),p.dir,FIRST,"edit")?
+        let _ = finish_edit(move first, [])?
+        std.sys.write_text(child_path(p.repo.root,".gitignore"),"*.log\n")?
+        std.sys.Fs.remove(child_path(p.repo.root,"deleted.log"))?
+        let second = begin_snapshot(p.repo.clone(),p.dir,FIRST,"edit")?
+        let b = command_boundary(mut second,["local 说明.log","deleted.log","tracked"])?
+        assert b.targets.len() == 2 && b.targets.contains_str("local 说明.log")
+        let _ = finish_edit(move second, [])?
+        let text = snapshot_changes(p.repo,p.dir,FIRST,true,"")?
+        assert !text.contains("local 说明.log") && !text.contains("private") && text.contains("deleted.log")
+    }
+}

@@ -1,0 +1,79 @@
+/// inspector/data.rs::Cache. Only the page reader parses saved calls. Transfer
+/// the cache with each request; a repaint or a sort never opens a log file.
+namespace freehands
+
+priv struct ProcessGroup {
+    priv sid: str
+    priv title: str
+    priv cwd: str
+    priv stamp: Stamp = .Missing
+    priv jobs: Vec<Running> = []
+}
+
+priv struct ProcessCatalog {
+    priv groups: Vec<ProcessGroup> = []
+    priv scanned: u64 = 0
+    priv error: str = ""
+}
+
+priv fn process_status(data: ResourceData) -> str {
+    match data.reason {
+        "timeout" | "cancelled" | "error" => data.reason.clone()
+        _ => if data.exit_code is .Some(code) { "exit $code" } else { "done" }
+    }
+}
+
+priv fn saved_jobs(dir: str, sid: str) -> Vec<Running> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A resource row may precede or follow a call. The output path is an
+    // opaque join key, never a file to read or evidence of a living PID.
+    let samples = Map.new<str,ProcessReport>()
+    let calls: Vec<(str,Running)> = []
+    session_lines(dir,"events.jsonl",|line,_| {
+        let event = std.json.decode_bytes<ResourceEvent>(line) ?? return true
+        let data = event.data
+        let key = data.output_file.clone()
+        if event.kind == "resources" { samples.put(key, saved_report(data)) }
+        else if event.kind == "tool_call" || event.kind == "notebook_job" {
+            let command = single(data.command ?? "")
+            let file = std.path.file_name_in(std.path.host_flavor(),key) ?? ""
+            let id = if file.is_empty() { "$sid/event/${calls.len()}" } else { "${sid}:$file" }
+            calls.push((key,Running { id, command, elapsed: data.duration_s ?? 0.0, status: process_status(data),
+                recent: event.ts, finished: true, report: saved_report(data) }))
+        }
+        true
+    })?
+    let jobs: Vec<Running> = []
+    while !calls.is_empty() {
+        let (key,job) = calls.pop() ?? break
+        if (try samples.get(key)) is .Ok(report) { job.report = report.clone() }
+        jobs.push(move job)
+    }
+    jobs
+}
+
+priv fn process_catalog(home: str, move previous: ProcessCatalog) -> ProcessCatalog needs { std.sys.Fs } {
+    let result = ProcessCatalog {}
+    let rows = inventory(home,.None) ?? return ProcessCatalog { error: "Cannot load sessions" }
+    let root = child_path(home,"sessions")
+    let old = Map.new<str,ProcessGroup>()
+    for item in move previous.groups { old.put(item.sid.clone(),move item) }
+    for i in 0..rows.len() {
+        let id = rows[i].id.clone()
+        let dir = child_path(root,id)
+        let meta = std.sys.Fs.lstat(child_path(dir,"events.jsonl")) ?? continue
+        if meta.kind != .File { continue }
+        let stamp = Stamp.File { bytes: meta.len, modified: meta.modified.ns }
+        let group = old.remove(id) ?? ProcessGroup { sid: id.clone(), cwd: "", title: "" }
+        if group.stamp != stamp {
+            result.scanned += 1
+            group.jobs = saved_jobs(dir,id) ?? [Running { id: "$id/error", command: "History unavailable", finished: true }]
+            group.stamp = stamp
+        }
+        if group.jobs.is_empty() { continue }
+        if rows[i].title.is_empty() && group.title.is_empty() { fill_title(mut rows[i],root) }
+        if !rows[i].title.is_empty() { group.title = single(rows[i].title) }
+        group.cwd = single(rows[i].cwd)
+        result.groups.push(move group)
+    }
+    move result
+}

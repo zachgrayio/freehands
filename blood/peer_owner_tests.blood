@@ -1,0 +1,231 @@
+namespace freehands.peer
+
+test "owners answer concurrently, preserve observations through contention and release pinned readers" {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let a = connect(home, home, repeated(1))?
+        defer disconnect(move a)
+        let (solo, _) = prepare(a)?
+        assert alone(solo)
+        status(a, "A", "idle", "", "plan", false, ["private"])?
+        {
+            let b = connect(home, home, repeated(2))?
+            defer disconnect(move b)
+            let (other, peers) = prepare(b)?
+            assert !alone(other) && peers.peers.len() == 1
+            while view(b)?.peers[0].markdown != "plan" { continue }
+            let command = command_id()?
+            assert claim(a, solo, command, workspace())? == .Revalidated
+            assert claim(b, other, 42, workspace())? == .Wait
+            assert view(b)?.peers[0].paths == ["."]
+            let pid = std.os.current_pid()
+            let writers = grant(a, command)?
+            attach(writers, 0, pid)?
+            attach(writers, 1023, pid)?
+            assert (try attach(writers, 1024, pid)) is .Err(.Invalid)
+            if !(std.os.target() is .Windows) {
+                let map = evidence("/fh-w-${serial(command)}")?
+                defer { let _ = try std.SharedReadMap.close(move map) }
+                assert map.load_u32_le(0) == pid && map.load_u32_le(4092) == pid
+                assert (try attach(writers, 0, pid)) is .Err(.Invalid)
+            }
+            settle_claim(a, command, .Some(workspace()))?
+            if !(std.os.target() is .Windows) { assert (try attach(writers, 1, pid)) is .Err(.Disconnected) }
+            edited(a, ["a.rs"], "before", "after", "edit")?
+            assert claim(b, other, 42, workspace())? == .OverlappingChange
+            let (next, _) = prepare(b)?
+            assert claim(b, next, 43, workspace())? == .Clear
+            settle_claim(b, 43, .None)?
+        }
+        let (back, _) = prepare(a)?
+        assert alone(back)
+        let again = connect(home, home, repeated(2))?
+        defer disconnect(move again)
+        assert !alone(prepare(again)?.0)
+    }
+}
+
+test "Windows recovery checks both the writer job and the persistent session umbrella" {
+    provide { WriterSys, std.os.Libc, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let sid = std.Uuid.v4()?
+        let id = command_id()?
+        let later = command_id()?
+        let jobs = writer_jobs(sid, id)
+        assert jobs.len() == 2 && !jobs[0].exclusive && !jobs[1].exclusive
+        assert writer_jobs(sid, 0).len() == 1
+        if !(std.os.target() is .Windows) { return }
+        let group = new_writers(sid, id)?
+        defer release_writers(.Some(move group), id)
+        let cmd = std.sys.command(std.sys.Env.var_non_empty("COMSPEC") ?? "cmd.exe")
+        cmd.args = ["/d", "/c", "set /p held="]
+        {
+            let child = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), jobs)?
+            defer std.sys.IoChild.abort(move child)
+            let second = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), jobs)?
+            defer std.sys.IoChild.abort(move second)
+            assert !empty_job(command_job(id))? && empty_job(command_job(later))?
+            assert !quiet(id, sid)? && !quiet(later, sid)?
+        }
+        assert quiet(id, sid)? && quiet(later, sid)?
+        // Sequential Git operations have no overlap. The nested command
+        // must still admit a second child after all IoChild handles close.
+        {
+            let next = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), jobs)?
+            defer std.sys.IoChild.abort(move next)
+            assert !quiet(id, sid)? && !quiet(later, sid)?
+        }
+        {
+            let child = std.sys.spawn_io_in_jobs(cmd, std.sys.SpawnOptions.piped(), writer_jobs(sid, 0))?
+            defer std.sys.IoChild.abort(move child)
+            assert !quiet(later, sid)?
+        }
+        assert quiet(later, sid)?
+    }
+}
+
+priv fn refused_join(mut pending: Participant) -> bool needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
+    try { let _ = join(mut pending)?; false } catch { Invalid.Membership => true, _ => ? }
+}
+
+test "worktree fence sees unregistered nodes and survives the returning editor leaving" {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let returning = repeated(2)
+        let newcomer = repeated(3)
+        {
+            let owner = connect(home, home, repeated(1))?
+            defer disconnect(move owner)
+            assert (try exclusive(owner)) is .Err(.Invalid)
+            let id = command_id()?
+            {
+                let editor = connect(home, home, returning)?
+                defer disconnect(move editor)
+                let (seen, _) = prepare(owner)?
+                assert claim(owner, seen, id, workspace())? == .Clear
+                assert (try exclusive(owner)) is .Err(.Invalid)
+                {
+                    let pending = open_ports(home, home, newcomer, std.sys.Env.vars())?
+                    defer drop_ports(move pending)
+                    assert (try exclusive(owner, .Some(returning))) is .Err(.Invalid)
+                }
+                exclusive(owner, .Some(returning))?
+            }
+            exclusive(owner)?
+            let pending = open_ports(home, home, newcomer, std.sys.Env.vars())?
+            defer drop_ports(move pending)
+            assert refused_join(mut pending)?
+            settle_claim(owner, id, .None)?
+            assert refused_join(mut pending)?
+        }
+        let joined = connect(home, home, newcomer)?
+        defer disconnect(move joined)
+        assert alone(prepare(joined)?.0)
+    }
+}
+
+test "worktree fence rechecks an interrupted scan but still refuses a pending join" {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let ep = endpoint(home, home, repeated(1), std.sys.Env.vars())?
+        defer drop_endpoint(move ep)
+        register_endpoint(mut ep)?
+        defer retire(mut ep)
+        let seen = watermark(ep.peer, .Fixed)?
+        let id = command_id()?
+        assert try_claim(mut ep.peer, seen, id, workspace())? == .Clear
+        {
+            let pending = open_ports(home, home, repeated(2), std.sys.Env.vars())?
+            defer drop_ports(move pending)
+            ep.peer.uncertain = true
+            let blocked = try { let _ = dispatch(mut ep, .Fence(.None))?; false } catch { Invalid.Busy => true, _ => ? }
+            assert blocked
+        }
+        ep.peer.uncertain = true
+        assert dispatch(mut ep, .Fence(.None))? is .Done
+        finish_claim(mut ep.peer, id, .None)?
+    }
+}
+
+test "worktree refusal releases every partial lease and aliases reserve only once" {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let roots: Vec<str> = [std.path.join_in(std.path.host_flavor(), home, "a"), std.path.join_in(std.path.host_flavor(), home, "b")]
+        for path in roots { std.sys.Fs.create_dir(path)? }
+        roots.sort_by(|a, b| std.Ord.cmp(std.enc.hex_32(std.crypto.sha256(a)), std.enc.hex_32(std.crypto.sha256(b))))
+        let second = roots[1]
+        {
+            let owner = acquire_leases(home, [second.clone()])?
+            defer { let _ = try release_leases(move owner) }
+            fence_root(owner, second)?
+            let refused = try {
+                let both = acquire_leases(home, [second.clone(), roots[0].clone()])?
+                release_leases(move both) ?? ()
+                false
+            } catch { _ => true }
+            assert refused
+            let other = acquire_leases(home, [roots[0].clone(), std.path.join(roots[0], ".")])?
+            defer { let _ = try release_leases(move other) }
+            assert grants(other)?.len() == 1
+            fence_root(other, roots[0])?
+        }
+        let all = acquire_leases(home, roots)?
+        defer { let _ = try release_leases(move all, [roots[0].clone()], "merge") }
+        assert grants(all)?.len() == 2
+    }
+}
+
+test "disconnect after a grant without a submitted writer retires and invalidates" {
+    provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = exchange_home()?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let observer = connect(home, home, repeated(3))?
+        defer disconnect(move observer)
+        {
+            let a = connect(home, home, repeated(4))?
+            defer disconnect(move a)
+            let (seen, _) = prepare(a)?
+            let id = command_id()?
+            assert claim(a, seen, id, workspace())? == .Clear
+            let _ = grant(a, id)?
+        }
+        assert alone(prepare(observer)?.0)
+        let again = connect(home, home, repeated(4))?
+        defer disconnect(move again)
+        assert !alone(prepare(again)?.0)
+    }
+}
+
+
+test "a blocking peer listener wakes the local poller, coalesces hints and joins before port teardown" {
+    if !(std.os.target() is .MacOs) {
+        provide { std.sys.Poll.Live, Iox, WriterSys, std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+            let home = exchange_home()?
+            defer { let _ = try std.sys.Fs.remove_tree(home) }
+            let ep = endpoint(home,home,repeated(1),std.sys.Env.vars())?
+            defer drop_endpoint(move ep)
+            let _ = poll_hints(ep.wake)?
+            let poll = std.sys.Poll.open()?
+            defer { let _ = try std.sys.Poll.close(mut poll) }
+            let local = poll.waker(std.sys.Token { raw: 2 })?
+            defer std.sys.Waker.release(move local)
+            let state = peer_wait(ep.wake,mut poll) ?? fail iceoryx2.Error.Unavailable
+            defer stop_peer_wait(.Some(move state),ep.wake)
+            let events: Vec<std.sys.PollEvent> = []
+            signal(ep.wake,ep.peer,CLAIMED)?
+            signal(ep.wake,ep.peer,BUS)?
+            let a = false
+            let b = false
+            while !a || !b {
+                let _ = std.sys.Poll.wait(mut poll,mut events,.None)?
+                assert !state.thread.is_finished()
+                let h = take_hints(state)
+                a = a || h.changed
+                b = b || h.incoming
+            }
+        }
+    }
+}

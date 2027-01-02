@@ -1,31 +1,21 @@
 namespace blood.repl
 
-priv extern service Bridge {
-    fn search_args() -> u64 = "fh_search_args";
-    fn library() -> u64 = "fh_library";
-    fn check_only() -> u64 = "fh_check_only";
-    fn checked(start: u64, end: u64, message: [u8]) = "fh_checked";
-    fn next() -> u64 = "fh_next";
-    fn copy(mut dest: [u8]) = "fh_copy";
-    fn call(name: [u8], arg: [u8]) -> u64 = "fh_call";
-    fn failed() -> u64 = "fh_failed";
-    fn binding(name: [u8], ty: [u8]) = "fh_binding";
-    fn finish(status: u64, text: [u8]) = "fh_finish";
+priv struct Host {
+    priv env: Vec<(str, str)> = []
+    priv launches: Vec<HelperLaunch> = []
+    priv printed: str = ""
+    priv writes: Vec<str> = []
+    priv fingerprints: Vec<str> = []
+    priv truncated: bool = false
 }
 
-priv fn take(n: u64) -> str {
-    if n == 0 { return "" }
-    let bytes = std.bytes.Bytes.zeroed(n)
-    provide { Bridge } { Bridge.copy(mut bytes.slice_mut(0, n)) }
-    bytes.into_str_lossy()
-}
-
-priv struct Host {}
 impl blood.eval.TextHost for Host {
     fn call(mut host: Self, name: str, input: str) -> str fails { blood.eval.Gap } {
-        let output = take(provide { Bridge } { Bridge.call(name, input) })
-        if provide { Bridge } { Bridge.failed() } != 0 { fail blood.eval.Gap { what: output } }
-        output
+        // Only the explicit guest helpers see the real filesystem. The query
+        // store and imported code run with a private simulated disk below.
+        provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Threads.Live } {
+            helper(mut host, name, input)?
+        }
     }
 
     fn measure(mut host: Self, name: str, text: str, pattern: str) -> u64 fails { blood.eval.Gap } {
@@ -69,7 +59,10 @@ priv fn preview_pattern(pattern: str) -> str {
 /// The compiler's real query store lives on a private in-memory disk. Only
 /// the pinned std sources have Std trust, never the workspace or cell input.
 priv fn library() -> blood.repl.Project needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.ImportFault } {
-    let parts = std.text.split(take(provide { Bridge } { Bridge.library() }), "\x00")
+    let invalid = std.sys.IoError { kind: .Invalid, path: "embedded std" }
+    let data = std.enc.base64_decode_vec(std_pack, .Standard) ?? fail invalid
+    let raw = std.compress.deflate.inflate_raw(data.view_of(), 64 << 20) ?? fail invalid
+    let parts = std.text.split(std.Vec.into_str(move raw) ?? fail invalid, "\x00")
     let ops: Vec<blood.ingest.DeltaOp> = []
     for i in 0..(parts.len() / 2) {
         let unit = blood.ingest.SourceUnit { path: parts[i * 2].clone(), text: parts[i * 2 + 1].clone(), batch: "std" }
@@ -106,7 +99,7 @@ priv fn library() -> blood.repl.Project needs { std.sys.Fs, std.sys.Process } fa
 }
 
 /// Use the same grammar and source offsets as eval, without running the cell.
-priv fn check(code: str) {
+priv fn check(code: str) needs { std.sys.Stdio } fails { blood.eval.Gap } {
     let start = 0u64
     let end = code.len
     let message = try {
@@ -117,13 +110,17 @@ priv fn check(code: str) {
             if diags.len() > 0 && diags[0].site is .Text { lo, hi } {
                 start = lo.to_u64()
                 end = hi.to_u64()
-                if start > code.len { start = code.len }
-                if end > code.len { end = code.len }
+                start = code.floor_char_boundary(std.num.min(start, code.len))
+                end = code.floor_char_boundary(std.num.clamp(end, start, code.len))
             }
             diagnose(move diags).message
         }
     }
-    provide { Bridge } { Bridge.checked(start, end, message) }
+    let errors = if message.is_empty() { "[]" } else {
+        let cut = message.floor_char_boundary(4096)
+        "[{\"start\":$start,\"end\":$end,\"message\":${std.json.encode(message[0..cut])}}]"
+    }
+    send_frame("{\"type\":\"diagnostics\",\"errors\":$errors}")?
 }
 
 /// The REPL flattens diagnostics into a message. Recover the original span
@@ -144,7 +141,7 @@ priv fn syntax_message(code: str, message: str) -> str {
 priv const FREEHANDS_PRELUDE: str = r#"
 fn write(path: str, text: str) -> str { fh_write(std.text.concat(fh_field(path), text)) }
 fn spawn_for(command: str, seconds: str) -> str { fh_spawn_for(std.text.concat(fh_field(seconds), command)) }
-fn read_lines(path: str, start: u64, count: u64) -> str { fh_read_lines("$start:$count\x00$path") }
+fn read_lines(path: str, start: u64, count: u64) -> str { fh_read_lines(std.text.concat(fh_field(path), std.text.concat(fh_field("$start"), "$count"))) }
 
 fn fh.argv(args: [str]) -> str {
     let json = "["
@@ -200,7 +197,8 @@ fn fh.parallel_capture(commands: [[str]]) -> buf<fh.Result> {
 fn fh.run(cmd: [str]) -> fh.Result { fh.parallel_capture([cmd])[0].clone() }
 "#
 
-priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error } {
+priv fn serve() needs { std.sim.Disk, DrainSys, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { blood.repl.Error, blood.eval.Gap } {
+    let check_only = handshake()? ?? return
     let s = blood.repl.Session.new()?
     let host = Host {}
     for name in [
@@ -217,48 +215,73 @@ priv fn serve() needs { std.sys.Fs, std.sys.Process } fails { blood.repl.Error }
     defer project.close()
     let loaded = false
     loop {
-        let size = provide { Bridge } { Bridge.next() }
-        if size == 0 { return }
-        let code = take(size - 1)
-        if provide { Bridge } { Bridge.check_only() } != 0 { check(code); continue }
+        let cell = next_cell(check_only)? ?? return
+        let code = cell.code
+        if check_only { check(code)?; continue }
+        host.env = cell.env
+        let output = std.sys.Fs.open(cell.output, .Truncate) ?? fail gap("Could not open cell output")
         let status = 0u64
         let result = try {
             let line = code.trim()
             if line.starts_with(":import ") {
                 let name = line[8..line.len].trim()
-                if !loaded {
-                    project = try { library()? } catch { _ => fail blood.repl.Error { message: "Could not initialize the embedded standard library" } }
-                    loaded = true
+                provide { std.sys.SimFs, std.sys.Process.Test } {
+                    if !loaded {
+                        project = try { library()? } catch { _ => fail blood.repl.Error { message: "Could not initialize the embedded standard library" } }
+                        loaded = true
+                    }
+                    s.import_name(mut project, name)?
                 }
-                s.import_name(mut project, name)?
                 name.clone()
             } else { s.eval_with(code, mut host)? }
         } catch {
             blood.repl.Error { message, code: .Some(.Syntax) } => { status = 1; syntax_message(code, message) }
             blood.repl.Error { message, .. } => { status = 1; message }
         }
-        for (name, ty) in s.variables() { provide { Bridge } { Bridge.binding(name, ty) } }
-        provide { Bridge } { Bridge.finish(status, result) }
+        {
+            let written = try {
+                std.sys.Fs.write_all(output, host.printed)?
+                host.printed = ""
+                std.sys.Fs.write_all(output, result)?
+                if !result.is_empty() && !result.ends_with("\n") { std.sys.Fs.write_all(output, b"\n")? }
+            }
+            std.sys.Fs.close(move output) ?? fail gap("Could not close output")
+            if written is .Err(_) { fail gap("Could not write output") }
+        }
+        let bindings: Vec<Vec<str>> = []
+        for (name, ty) in s.variables() {
+            if bindings.len() >= 512 { break }
+            if name.len <= 1024 && ty.len <= 1024 { bindings.push(["Values", name.clone(), ty.clone()]) }
+        }
+        let launches = std.json.encode(host.launches)
+        host.launches = []
+        let extra = if host.writes.is_empty() && !host.truncated { "" } else {
+            ",\"writes\":{\"paths\":${std.json.encode(host.writes)},\"fingerprints\":${std.json.encode(host.fingerprints)},\"truncated\":${std.json.encode(host.truncated)}}"
+        }
+        host.writes = []
+        host.fingerprints = []
+        host.truncated = false
+        send_frame("{\"type\":\"completed\",\"status\":$status,\"depth\":0,\"bindings\":${std.json.encode(bindings)},\"launches\":${launches}$extra}")?
     }
 }
 
-pub fn main() -> u8 { worker_main() }
-
-pub fn worker_main() -> u8 {
-    // A search child owns its stdio. Never read notebook frames in this mode.
-    let n = provide { Bridge } { Bridge.search_args() }
-    if n != 0 {
-        let args = std.bytes.Bytes.zeroed(n)
-        provide { Bridge } { Bridge.copy(mut args.slice_mut(0, n)) }
-        return bgrep.bgrep_run(args.view_of())
-    }
-    provide { std.sim.SimDisk } {
-        provide { std.sys.SimFs, std.sys.Process.Test } {
-            try { serve()?; 0 } catch {
-                blood.repl.Error { message, .. } => {
-                    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(message) }
-                    1
+pub fn main() -> u8 {
+    provide { DrainSys, std.sys.ProcSys, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv, std.os.Libc } {
+        let args = std.os.args_bytes()
+        if args.len() > 0 && std.bytes.eq(args[0].view_of(), b"rg") {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str("--no-require-git\x00")
+            for i in 1..args.len() { bytes.push_bytes(args[i].view_of()); bytes.push_byte(0) }
+            return bgrep.bgrep_run(bytes.view_of())
+        }
+        provide { std.sim.SimDisk } {
+            provide { std.sys.SystemFs, std.sys.SystemProcess } {
+                let reason = try { serve()?; return 0 } catch {
+                    blood.repl.Error { message, .. } => message
+                    blood.eval.Gap { what } => what
                 }
+                let _ = try send_frame("{\"type\":\"error\",\"message\":${std.json.encode(reason)}}")
+                1
             }
         }
     }

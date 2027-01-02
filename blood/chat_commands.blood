@@ -1,0 +1,235 @@
+/// src/bin/freehands/ui/chat/commands/{mod,session}.rs
+namespace freehands
+
+priv fn switch_chat(mut e: Dispatcher, mut current: Chat, selected: Meta, answer: Option<bool> = .None) needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    if !absolute_dir(selected.cwd) || std.sys.Fs.stat(selected.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
+    let settings = config(e.defaults.home)?
+    let folder = project(selected.cwd, settings)
+    let trusted = folder.trusted ?? answer ?? {
+        current.pending_root = folder.root.clone()
+        current.pending = .Some(selected.clone())
+        current.picker = .None
+        current.notice = ""
+        return
+    }
+    let options = e.defaults.options.clone()
+    if options.tool.is_empty() && options.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        options.tool = selected.code_mode.clone() ?? ""
+    }
+    let modes = route(options, settings, registry(e.defaults.home)?)?
+    let defaults = e.defaults.options.clone()
+    prepare_chat(mut e, mut current, move modes, .Session { cwd: selected.cwd.clone(), folder, trusted, resume: .Some(selected.id.clone()), options: defaults, cfg: settings })?
+}
+
+priv fn chat_usage(m: Meta, window: u64, plan: bool = false) -> str {
+    let memory = if m.mode == .Local { "self" } else { "api" }
+    let cost = if m.cost_unknown { "" } else { " · ${if plan { "≈" } else { "" }}$$${std.text.fmt_f64_fixed_ties_even(m.cost, 3)}" }
+    let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
+    let cached = m.cached.saturating_mul(100) / std.num.max(1u64, m.input)
+    "${m.calls} calls · ${m.model} · ${m.effort} · memory=$memory · $pct% context$cost · input ${m.input} (cached ${m.cached} · $cached%) · output ${m.output}"
+}
+
+priv struct SettingPicker {
+    priv name: str
+    priv values: Vec<str>
+    priv selected: u64 = 0
+}
+
+priv fn setting_lines(menu: SettingPicker, mut rows: Vec<TrayLine>) {
+    let start = menu.selected.saturating_sub(4)
+    for i in start..std.num.min(start + 5, menu.values.len()) {
+        let active = if i == 0 { "  Current ${menu.name}" } else { "" }
+        let mark = if i == menu.selected { "›" } else { " " }
+        tray_item(mut rows,"$mark /${menu.name} ${menu.values[i]}",active,i == menu.selected)
+    }
+}
+
+priv fn set_chat_option(mut e: Dispatcher, mut s: Chat, name: str, arg: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if name == "theme" {
+        s.theme = save_theme(e.defaults.home, arg)?
+        feed_push(mut s.feed, "Theme · ${s.theme}")
+        return
+    }
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    if name == "rename" {
+        update_property(lane.record.dir, "title", arg)?
+        lane.record.meta.title = arg.clone()
+        feed_push(mut s.feed, "Renamed: $arg")
+        return
+    }
+    if name == "effort" && !efforts().contains(arg) { fail provider_error("Expected low, medium, high or xhigh") }
+    if lane.record.meta.mode == .Local { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
+    let next = lane.record.meta.clone()
+    if name == "model" { next.model = arg.clone() } else { next.effort = arg.clone() }
+    let old = std.mem.replace(mut lane.record.meta, next)
+    errdefer { lane.record.meta = old }
+    finish_response(lane.record, mut lane.prefix, lane.usage)?
+    s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    feed_push(mut s.feed, "Set $name to $arg")
+}
+
+priv fn setting_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if ev is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+        let menu = s.choices.take() ?? return .None
+        if code == terminal.KEY_ESCAPE { return .Redraw }
+        if code == terminal.KEY_ENTER {
+            let command = "/${menu.name} ${menu.values[menu.selected]}"
+            session_command(mut e, mut s, command) catch { std.sys.IoError { path, .. } => { s.notice = path } }
+            return .Redraw
+        }
+        if code == terminal.KEY_UP { menu.selected = menu.selected.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { menu.selected = std.num.min(menu.values.len() - 1, menu.selected + 1) }
+        s.choices = .Some(menu)
+    }
+    .Redraw
+}
+
+priv fn command_notice(mut feed: ChatFeed, text: str) {
+    feed_finish(mut feed)
+    feed.lines.push(.Notice { text: text.trim_end().clone() })
+}
+
+priv fn session_command(mut e: Dispatcher, mut s: Chat, text: str) needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    let end = text.find(" ") ?? text.len()
+    let name = text[1..end]
+    let arg = text[end..text.len()].trim()
+    let home = e.defaults.home.clone()
+    if name == "theme" {
+        if arg.is_empty() { show_inspector(mut e, mut s, .Theme)? }
+        else { set_chat_option(mut e, mut s, name, arg)? }
+        return
+    }
+    if e.ready.is_empty_linear() { fail provider_error("Session unavailable") }
+    let trusted = s.folder.trusted
+    let m = {
+        let lane = e.ready.view_linear()[0]
+        accounted(lane.record, lane.usage)
+    }
+    s.notice = ""
+    match name {
+        "peers" => {
+            let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+            defer e.ready.push_linear(move lane)
+            feed_push(mut s.feed, peer_action(mut lane, arg)?)
+        }
+        "thinking" => {
+            s.thinking = !s.thinking
+            feed_push(mut s.feed, "Thinking: ${s.thinking}")
+        }
+        "reset" => fresh_checkout(mut e, mut s, m.cwd, trusted)?
+        "trust" if arg.is_empty() => command_notice(mut s.feed, "Trusted: ${s.folder.trusted == .Some(true)} · /trust on|off starts fresh")
+        "trust" => {
+            if arg != "on" && arg != "off" { fail provider_error("Use /trust on|off") }
+            fresh_checkout(mut e, mut s, m.cwd, .Some(arg == "on"), .None, true)?
+        }
+        "mode" => {
+            let mode: Mode = match arg { "self" => .Local, "api" => .Api, _ => fail provider_error("Use /mode self|api") }
+            if mode == m.mode { fail provider_error("Already in that mode") }
+            fresh_checkout(mut e, mut s, m.cwd, trusted, .Some(mode))?
+        }
+        "mcp" => command_notice(mut s.feed, "MCP servers: ${std.text.join(global_servers(config(home)?), ", ")}")
+        "skills" => {
+            let names: Vec<str> = []
+            for (key, _) in s.commands.entries() { names.push(key.clone()) }
+            names.sort_by(|a,b| a.cmp(b))
+            command_notice(mut s.feed, "Skills and prompts: ${std.text.join(names, ", ")}")
+        }
+        "context" if arg == "path" => {
+            let size = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
+            let path = child_path(e.ready.view_linear()[0].record.dir, "transcript.json")
+            feed_push(mut s.feed, if m.mode == .Api { "Server-managed · last reported input: ${m.context} / $size tokens (configured window)" } else { path })
+        }
+        "diff" => compare_workspace(mut e, mut s, arg)?
+        "undo" => begin_undo(mut e, mut s)?
+        "worktree" => {
+            s.draft.clear()
+            if arg.is_empty() { s.worktree = .Some(checkout_picker(s.cwd)?) }
+            else { run_checkout(mut e, mut s, parse_checkout(arg, s.sid)?)? }
+        }
+        "fork" => {
+            if !arg.is_empty() { fail provider_error("Use /fork without arguments") }
+            let child = fork_session(home, m)?
+            switch_chat(mut e, mut s, child)?
+        }
+        "resume" if arg.is_empty() => s.picker = new_picker(home, s, false)?
+        "resume" => {
+            let rows = matching_sessions(home, .None)?
+            let i = resolve(rows, arg) ?? fail provider_error("Missing or ambiguous session prefix")
+            switch_chat(mut e, mut s, rows[i])?
+        }
+        "usage" => command_notice(mut s.feed, chat_usage(m, s.meter.window, s.meter.plan))
+        "model" | "effort" | "rename" => set_chat_option(mut e, mut s, name, arg)?
+        "export" => {
+            let path = if arg.is_empty() { child_path(m.cwd, "freehands-${m.id}.html") }
+                else if arg.starts_with("~/") {
+                    let env = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+                    child_path(std.sys.Env.var_non_empty(env) ?? fail provider_error("No home directory"), arg[2..arg.len()].clone())
+                } else { child_path(m.cwd, arg) }
+            let lower = path.lower()
+            fill_title(mut m, child_path(home, "sessions"))
+            export_to(home, m, path, !lower.ends_with(".md") && !lower.ends_with(".markdown"))?
+            feed_push(mut s.feed, "Saved $path")
+        }
+        _ => fail provider_error("Unknown command")
+    }
+}
+
+/// chat/feed/render::command_sheet. Keep the order of the Slash variants.
+priv fn slash_catalog() -> Vec<(str, str)> {
+    [
+        ("help", "Show commands and keys"),
+        ("usage", "Tokens, cache and cost"),
+        ("context", "Inspect model context"),
+        ("diff", "Changes · all, path, git"),
+        ("copy", "Copy a chat message"),
+        ("thinking", "Toggle reasoning"),
+        ("model", "Choose a model"),
+        ("effort", "Set reasoning effort"),
+        ("mode", "Memory · self or api"),
+        ("theme", "Choose a color theme"),
+        ("settings", "Edit global settings"),
+        ("trust", "Folder trust · on / off"),
+        ("undo", "Restore last turn’s files"),
+        ("skills", "Show skills and prompts"),
+        ("mcp", "List MCP servers"),
+        ("peers", "Peers · list, say, share"),
+        ("outbox", "Outbox and activity"),
+        ("code", "Open Code · NAME switches"),
+        ("notebook", "Toggle inline cells"),
+        ("edits", "Inspect patches by turn"),
+        ("audit", "Outside file activity"),
+        ("trace", "Inspect session events"),
+        ("processes", "Inspect subprocesses"),
+        ("worktree", "Manage Git worktrees"),
+        ("resume", "Browse saved sessions"),
+        ("fork", "Fork this session"),
+        ("rename", "Name this session"),
+        ("export", "Save HTML or Markdown"),
+        ("reset", "Start a fresh session"),
+        ("quit", "Exit Freehands"),
+    ]
+}
+
+priv fn command_sheet(width: u64) -> Body {
+    let sheet = Body {}
+    let right = false
+    let used = 0u64
+    for (key, detail) in slash_catalog() {
+        if right { ink_text(mut sheet," ".repeat((width/2).saturating_sub(used))) }
+        else if !sheet.text.is_empty() { ink_text(mut sheet,"\n") }
+        let label = "  /$key${" ".repeat(10u64.saturating_sub(key.len()))}"
+        ink_text(mut sheet,label,Ink { tone: .Keyword })
+        ink_text(mut sheet,detail,Ink { tone: .Comment })
+        used = std.text.str_width(label) + std.text.str_width(detail)
+        right = width >= 76 && !right
+    }
+    ink_text(mut sheet,"\nF1–3 Peers  F4 Search  ? Keys  Esc Cancel  Ctrl+C Stop  Ctrl+Q Quit",Ink { tone: .Comment })
+    sheet
+}

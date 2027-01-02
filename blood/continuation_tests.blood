@@ -1,0 +1,72 @@
+namespace freehands
+
+test "first-frame cache miss requires incremental input, matching stream, code, status and parameter" {
+    let miss = r#"{"type":"error","stream_id":"main","status":400,"error":{"code":"previous_response_not_found","param":"previous_response_id"}}"#
+    let incremental = StreamState { parent: "parent" }
+    assert (try model_event(mut incremental, miss)) is .Err(ModelError.ParentMiss)
+    let plain = StreamState {}
+    assert (try model_event(mut plain, miss)) is .Err(ModelError.Http { status: 400, issue: .Other })
+    let started = StreamState { parent: "parent" }
+    let _ = model_event(mut started, r#"{"type":"response.created","response":{"id":"next"}}"#)?
+    assert (try model_event(mut started, miss)) is .Err(ModelError.Failed { .. })
+    for other in [miss.replace("main", "other"), miss.replace("400", "500"), miss.replace("previous_response_id", "model"),
+        miss.replace("code", "message"), miss.replace("\"type\":", "\"response_id\":\"started\",\"type\":"),
+        miss.replace("\"type\":", "\"response\":{},\"type\":")] {
+        let s = StreamState { parent: "parent" }
+        let result = try model_event(mut s, other)
+        assert result is .Err(_) && !(result is .Err(ModelError.ParentMiss))
+    }
+}
+
+test "transient incremental rejections only retry before generation" {
+    provide { std.sys.Clock.Fixed } {
+        for status in [429u64, 503] {
+            let data = "{\"status\":$status,\"response\":{\"usage\":{\"output_tokens\":0}}}"
+            assert retry_rejection(std.json.Value.parse(data)?) is .Some(_)
+            assert retry_rejection(std.json.Value.parse(data.replace(":0", ":1"))?) is .None
+        }
+        for data in [r#"{"status":429,"error":{"type":"insufficient_quota"}}"#,
+            r#"{"status":500,"error":{"code":"previous_response_not_found"}}"#,
+            r#"{"status":503,"response":{"output":[{}]}}"#,
+            r#"{"status":503,"response":{"status":"completed"}}"#,
+            r#"{"status":429,"response":{"error":{"code":"insufficient_quota"}}}"#] {
+            assert retry_rejection(std.json.Value.parse(data)?) is .None
+        }
+    }
+}
+
+test "retry-after honors case-insensitive headers, seconds, dates and overflows" {
+    provide { std.sys.Clock.Fixed } {
+        let event = std.json.Value.parse(r#"{"status":429,"headers":{"ReTrY-AfTeR":" 7 "}}"#)?
+        assert retry_rejection(event) == .Some(.Rejected { status: 429, after: 7_000_000_000 })
+        assert retry_after("invalid") == 0
+        assert retry_after("9999999999999999999999999999") > RETRY_WINDOW
+        assert retry_after("Thu, 01 Jan 1970 00:00:20 GMT") == 20_000_000_000
+    }
+}
+
+test "model connection policy bounds, defaults and environment overrides" {
+    provide { std.sys.Env.Empty } {
+        let defaults = retry_policy(std.json.Value.parse("{}")?)?
+        assert defaults.limit == 100 && defaults.delay_ms == 5000
+        assert (try retry_policy(std.json.Value.parse(r#"{"model_retries":10001}"#)?)) is .Err
+        assert (try retry_policy(std.json.Value.parse(r#"{"model_retry_delay_ms":0}"#)?)) is .Err
+    }
+    let vars = std.sys.EnvMap.from_in(.Exact, [("FREEHANDS_MODEL_RETRIES", "0"), ("FREEHANDS_MODEL_RETRY_DELAY_MS", "50")])?
+    provide { std.sys.Env.Fixed(move vars) } {
+        let opts = retry_policy(std.json.Value.parse(r#"{"model_retries":-1,"model_retry_delay_ms":0}"#)?)?
+        assert opts.limit == 0 && opts.delay_ms == 50
+    }
+}
+
+test "connections can restart only before submission or with unsteered local history" {
+    assert reconnectable(.Connect, true, false)
+    for error in [ModelError.Closed { code: 1006 }, ModelError.Transport, ModelError.StreamEnd { reason: .Partial, count: 1 }] {
+        assert reconnectable(error, false, false)
+        assert !reconnectable(error, true, false)
+        assert !reconnectable(error, false, true)
+    }
+    assert !reconnectable(.Closed { code: 1008 }, false, false)
+    assert !reconnectable(.StreamEnd { reason: .Done, count: 1 }, false, false)
+    assert !reconnectable(.Malformed, false, false)
+}

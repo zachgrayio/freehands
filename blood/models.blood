@@ -1,0 +1,179 @@
+/// src/session/models.rs. Exact IDs only: no family or prefix matching.
+namespace freehands
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Rates {
+    priv input: f64
+    priv cached_input: f64
+    priv cache_write: Option<f64> = .None
+    priv output: f64
+}
+
+priv struct ModelPolicy {
+    priv cache_ttl: str = ""
+    priv verbosity: str = ""
+    priv reasoning: str = ""
+    priv custom: Option<Rates> = .None
+    priv normal: Option<Rates> = .None
+    priv above: u64 = 0
+    priv long: Option<Rates> = .None
+}
+
+priv fn rates(data: std.json.Value, key: str) -> Option<Rates> fails { std.sys.IoError } {
+    let value = data.get_view(key) ?? return .None
+    if value.is_null() { return .None }
+    let price = std.json.decode<Rates>(std.json.encode(value)) ?? fail provider_error("Invalid $key")
+    for n in [price.input, price.cached_input, price.cache_write ?? price.input, price.output] {
+        if !n.is_finite() || n < 0.0 { fail provider_error("Expected nonnegative USD per token") }
+    }
+    .Some(price)
+}
+
+priv fn preference(model: std.json.Value, cfg: std.json.Value, local: std.json.Value, key: str) -> str {
+    let setting = field(local, key)
+    if !setting.is_empty() { return setting }
+    let default = field(model, key)
+    if default.is_empty() { return "" }
+    let global = field(cfg, key)
+    if global.is_empty() { default } else { global }
+}
+
+/// Validate all configured models, not only the one that happens to be
+/// selected when saving the draft. Zero disables only the working budget.
+priv fn validate_model(value: std.json.Value, local: bool) fails { std.sys.IoError } {
+    if local && !value.is_object() { fail provider_error("Expected model override object") }
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if !local && key != "context_window" && key != "verbosity" && key != "reasoning_context" { continue }
+            let v = values[i]
+            let valid = match key {
+                "context_window" | "auto_compact_tokens" => v.is_null() || (v.as_u64() ?? 0) > 0
+                "working_context_window" => v.is_null() || v.as_u64() is .Some(_)
+                "verbosity" => v.is_null() || match v.as_str() ?? "" { "auto" | "provider" | "low" | "medium" | "high" => true, _ => false }
+                "reasoning_context" => v.is_null() || match v.as_str() ?? "" { "auto" | "all_turns" | "current_turn" => true, _ => false }
+                "prompt_cache_ttl" => v.is_null() || match v.as_str() ?? "" { "5m" | "1h" => true, _ => false }
+                "pricing_per_token" => true // checked by rates()
+                _ => false
+            }
+            if !valid { fail provider_error("Invalid model setting: $key") }
+        }
+    }
+}
+
+priv fn model_policy(id: str, cfg: std.json.Value) -> ModelPolicy fails { std.sys.IoError } {
+    let catalog = std.json.Value.parse(models_template) ?? fail provider_error("Invalid bundled model catalog")
+    let empty = std.json.object().finish()
+    let model = catalog.get(id) ?? empty.clone()
+    let overrides = cfg.get("model_overrides") ?? empty.clone()
+    validate_model(cfg,false)?
+    if !overrides.is_object() { fail provider_error("Expected model_overrides object") }
+    let local = overrides.get(id) ?? empty.clone()
+    let verbosity = preference(model, cfg, local, "verbosity")
+    let reasoning = preference(model, cfg, local, "reasoning_context")
+    match verbosity {
+        "auto" | "provider" => verbosity = ""
+        "" | "low" | "medium" | "high" => ()
+        _ => fail provider_error("Invalid verbosity")
+    }
+    match reasoning {
+        "auto" => reasoning = ""
+        "" | "all_turns" | "current_turn" => ()
+        _ => fail provider_error("Invalid reasoning_context")
+    }
+    let custom = rates(cfg, "pricing_per_token")?
+    if overrides is .Object { keys, values } {
+        for i in 0..keys.len() {
+            validate_model(values[i],true)?
+            let price = rates(values[i], "pricing_per_token")?
+            if keys[i] == id && price is .Some(_) { custom = price }
+        }
+    }
+    let tier = model.get("long_context") ?? empty
+    ModelPolicy { cache_ttl: field(local,"prompt_cache_ttl"), verbosity, reasoning, custom, normal: rates(model, "pricing_per_million")?,
+        above: count(tier, "above_input_tokens") ?? 0, long: rates(tier, "pricing_per_million")? }
+}
+
+priv fn model_fields(policy: ModelPolicy, effort: str) -> str {
+    let context = if policy.reasoning.is_empty() { "" } else { ",\"context\":${std.json.encode(policy.reasoning)}" }
+    let fields = "\"reasoning\":{\"effort\":${std.json.encode(effort)}$context},"
+    if !policy.verbosity.is_empty() { fields.push("\"text\":{\"verbosity\":${std.json.encode(policy.verbosity)}},") }
+    fields
+}
+
+priv fn price_call(policy: ModelPolicy, usage: std.json.Value) -> Option<f64> {
+    let input = count(usage, "input_tokens") ?? return .None
+    let output = count(usage, "output_tokens") ?? return .None
+    let tier = if input > policy.above && policy.long is .Some(_) { policy.long } else { policy.normal }
+    let price = policy.custom ?? tier ?? return .None
+    let unit = if policy.custom is .Some(_) { 1.0 } else { 1e6 }
+    let cached: u64 = 0
+    let written: u64 = 0
+    if usage.get_view("input_tokens_details") is .Some(details) {
+        cached = std.num.min(input, count(details, "cached_tokens") ?? 0)
+        written = std.num.min(input - cached, count(details, "cache_write_tokens") ?? 0)
+    }
+    .Some(((input - cached - written).to_f64() * price.input + cached.to_f64() * price.cached_input +
+        written.to_f64() * (price.cache_write ?? price.input) + output.to_f64() * price.output) / unit)
+}
+
+priv fn account(mut total: UsageTotals, policy: ModelPolicy, response: std.json.Value) {
+    record_usage(mut total, response)
+    if response.get_view("usage") is .Some(usage) {
+        let cost = price_call(policy, usage)
+        if cost is .None && usage.get_view("cost_usd") is .Some(value) { cost = value.as_f64() }
+        if cost is .Some(price) && price >= 0.0 && (total.cost + price).is_finite() {
+            total.cost += price
+            total.priced += 1
+        }
+    }
+}
+
+priv struct EditorBudget {
+    priv size: u64
+    priv automatic: Option<u64> = .None
+    priv working: bool
+    priv fallback: bool
+    priv compact_threshold: u64
+    priv proactive: bool = false
+    priv window: u64 = 0
+    priv limit: Option<u64> = .None
+    priv keep: u64 = 20_000
+}
+
+priv fn editor_budget(meta: Meta, window: Option<u64>, cfg: std.json.Value) -> EditorBudget {
+    let model = meta.model
+    let empty = std.json.object().finish()
+    let catalog = std.json.Value.parse(models_template) ?? empty.clone()
+    let spec = catalog.get(model) ?? empty.clone()
+    let overrides = cfg.get("model_overrides") ?? empty.clone()
+    let local = overrides.get(model) ?? empty.clone()
+    let known = window
+    if known is .None { known = count(local, "context_window") }
+    if known is .None { known = count(cfg, "context_window") }
+    if known is .None { known = count(spec, "context_window") }
+    let size = known ?? 272_000u64
+    let working = count(local, "working_context_window") ?? count(spec, "working_context_window") ?? 0u64
+    // The fallback size is a display default, never evidence of a SELF limit.
+    let window_size = if meta.mode == .Local { known ?? 0 } else { size }
+    let (limit, keep) = compaction_budgets(meta.compaction, model, window_size)
+    if limit is .Some(n) && count(spec, "max_input_tokens") is .Some(cap) { limit = .Some(std.num.min(cap, n)) }
+    let auto = count(local, "auto_compact_tokens")
+    if auto is .Some(n) { limit = .Some(std.num.min(n, limit ?? n)) }
+    let compact_threshold = limit ?? size
+    let show = meta.mode == .Local && working > 0 && working < compact_threshold
+    EditorBudget { automatic: auto, size: if show { working } else { size }, working: show, fallback: meta.mode == .Local && known is .None, compact_threshold,
+        window: window_size, limit, keep, proactive: meta.compaction.enabled || auto is .Some(_) }
+}
+
+priv fn editor_meter(u: UsageTotals, budget: EditorBudget, started: u64, chars: u64) -> str needs { std.sys.Clock } {
+    let unit = if budget.working { "working tokens" } else { "tokens" }
+    let cost = if u.priced == u.calls { "est. $$${std.text.fmt_f64_fixed_ties_even(u.cost, 4)}" } else { "cost unknown" }
+    let minutes = (now_ms() / 1000).saturating_sub(started).to_f64() / 60.0
+    let elapsed = std.text.fmt_f64_fixed_ties_even(minutes, 1)
+    let line = "[harness] turn ${u.calls} | context ${u.context} / ${budget.size} $unit | total in ${u.input} (cached ${u.cached}) out ${u.output} | $cost | $elapsed min elapsed"
+    if budget.fallback { line.push(" | fallback window") }
+    if chars > 0 { line.push(" | new tool output ~${(chars+3)/4} tokens") }
+    line
+}

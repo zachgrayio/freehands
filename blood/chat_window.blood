@@ -1,0 +1,610 @@
+/// Native counterpart of tui.run. Only the UI thread owns the scene, window
+/// and console. The renderer consumes the same grid as the terminal encoder.
+namespace freehands
+
+priv const WINDOW_WIDTH: f32 = 1152.0
+priv const WINDOW_HEIGHT: f32 = 756.0
+
+priv fn open_window() -> ui.Window needs { ui.WindowHost } fails { std.sys.IoError } {
+    let sh = ui.Window.open(WINDOW_WIDTH, WINDOW_HEIGHT, "Freehands", .Dark, .Standard { min_w_pt: 432.0, min_h_pt: 252.0 })
+    if !sh.is_open() { fail provider_error("Could not open the native workspace") }
+    sh
+}
+
+priv struct ChatWindow {
+    priv cursor: Option<(bool,u64,u64)> = .None
+    priv placements: Vec<TexturePlacement> = []
+    priv chrome: Chrome = Chrome {}
+    priv width: f32 = WINDOW_WIDTH
+    priv height: f32 = WINDOW_HEIGHT
+    priv rail: u16 = 0
+    priv sidebar: SidebarRail = SidebarRail {}
+    priv faces: DeskFaces = DeskFaces {}
+    priv hovering: bool = false
+    priv focused: bool = true
+    priv hint: str = ""
+    priv font: u8 = 15
+    priv advance: f32 = 0.0
+    priv thumbnails: Vec<WindowPicture> = []
+    priv image: WindowPicture = WindowPicture {}
+    priv pointer: tui.gpu.Pointer = tui.gpu.Pointer.new()
+    priv title: str = ""
+    priv theme: str = ""
+}
+
+priv fn ChatWindow.zoom(mut w: ChatWindow, ch: u32) -> bool {
+    w.font = match ch {
+        43 | 61 => std.num.min(36u8, w.font + 1)
+        45 | 47 => std.num.max(8u8, w.font - 1)
+        48 => 15u8
+        _ => return false
+    }
+    w.advance = 0.0
+    true
+}
+
+priv fn ChatWindow.metrics(w: ChatWindow) -> tui.gpu.Options {
+    let size = w.font.to_f32()
+    let scale = size / 15.0
+    tui.gpu.Options { face: w.faces.mono, bold: w.faces.bold, italic: w.faces.mono, bold_italic: w.faces.bold, width: if w.advance > 0.0 { w.advance } else { 9.0 * scale }, height: 21.0 * scale, size }
+}
+
+priv fn window_extent(points: f32, step: f32) -> u16 {
+    if points <= step { 1u16 } else if points >= step * 1024.0 { 1024u16 } else { (points / step).to_u16() }
+}
+
+/// Width in logical points, independent of font zoom. A click toggles the
+/// rail; once the drag threshold is crossed the release cannot toggle it.
+priv struct SidebarRail {
+    priv width: f32 = 268.0
+    priv drag: Option<(f32, f32)> = .None
+    priv moved: bool = false
+    priv folded: bool = false
+}
+
+priv fn rail_width(cols: u16, chooser: bool, width: f32 = 268.0, step: f32 = 9.0) -> u16 {
+    if cols < 79 { return if chooser { cols } else { 0u16 } }
+    std.num.min(cols - 50u16, window_extent(width, step))
+}
+
+priv fn rail_drag(mut rail: SidebarRail, edge: f32, x: f32, kind: u8, button: u8) -> bool {
+    if kind == terminal.MOUSE_PRESS && button == 0 && edge > 0.0 && x >= edge - 4.0 && x < edge + 4.0 {
+        rail.drag = .Some((x, rail.width))
+        rail.moved = false
+        return true
+    }
+    let (start, width) = rail.drag ?? return false
+    if kind == terminal.MOUSE_DRAG {
+        let dx = x - start
+        if rail.moved || dx >= 2.0 || dx <= -2.0 { rail.moved = true; rail.width = (width + dx).clamp(160.0, 640.0) }
+    } else if kind == terminal.MOUSE_RELEASE {
+        if !rail.moved { rail.folded = true }
+        rail.drag = .None
+    }
+    true
+}
+
+priv fn desktop_runtime() -> tui.Runtime<TurnEvent> {
+    let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
+    tui.Runtime.new<TurnEvent>(80, 24, .Dark, caps, tui.RunConfig { title: "Freehands" })
+}
+
+priv fn window_paint(mut sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut rt: tui.Runtime<TurnEvent>,
+    mut rail: tui.Runtime<TurnEvent>, mut desk: WindowDesk, now: u64) needs { WarningLog, ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    // Native text runs are ellipsized if even a fractional point too narrow.
+    // Use a multi-glyph measurement to account for the host font and DPI.
+    if w.advance == 0.0 {
+        let width = sh.measure_text("0000000000000000", w.font.to_f32(), w.faces.mono, "")
+        if width > 0.0 { w.advance = width / 16.0 + 0.01 }
+    }
+    let metrics = w.metrics()
+    let cols = window_extent(w.width, metrics.width)
+    let rows = window_extent(w.height, metrics.height)
+    w.rail = if desk.nav.cleanup is .Some(_) { cols } else if w.sidebar.folded && !desk.nav.browsing { 0u16 } else { rail_width(cols, desk.nav.browsing, w.sidebar.width, metrics.width) }
+    let cleanup = desk.nav.cleanup is .Some(_)
+    let redraw = rt.is_dirty() || cleanup || w.theme.is_empty()
+    let c = std.mem.replace(mut w.chrome, Chrome {})
+    c.hits.clear()
+    c.showing = !cleanup
+    c.rail = if w.rail == 0 { 0.0f32 } else if w.rail == cols { w.width } else if cleanup { w.rail.to_f32()*metrics.width } else { std.num.min(w.sidebar.width,w.width-50.0*metrics.width) }
+    c.pad = if w.width-c.rail > 640.0 { 8.0f32 } else { 0.0f32 }
+    c.top = if desk.selected is .Some(_) { 104.0f32 } else { 64.0f32 }
+    let right = if w.rail == cols { 0u16 } else { window_extent(w.width-c.rail-c.pad*2.0,metrics.width) }
+    let body_rows = window_extent(w.height-c.top-c.pad,metrics.height)
+    desk.nav.columns = right.to_u64()
+    if w.rail != 0 && (w.rail != rail.cols || rows != rail.rows) { rail.resize(w.rail, rows) }
+    if right != 0 && (right != rt.cols || body_rows != rt.rows) { rt.resize(right, body_rows) }
+    let theme = configured_theme(desk.defaults.cfg)
+    let idx: Option<u64> = if desk.selected is .Some(id) { desk_index(desk, id) } else { .None }
+    if idx is .Some(i) {
+        let s = desk.tabs.view_linear()[i].panel.app.chat
+        theme = s.theme.clone()
+        desk.nav.active = current_page(s)
+    }
+    if theme != w.theme {
+        w.theme = theme.clone()
+        let style = appearance(theme, .Truecolor)
+        let _ = sh.set_theme(style.mode)
+        rt.set_theme(style.clone())
+        rail.set_theme(style)
+    }
+    let colors = palette_rgb(theme)
+    metrics.background = colors[0]
+    let px = sh.pixel_size()
+    if w.width > 0.0 && px.w != 0 { metrics.pixel_ratio = std.num.clamp(px.w.to_f32()/w.width, 1.0f32, 4.0f32) }
+    let frame = ChromeFrame {}
+    slab(mut frame,0.0,0.0,w.width,w.height,colors[0])
+    shell_header(mut c,mut frame,desk,w.width,theme,colors)
+    if !cleanup {
+        shell_rows(mut c,mut frame,mut desk.nav,desk.selected,w.height,colors)
+        shell_filter(mut sh,mut c,mut frame,mut desk.nav,w.faces.normal,w.focused,colors)
+    }
+    let _ = sh.set_cursor(if c.hover == .Some(.Filter) && desk.nav.menu is .None && !c.popup { .Text } else { .Default })
+    let popup = if desk.nav.menu.take() is .Some(menu) {
+        let overlay = context_popover(mut menu,w.width,w.height,colors)
+        desk.nav.menu = .Some(move menu)
+        overlay
+    } else if c.add is .Some(_) { add_popover(mut c,w.height,colors) } else { theme_popover(mut c,w.width,w.height,theme,colors) }
+    w.chrome = move c
+    if w.rail != 0 && cleanup {
+        if desk.nav.cleanup.take() is .Some(plan) {
+            rail.paint_with_canvas(now, |mut v| { draw_cleanup(mut plan,appearance(theme,.Truecolor),mut v) }, |_, _, mut _| {})
+            desk.nav.cleanup = .Some(move plan)
+        }
+    }
+    let inline: Vec<TexturePlacement> = []
+    let placement: Option<TexturePlacement> = .None
+    if right != 0 && idx is .Some(i) {
+        let tab = desk.tabs.swap_remove(i) ?? return
+        rt.paint_with_canvas(now, |mut v| { draw_chat(mut tab.panel.app.editor, mut tab.panel.app.chat, mut v, false, .Some(metrics)) }, |_, _, mut _| {})
+        completed_draw(mut tab.panel.app.chat.paints, std.sys.Clock.now())
+        paint_drag(mut tab.panel.app.chat, mut rt.grid, .Truecolor)
+        if tab.panel.app.chat.copy.take() is .Some(text) {
+            clipboard_done(mut tab.panel.app.chat, if sh.clipboard_write(text) { .None } else { .Some("Clipboard unavailable: write failed") })
+            rt.mark_dirty()
+        }
+        placement = upload_picture(mut sh, mut w.image, mut tab, metrics.height)
+        if tab.panel.app.chat.viewer is .Some(doc) {
+            gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, doc.gallery, metrics)
+        } else {
+            gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, tab.panel.app.chat.feed.gallery, metrics)
+            for photo in tab.panel.app.chat.photos { gallery_textures(mut sh, mut w.thumbnails, mut inline, tab.id, photo.preview, metrics) }
+        }
+        desk.tabs.push_linear(move tab)
+    } else {
+        // Consume the old view's animation deadline even in narrow chooser mode.
+        rt.paint_with_canvas(now, |mut v| {
+            let t = appearance(theme,.Truecolor)
+            if desk.nav.preferences.take() is .Some(page) {
+                let form = page
+                draw_preferences(mut form,t,mut v)
+                desk.nav.preferences = .Some(move form)
+            } else if desk.nav.processes.open { draw_processes(mut desk.nav.processes,false,t,mut v) }
+            else { draw_welcome(desk.nav.error,theme,mut v) }
+        }, |_, _, mut _| {})
+    }
+    trim_textures(mut sh, mut w.thumbnails, inline.len())
+    if placement is .None && w.image.key is .Some(_) { release_picture(mut sh, mut w.image) }
+    if placement is .Some(pos) { inline.push(pos) }
+    if w.title != rt.title { w.title = rt.title.clone(); let _ = sh.set_title(w.title) }
+    let left = w.chrome.rail
+    let margin = w.chrome.pad
+    let top = w.chrome.top
+    let width = w.width
+    let height = w.height
+    let faces = w.faces
+    let hint = window_hint(w,desk)
+    let tip_changed = hint != w.hint
+    w.hint = hint.clone()
+    if !hint.is_empty() {
+        let span = std.num.min(width-20.0,sh.measure_text(hint,13.0,faces.normal,"")+20.0)
+        let x = width-span-16.0
+        slab(mut popup,x,height-30.0,span,26.0,colors[2],5.0)
+        slab(mut popup,x+1.0,height-29.0,span-2.0,24.0,colors[0],4.0)
+        glyph(mut popup,x+9.0,height-25.0,span-16.0,hint,colors[3],13.0)
+    }
+    let expanded = w.chrome.popup || desk.nav.menu is .Some(_) || !hint.is_empty()
+    metrics.underlay = !inline.is_empty()
+    // Native chrome changes on events. An animation deadline alone need
+    // not rebuild the entire GPU scene when the canvas stayed identical.
+    let cursor = (rt.grid.cursor_visible,rt.grid.cursor_col,rt.grid.cursor_row)
+    let changed = redraw || tip_changed || w.cursor != .Some(cursor) || !same_textures(w.placements,inline)
+    if !changed {
+        for row in 0..rt.grid.rows { if terminal.row_differs(rt.grid,row) { changed = true; break } }
+    }
+    if changed { scene.invalidate() }
+    w.cursor = .Some(cursor)
+    terminal.commit(mut rt.grid)
+    let kind = scene.step_host_with(rt.grid, mut sh, |grid, mut view| {
+        view.stack("window",ui.Box.fixed(width,height)) { mut view =>
+            draw_chrome(mut view,frame,faces)
+            view.row("panes",ui.Box.fill()) { mut view =>
+                if cleanup && left > 0.0 { tui.gpu.draw(mut view,"sessions",rail.grid,metrics) }
+                else if left > 0.0 { view.spacer("workspaces",.Fixed { pt: left },.Fill) }
+                if right > 0 {
+                    if margin > 0.0 { view.spacer("inset",.Fixed { pt: margin },.Fill) }
+                    view.col("page",ui.Box.fill()) { mut view =>
+                        view.spacer("bar",.Fill,.Fixed { pt: top })
+                        view.stack("document",ui.Box.fill()) { mut view =>
+                            for i in 0..inline.len() { draw_texture(mut view,inline[i],i) }
+                            tui.gpu.draw(mut view,"chat",grid,metrics)
+                        }
+                    }
+                }
+            }
+            if expanded { view.stack("popup",ui.Box.fill()) { mut view => draw_chrome(mut view,popup,faces) } }
+        }
+    })
+    w.placements = move inline
+    let _ = sh.present(mut scene, kind, false)
+}
+
+priv fn desk_action(mut d: WindowDesk, move action: WindowAction, window: ui.WindowWaker) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let effect = try {
+        match move action {
+            .Close => return .Quit
+            .Stay => ()
+            .Filter => {
+                desk_rebuild(mut d, false)
+                d.nav.cursor = 0
+                for i in 0..d.nav.rows.len() { if !d.nav.rows[i].folder { d.nav.cursor = i; break } }
+                nav_reveal(mut d.nav)
+            }
+            .Processes => start_desk_scan(mut d,window)
+            .View { id, page } => {
+                if d.selected != .Some(id) { return .Redraw }
+                let i = desk_index(d, id) ?? return .Redraw
+                let tab = d.tabs.swap_remove(i) ?? return .Redraw
+                defer d.tabs.push_linear(move tab)
+                navigate_page(mut tab.panel.app.editor, mut tab.panel.app.chat, page)?
+                d.nav.error = ""
+                d.nav.browsing = false
+            }
+            .Request { op, target, value } => {
+                d.nav.error = ""
+                if op == .New || op == .Worktree {
+                    let path = if op == .New { target.cwd.clone() } else {
+                        let branch = if value.is_empty() {
+                            let uuid = (std.Uuid.v4() ?? fail provider_error("Worktree UUID")).text()
+                            "freehands/${uuid[0..8]}"
+                        } else { value }
+                        add_checkout(d.defaults.home,target.cwd,branch,.None)?
+                    }
+                    desk_open(mut d, path, .None, false, false, false, window)?
+                } else if op == .RemoveTree || op == .Clear || op == .Erase {
+                    review_window_cleanup(mut d, target.cwd, op)?
+                } else if op == .Fork || op == .Start {
+                    let row = reviewed_session(d.defaults.home, target)?
+                    desk_open(mut d, row.cwd, .Some(row.clone()), false, op == .Fork, false, window)?
+                } else {
+                    edit_window_session(mut d, target, op, value)?
+                    desk_rebuild(mut d, true)
+                }
+            }
+            .Refresh => { d.nav.error = ""; desk_rebuild(mut d, true) }
+            .Focus { id } => desk_focus(mut d, id)
+            .Stop { id } => desk_stop(mut d, id)
+            .New { cwd } => desk_open(mut d, cwd, .None, false, false, false, window)?
+            .Resume { sid } => {
+                let rows = matching_sessions(d.defaults.home, .None)?
+                let index = resolve(rows, sid) ?? fail provider_error("Session no longer available")
+                desk_open(mut d, rows[index].cwd, .Some(rows[index].clone()), false, false, false, window)?
+            }
+        }
+    }
+    if effect is .Err(error) { d.nav.error = single(error.path); d.nav.browsing = true }
+    .Redraw
+}
+
+priv fn window_dispatch(sh: ui.Window, mut d: WindowDesk, move event: terminal.Event, rx: [u8], offset: u16) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if d.nav.cleanup is .Some(_) {
+        if (try window_cleanup_input(mut d, event)) is .Err(error) { d.nav.error = single(error.path) }
+        return .Redraw
+    }
+    if d.nav.menu is .Some(_) {
+        let effect = window_menu_input(mut d.nav, event, rx)
+        return desk_action(mut d, move effect, sh.waker())
+    }
+    if event is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        let cmd = (mods & (if std.os.target() is .MacOs { terminal.MOD_SUPER } else { terminal.MOD_CTRL })) != 0
+        if cmd && (code == 113 || code == 81) { return .Quit }
+        if code == terminal.KEY_F1 + 7 {
+            d.nav.browsing = !d.nav.browsing || d.selected is .None
+            d.nav.editing_filter = d.nav.browsing
+            if d.nav.browsing { desk_rebuild(mut d, true) }
+            return .Redraw
+        }
+        if code == terminal.KEY_F1 + 8 { return desk_action(mut d, .Refresh, sh.waker()) }
+        // A focused editor owns Ctrl+N (down) and Ctrl+W (kill word).
+        let workspace = !d.nav.editing_filter && (d.nav.browsing || d.selected is .None)
+        if workspace && cmd && (code == 110 || code == 78) {
+            let path = d.launch.clone()
+            if d.selected is .Some(id) && desk_index(d, id) is .Some(i) { path = d.tabs.view_linear()[i].panel.app.chat.cwd.clone() }
+            return desk_action(mut d, .New { cwd: path }, sh.waker())
+        }
+        if workspace && cmd && (code == 119 || code == 87) && d.selected is .Some(id) { return desk_action(mut d, .Stop { id }, sh.waker()) }
+    }
+    if !d.nav.editing_filter && d.selected is .None && d.nav.preferences.take() is .Some(form) {
+        let p = form
+        match field_input(mut p,event,rx,d.nav.columns) {
+            .Close => { d.nav.browsing = true; return .Redraw }
+            .Apply => {
+                let write = try {
+                    let cfg = std.json.Value.parse(p.json.text()) ?? fail provider_error("Invalid JSON")
+                    validate_preferences(cfg, registry(d.defaults.home)?)?
+                    save_preferences(d.defaults.home,p.original,cfg)?
+                    d.defaults.cfg = move cfg
+                }
+                if write is .Err(e) { p.message = e.path } else { d.nav.browsing = true; return .Redraw }
+            }
+            .Stay => ()
+        }
+        d.nav.preferences = .Some(move p)
+        return .Redraw
+    }
+    if !d.nav.editing_filter && d.selected is .None && d.nav.processes.open {
+        if event is .Key { code, kind, .. } && kind != terminal.KEY_RELEASE {
+            if code == terminal.KEY_F1 + 4 { start_desk_scan(mut d,sh.waker()) }
+            else { process_key(mut d.nav.processes,code) }
+        }
+        else { let _ = process_mouse(mut d.nav.processes,event) }
+        if d.nav.processes.follow.take() is .Some(sid) {
+            d.nav.processes.open = false
+            return desk_action(mut d,.Resume { sid },sh.waker())
+        }
+        if !d.nav.processes.open { d.nav.browsing = true }
+        return .Redraw
+    }
+    let nav = d.nav.browsing
+    if event is .Mouse { col, row, kind, button, mods } {
+        let captured = (kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE) &&
+            d.selected is .Some(id) && desk_index(d, id) is .Some(i) && d.tabs.view_linear()[i].panel.app.chat.drag is .Some(_)
+        nav = !captured && col < offset.to_u32()
+        if !nav {
+            if kind == terminal.MOUSE_PRESS { d.nav.browsing = false }
+            event = .Mouse { col: col.saturating_sub(offset.to_u32()), row, kind, button, mods }
+        } else if kind == terminal.MOUSE_MOVE { return .None }
+    }
+    if nav {
+        let action = nav_choose(mut d.nav, event, rx, d.selected)
+        return desk_action(mut d, move action, sh.waker())
+    }
+    let id = d.selected ?? return .None
+    let index = desk_index(d, id) ?? return .None
+    let tab = d.tabs.swap_remove(index) ?? return .None
+    let before = window_entry(tab)
+    let previous_theme = tab.panel.app.chat.theme.clone()
+    let action = chat_keys(mut tab.panel.app.editor, mut tab.panel.app.chat, event, rx)
+    if tab.panel.app.chat.copy.take() is .Some(text) {
+        clipboard_done(mut tab.panel.app.chat, if sh.clipboard_write(text) { .None } else { .Some("Clipboard unavailable: write failed") })
+    }
+    let changed = entry_changed(before, window_entry(tab))
+    let next_theme = tab.panel.app.chat.theme.clone()
+    d.tabs.push_linear(move tab)
+    if previous_theme != next_theme { desk_theme(mut d, next_theme) }
+    if action is .Quit { desk_stop(mut d, id); return .Redraw }
+    if changed { desk_rebuild(mut d, true) }
+    action
+}
+
+priv fn window_input(sh: ui.Window, mut w: ChatWindow, mut scene: ui.Scene<u8>, mut d: WindowDesk, ev: ui.engine.HostEvent) -> tui.Action needs {
+    ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if ev.kind == ui.engine.EV_QUIT { return .Quit }
+    if ev.kind == ui.engine.EV_FOCUS { w.focused = true; desk_rebuild(mut d, true); return .Redraw }
+    if ev.kind == ui.engine.EV_BLUR { w.focused = false; d.nav.filter.blur(); w.chrome.hover = .None; w.hovering = false; w.sidebar.drag = .None; close_popup(mut w.chrome); d.nav.menu = .None }
+    if ev.kind == ui.engine.EV_BLUR && d.selected is .Some(id) && desk_index(d, id) is .Some(i) {
+        let tab = d.tabs.swap_remove(i) ?? return .None
+        let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
+        cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
+        d.tabs.push_linear(move tab)
+    }
+    if ev.kind == ui.engine.EV_BLUR { return .Redraw }
+    let filter_blur = false
+    if d.nav.cleanup is .None && d.nav.menu is .None && !w.chrome.popup {
+        let pressed = ev.kind == ui.engine.EV_DOWN
+        let over = pressed && hit_chrome(w.chrome,ev.a.to_f32()/16.0,ev.b.to_f32()/16.0) == .Some(.Filter)
+        if (over || d.nav.editing_filter && !pressed) && d.nav.filter.pointer_event(filter_viewport(w.chrome.rail),ev) {
+            d.nav.browsing = true
+            d.nav.editing_filter = true
+            return .Redraw
+        }
+        if pressed && d.nav.editing_filter {
+            d.nav.filter.blur()
+            d.nav.editing_filter = false
+            filter_blur = true
+            if d.selected is .Some(_) { d.nav.browsing = false }
+        }
+        if d.nav.browsing && (d.nav.editing_filter || d.nav.preferences is .None && !d.nav.processes.open) {
+            match d.nav.filter.handle(sh.host_handle(),ev) {
+                .Changed => { d.nav.editing_filter = true; return desk_action(mut d,.Filter,sh.waker()) }
+                .Pass => ()
+                _ => { d.nav.editing_filter = true; return .Redraw }
+            }
+        }
+    }
+    let input = sh.event_input(ev, w.pointer.x, w.pointer.y) ?? return .None
+    if input is .Resize { width, height } {
+        if width <= 0.0 || height <= 0.0 { return .None }
+        if w.chrome.popup { close_popup(mut w.chrome) }
+        if d.nav.menu.take() is .Some(m) {
+            m.visible = false; m.pressed = .None; m.buttons.clear(); m.bounds = .None
+            d.nav.menu = .Some(move m)
+        }
+        w.width = width; w.height = height
+        w.advance = 0.0
+        let empty = 0u8
+        scene.input_with(mut empty, input, |_, mut _| {}, |mut _, move _, move cmds| { move cmds })
+        return .Redraw
+    }
+    if w.chrome.add is .Some(_) && input is .Commit { .. } { return .None }
+    let paste = match input {
+        .Key { key: .Char { ch }, mods } if mods.cmd => {
+            if w.chrome.add is .Some(_) { return .None }
+            if w.zoom(ch) { return .Redraw }
+            if ch == 118 || ch == 86 {
+                let text = sh.clipboard_read() ?? ""
+                // Some X11 owners (including xclip) answer a UTF-8 request
+                // with PNG bytes. Never insert a lossy bitmap as prose.
+                // With no text, let normal key translation preserve modifiers and repeats.
+                if text.starts_with("\u{fffd}PNG") { "" } else { text }
+            } else { "" }
+        }
+        .Commit { text, .. } => text.clone()
+        _ => ""
+    }
+    if !paste.is_empty() {
+        let bytes = std.text.into_bytes(move paste)
+        let span = std.bytes.Span { off: 0, len: bytes.len().to_u32() }
+        return window_dispatch(sh, mut d, .Paste { span }, bytes.view_of(), w.rail)
+    }
+    let event = w.pointer.translate(input, w.metrics(), ev.mods) ?? return .None
+    if event is .Key { code, .. } && code == terminal.KEY_F1 + 7 { w.sidebar.folded = false }
+    if w.chrome.popup && event is .Key { code,kind,.. } {
+        if code == terminal.KEY_ESCAPE { close_popup(mut w.chrome); return .Redraw }
+        if w.chrome.add.take() is .Some(m) {
+            if kind != terminal.KEY_RELEASE && (code == terminal.KEY_UP || code == terminal.KEY_DOWN) {
+                m.worktree = !m.worktree
+                w.chrome.hover = .None
+            }
+            let choice = ChromeAction.Create { cwd: m.cwd.clone(),worktree: m.worktree }
+            w.chrome.add = .Some(move m)
+            if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS {
+                let action = chrome_input(mut w.chrome,mut d,move choice,false)
+                return desk_action(mut d,move action,sh.waker())
+            }
+            return .Redraw
+        }
+    }
+    if event is .Mouse { kind,button,mods,.. } {
+        w.hovering = kind == terminal.MOUSE_MOVE
+        let hint_changed = filter_blur || window_hint(w,d) != w.hint
+        let x = w.pointer.x
+        let y = w.pointer.y
+        let left = w.chrome.rail
+        if d.nav.menu is .Some(_) {
+            let action = context_pointer(mut d.nav,x,y,kind,button,input is .Cancel)
+            return desk_action(mut d,move action,sh.waker())
+        }
+        if !w.chrome.showing && x < left { return window_dispatch(sh, mut d, move event, b"", w.rail) }
+        let hover = hit_chrome(w.chrome,x,y)
+        if !w.chrome.popup && left < w.width && rail_drag(mut w.sidebar,left,x,kind,button) {
+            if w.sidebar.folded { d.nav.browsing = false }
+            return .Redraw
+        }
+        if kind == terminal.MOUSE_MOVE && w.chrome.hover != hover {
+            if hover is .Some(.Create { worktree,.. }) && w.chrome.add.take() is .Some(m) {
+                m.worktree = worktree
+                w.chrome.add = .Some(move m)
+            }
+            w.chrome.hover = move hover
+            return .Redraw
+        }
+        if kind == terminal.MOUSE_PRESS {
+            if w.chrome.popup && hover is .None { close_popup(mut w.chrome); return .Redraw }
+            if hover is .Some(target) {
+                if button != 0 && !(button == 2 && (target is .Folder { .. } || target is .Session { .. })) { return .None }
+                w.chrome.button = button
+                w.chrome.pressed = move hover
+                return .Redraw
+            }
+        }
+        if kind == terminal.MOUSE_RELEASE && w.chrome.pressed.take() is .Some(pressed) {
+            if w.chrome.button != button || hover != .Some(pressed.clone()) || input is .Cancel { return .Redraw }
+            if pressed is .Fold {
+                w.sidebar.folded = !w.sidebar.folded
+                d.nav.browsing = false
+                return .Redraw
+            }
+            let action = chrome_input(mut w.chrome,mut d,move pressed,button == 2)
+            if d.nav.menu.take() is .Some(menu) {
+                menu.anchor = .Some((x,y))
+                d.nav.menu = .Some(move menu)
+                w.chrome.hover = .None
+            }
+            return desk_action(mut d,move action,sh.waker())
+        }
+        if w.chrome.pressed is .Some(_) || w.chrome.popup { return .None }
+        if x < left && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
+            let _ = nav_choose(mut d.nav,event,b"",d.selected)
+            return .Redraw
+        }
+        let drag = kind == terminal.MOUSE_RELEASE || kind == terminal.MOUSE_DRAG
+        if !drag && (x < left || y < w.chrome.top) { return if hint_changed { .Redraw } else { .None } }
+        let metrics = w.metrics()
+        let col = (std.num.max(0.0,x-left-w.chrome.pad)/metrics.width).to_u32()
+        let row = (std.num.max(0.0,y-w.chrome.top)/metrics.height).to_u32()
+        let local = terminal.Event.Mouse { col,row,kind,button,mods }
+        let action = window_dispatch(sh,mut d,move local,b"",0)
+        return if hint_changed && action is .None { .Redraw } else { action }
+    }
+    window_dispatch(sh, mut d, move event, b"", w.rail)
+}
+
+priv fn run_desktop(move defaults: EditorDefaults, launch: str, options: Options, resume: Option<Meta>) -> u8 needs { OutputSys,
+    terminal.TermWakeCtlSys, ui.WindowWakeSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} fails { std.sys.IoError } {
+    let capture = start_capture()?
+    defer stop_capture(move capture)
+    let sh = open_window()?
+    defer sh.close()
+    WarningLog.watch(.Some(.Desktop(sh.waker())))
+    defer WarningLog.watch(.None)
+    let revision = 0u64
+    let nav = WindowNav { catalog: WindowCatalog { roots: [launch.clone()] } }
+    let d = WindowDesk { defaults, launch: launch.clone(), tabs: Vec.new_linear<WindowTab>(), nav }
+    defer close_desk(move d)
+    desk_rebuild(mut d, true)
+    if options.latest || options.picker || resume is .Some(_) || options.launch_tree is .Some(_) || options.fork {
+        let cwd = if resume is .Some(m) { m.cwd.clone() } else { d.defaults.options.checkout.clone() ?? launch.clone() }
+        if (try desk_open(mut d, cwd, resume, options.picker, options.fork, true, sh.waker())) is .Err(error) { d.nav.error = single(error.path) }
+    }
+    let rt = desktop_runtime()
+    let rail = desktop_runtime()
+    let w = ChatWindow { faces: desk_assets(mut sh) }
+    defer release_picture(mut sh, mut w.image)
+    defer trim_textures(mut sh, mut w.thumbnails, 0)
+    let scene = ui.Scene.new<u8>(w.width, w.height)
+    let events = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
+    loop {
+        let (dirty, more) = desk_drain(mut d)
+        let latest = WarningLog.revision()
+        if dirty || latest != revision { rt.mark_dirty() }
+        revision = latest
+        let now = std.sys.Clock.now()
+        let due = rt.view.redraw_deadline()
+        if rt.is_dirty() || due != 0 && now >= due { window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, now) }
+        let next = rt.view.redraw_deadline()
+        let wait = if more { 0u64 } else if rt.is_dirty() || sh.has_pending_submit() { 16u64 }
+            else if next == 0 { 60_000u64 } else { (next.saturating_sub(std.sys.Clock.now()) + 999_999) / 1_000_000 }
+        // A grid must reflow on every resize. Retained-window live relayout
+        // would reuse the old set of glyphs at the new viewport size.
+        let count = sh.poll(wait, mut events)
+        if sh.has_pending_submit() { rt.mark_dirty() }
+        for i in 0..count {
+            match window_input(sh, mut w, mut scene, mut d, events[i]) {
+                .Quit => return 0
+                .Redraw => rt.mark_dirty()
+                .None => ()
+            }
+        }
+    }
+}
+
+priv fn window_hint(w: ChatWindow,d: WindowDesk) -> str {
+    if !w.hovering || w.chrome.popup || d.nav.menu is .Some(_) || d.nav.browsing { return "" }
+    let left = w.chrome.rail+w.chrome.pad
+    if w.pointer.x < left || w.pointer.y < w.chrome.top { return "" }
+    let id = d.selected ?? return ""
+    let i = desk_index(d,id) ?? return ""
+    let m = w.metrics()
+    composer_tip(d.tabs.view_linear()[i].panel.app.chat,((w.pointer.x-left)/m.width).to_u64(),((w.pointer.y-w.chrome.top)/m.height).to_u64())
+}

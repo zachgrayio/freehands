@@ -1,0 +1,169 @@
+/// src/bin/freehands/ui/gui/catalog.rs and gui/src/navigation/sidebar.rs.
+namespace freehands
+
+test "leftover files do not keep a removed worktree in the sidebar" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let home = std.path.parent_in(std.path.host_flavor(), p.repo.sessions)?
+        let store = child_path(home, "worktrees")
+        let gone = child_path(child_path(store, "repo-12345678"), "newJIT")
+        let other = child_path(child_path(child_path(child_path(home, "other"), "worktrees"), "repo"), "project")
+        for dir in [gone.clone(), other.clone()] {
+            std.sys.Fs.make_dir_all(dir)?
+            let _ = decide(home, dir, true)?
+        }
+        let file = child_path(gone, "README.md")
+        std.sys.write_text(file, "keep")?
+        let alias = child_path(p.repo.root, "..")
+        let c = scan_catalog(alias, p.repo.root)?
+        assert c.leftovers.len() == 1 && c.leftovers[0] == gone
+        assert c.roots.contains(other) && !c.roots.contains(gone)
+        assert catalog_rows(c, []).len() == 2
+        let shown = catalog_rows(c, [], "", true)
+        assert shown.len() == 3 && !shown[2].removable && shown[2].label == "newJIT"
+        assert std.sys.Fs.read_text(file)? == "keep"
+    }
+}
+
+test "managed checkout needs a real Git registration and no nested session, even while filtering" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.sys.SystemProcess } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        let home = std.path.parent_in(std.path.host_flavor(), p.repo.sessions)?
+        let main = p.repo.root.clone()
+        let dest = checkout_destination(checkout_layout(main)?, home, "settingsui")?
+        project_command(p, ["worktree", "add", "-q", "-b", "settingsui", dest.clone()])?
+        let _ = decide(home, dest, true)?
+        for base in [home.clone(), child_path(main, "..")] {
+            let c = scan_catalog(base, main)?
+            assert c.managed.len() == 1 && c.managed[0] == dest
+            let empty = catalog_rows(c, [], "settingsui")
+            assert empty.len() == 1 && empty[0].removable
+            assert scan_catalog(base, dest)?.managed.is_empty()
+            let nested = WindowEntry { sid: "sid", title: "project", cwd: child_path(dest, "src"), live: .Some(1) }
+            let rows = catalog_rows(c, [nested.clone()], "settingsui")
+            assert !rows.is_empty()
+            let visible = WindowEntry { sid: "saved", title: "visible", cwd: dest.clone() }
+            let filtered = catalog_rows(c, [nested, visible], "visible")
+            assert filtered.len() == 2 && filtered[0].folder && !filtered[0].removable
+            for row in rows { assert !row.removable }
+            let partial = WindowEntry { sid: "id", title: "other", cwd: "$dest-backup" }
+            let siblings = catalog_rows(c, [partial])
+            let removable = 0u64
+            for row in siblings { if row.removable { removable += 1 } }
+            assert removable == 1
+        }
+        project_command(p, ["worktree", "remove", dest.clone()])?
+        std.sys.Fs.make_dir_all(dest)?
+        let closed = scan_catalog(home, main)?
+        assert closed.managed.is_empty() && closed.leftovers.contains(dest)
+    }
+}
+
+priv fn sidebar_key(code: u32) -> terminal.Event {
+    .Key { code, key: code, us_key: .None, mods: 0, kind: terminal.KEY_PRESS }
+}
+
+test "sidebar trash targets reviewed session across a resort and needs visible affirmative consent" {
+    let c = WindowCatalog { saved: [WindowEntry { cwd: "/workspace", title: "Z", sid: FIRST }] }
+    let nav = WindowNav { catalog: c.clone(), rows: catalog_rows(c, []), cursor: 1, page: 8 }
+    let rc = terminal.Event.Mouse { row: 3, col: 1, button: 2, kind: terminal.MOUSE_PRESS, mods: 0 }
+    let down = sidebar_key(terminal.KEY_DOWN)
+    let enter = sidebar_key(terminal.KEY_ENTER)
+    for attempt in 0..3 {
+        nav.rows = catalog_rows(c, [])
+        assert nav_choose(mut nav, rc, b"", .None) is .Stay
+        let menu = nav.menu.take() ?? fail std.NotFound {}
+        assert menu.target.sid == FIRST && menu.choices[3] == .Delete
+        menu.visible = true
+        nav.menu = .Some(menu)
+        for _ in 0..3 { let _ = nav_choose(mut nav, down, b"", .None) }
+        let _ = nav_choose(mut nav, enter, b"", .None)
+        assert nav_choose(mut nav, enter, b"", .None) is .Stay
+        let confirm = nav.menu.take() ?? fail std.NotFound {}
+        assert confirm.form == .Some(.Delete) && !confirm.visible && !confirm.yes
+        confirm.visible = true
+        nav.menu = .Some(confirm)
+        nav.rows = catalog_rows(c, [WindowEntry { cwd: "/workspace", title: "A", sid: SECOND, live: .Some(2) }])
+        assert nav.rows[1].entry.sid == SECOND
+        if attempt == 2 {
+            let _ = nav_choose(mut nav, down, b"", .None)
+            assert nav_choose(mut nav, enter, b"", .None) is .Request { op: .Delete, target, .. } && target.sid == FIRST
+        } else if attempt == 1 {
+            assert context_pointer(mut nav,4.0,6.0,terminal.MOUSE_PRESS,0,false) is .Stay
+        } else { assert nav_choose(mut nav, enter, b"", .None) is .Stay }
+        assert nav.menu is .None
+    }
+}
+
+test "sidebar offers fork but not rename or delete while a session is open elsewhere" {
+    let c = WindowCatalog { saved: [WindowEntry { cwd: "/workspace", title: "Z", sid: FIRST, elsewhere: true }] }
+    let nav = WindowNav { catalog: c.clone(), rows: catalog_rows(c, []), cursor: 1 }
+    let _ = nav_choose(mut nav, sidebar_key(terminal.KEY_F1 + 9), b"", .None)
+    let m = nav.menu.take() ?? fail std.NotFound {}
+    assert m.choices.len() == 2 && m.choices[0] == .Fork && m.choices[1] == .Start
+}
+
+test "desktop rename and trash require a fresh session claim even after review" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Clock.Live, std.sys.Random.Live,
+        std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess, rustls.Native } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "menu")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let dir = {
+            let saved = fork_fixture(home)?
+            defer close_recording(move saved)
+            save_meta(saved, UsageTotals {})?
+            saved.dir.clone()
+        }
+        let defaults = EditorDefaults {
+            home: home.clone(), options: ExecOptions {}, cfg: std.json.object().finish(),
+            modes: Route { auto: false, interactive: true, modes: [] }, endpoint: ApiEndpoint { port: 0, token: "", base: "" },
+        }
+        let nav = WindowNav { catalog: WindowCatalog {} }
+        let d = WindowDesk { nav, defaults, launch: home.clone(), tabs: Vec.new_linear<WindowTab>() }
+        defer close_desk(move d)
+        let target = WindowEntry { sid: FIRST, cwd: home.clone(), title: "Original" }
+        edit_window_session(mut d, target, .Rename, " New title ")?
+        assert reviewed_session(home, target)?.title == "New title"
+        {
+            let lock = acquire(child_path(dir, "session.lock"), .ExclusiveNonBlocking)?
+            defer release(move lock)
+            assert (try edit_window_session(mut d, target, .Rename, "stale")) is .Err
+            assert (try edit_window_session(mut d, target, .Delete, "")) is .Err
+        }
+        assert reviewed_session(home, target)?.title == "New title"
+        update_property(dir, "cwd", dir)?
+        assert (try edit_window_session(mut d, target, .Delete, "")) is .Err
+        update_property(dir, "cwd", home)?
+        edit_window_session(mut d, target, .Delete, "")?
+        assert !std.sys.Fs.exists(dir)? && std.sys.Fs.list(child_path(home, "trash"))?.len() == 1
+    }
+}
+
+test "empty-checkout preview pins branch, both commits and absence of nested history" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        let home = std.path.parent_in(std.path.host_flavor(), p.repo.sessions)?
+        let dest = checkout_destination(checkout_layout(p.repo.root)?, home, "preview")?
+        project_command(p, ["worktree", "add", "-q", "-b", "preview", dest.clone(), "incoming"])?
+        let before = inspect_empty(home, dest)?
+        assert before.base == "base" && before.branch == "preview" && before.ahead == 1
+        assert checkout_summary(before).contains("1 commit not in")
+        project_command(p, ["branch", "main", "base"])?
+        let named = inspect_empty(home, dest)?
+        assert before != named && named.base == "main" && named.base_tip == before.base_tip
+        project_command(p, ["branch", "-f", "main", "incoming"])?
+        let merged = inspect_empty(home, dest)?
+        assert named != merged && merged.tip == named.tip && merged.ahead == 0
+        let file = child_path(dest, "untracked")
+        std.sys.write_text(file, "mine")?
+        assert (try inspect_empty(home, dest)) is .Err
+        std.sys.Fs.remove(file)?
+        let saved = create_recording(home, NewSession { id: SECOND, cwd: child_path(dest, "gone"), model: "m" }, "Hidden")?
+        defer close_recording(move saved)
+        save_meta(saved, UsageTotals {})?
+        assert (try inspect_empty(home, dest)) is .Err
+    }
+}

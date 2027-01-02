@@ -1,0 +1,49 @@
+/// A Git disclosure stores just its label and two private IDs. Keep the
+/// actual diff off both the journal and the UI thread until visible.
+namespace freehands
+
+priv fn git_patch(repo: Snapshots, update: GitUpdate) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let text = ""
+    for part in snapshot_parts(repo, update.before, update.after)? { text.push(part.text) }
+    text
+}
+
+priv fn feed_git(mut feed: ChatFeed, update: GitUpdate) {
+    let index = feed.diffs.len()
+    feed.lines.push(.Patch { index })
+    feed.diffs.push(FeedDiff { title: single(update.title), git: true, peer: true, inline: false, update: .Some(update.clone()),
+        files: [FileFold { heading: "Loading Git changes…" }] })
+}
+
+/// An unloaded Git update occupies six rows. Only request visible disclosures,
+/// one at a time; the completion drives another frame. No disk I/O in paint.
+priv fn request_git_preview(mut e: Dispatcher, mut s: Chat, first: u64, last: u64) needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    for (row,index) in s.feed.patches.pending {
+        if row >= last { break }
+        if row+6 <= first { continue }
+        if s.feed.diffs[index].loading is .Some(_) { return }
+        let update = s.feed.diffs[index].update ?? continue
+        let repo = s.git_store ?? {
+            s.feed.diffs[index].files[0].heading = "Saved Git changes unavailable"
+            s.feed.diffs[index].update = .None
+            s.feed.reflow = true
+            continue
+        }
+        let request = ReadPage.Git { index, repo: repo.clone(), update: update.clone() }
+        let id = request_page(mut e, move request) ?? return
+        s.feed.diffs[index].loading = .Some(id)
+        return
+    }
+}
+
+priv fn complete_git_patch(mut feed: ChatFeed, id: u64, index: u64, text: str) {
+    if index >= feed.diffs.len() || feed.diffs[index].loading != .Some(id) { return }
+    let title = feed.diffs[index].title
+    let next = parse_diff(title, text, true, false, Map.new())
+    if next.files.is_empty() { next.files.push(FileFold { heading: "Saved Git changes unavailable" }) }
+    next.git = true
+    feed.reflow = true
+    feed.diffs[index] = move next
+}

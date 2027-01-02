@@ -1,0 +1,55 @@
+/// src/bin/freehands/dotenv.rs. Startup only: never update process-global
+/// variables, pass file entries to a child, or load a project's endpoint.
+namespace freehands
+
+priv fn assistant_settings(home: str, cwd: str, cfg: std.json.Value) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dirs: Vec<str> = [home.clone()]
+    if cwd != home && project(cwd, cfg).trusted == .Some(true) { dirs.push(cwd.clone()) }
+    let values = Map.new<str, str>()
+    for dir in dirs {
+        for file in [".env", ".env.local"] {
+            let path = child_path(dir, file)
+            let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20)? } catch {
+                std.sys.IoError { kind: .NotFound, .. } => continue
+                _ => fail provider_error("Cannot open $path")
+            }
+            let invalid = provider_error("Invalid dotenv entry in $path")
+            let text = bytes.into_str() ?? fail invalid
+            let entries = config.dotenv.parse(text, path) ?? fail invalid
+            for entry in entries {
+                match entry.key {
+                    "OPENAI_API_KEY" | "OPENAI_MODEL" | "OPENAI_REASONING_EFFORT" | "OPENAI_CONTEXT_WINDOW" => {
+                        values.put(entry.key.clone(), entry.value.clone())
+                    }
+                    _ => ()
+                }
+            }
+        }
+    }
+    values
+}
+
+priv fn model_settings(mut o: ExecOptions, vars: Map<str, str>, cfg: std.json.Value) needs { std.sys.Env } fails { std.sys.IoError } {
+    if o.effort.is_empty() {
+        o.effort = std.sys.Env.var_non_empty("OPENAI_REASONING_EFFORT") ?? vars.get_cloned_str("OPENAI_REASONING_EFFORT") ?? field(cfg, "reasoning_effort")
+        if o.effort.is_empty() { o.effort = "medium" }
+    }
+    if o.model.is_empty() {
+        o.model = std.sys.Env.var_non_empty("OPENAI_MODEL") ?? vars.get_cloned_str("OPENAI_MODEL") ?? field(cfg, "openai_model")
+        if o.model.is_empty() { o.model = "gpt-6.3-astra" }
+    }
+    if o.window is .None {
+        if std.sys.Env.var_non_empty("OPENAI_CONTEXT_WINDOW") is .Some(n) {
+            o.window = .Some(std.num.parse_u64(n) ?? fail provider_error("Invalid OPENAI_CONTEXT_WINDOW"))
+        } else if vars.get_cloned_str("OPENAI_CONTEXT_WINDOW") is .Some(n) { o.window = (try std.num.parse_u64(n)).ok() }
+    }
+    if o.window == .Some(0) { o.window = .Some(1) }
+}
+
+priv fn boolish(text: str) -> Option<bool> {
+    match text.lower() {
+        "true" | "yes" | "y" | "on" | "t" | "1" => .Some(true)
+        "false" | "no" | "n" | "off" | "f" | "0" => .Some(false)
+        _ => .None
+    }
+}

@@ -10,6 +10,47 @@ pub use batch::{
     read_text, run,
 };
 
+static WRITES: std::sync::LazyLock<std::sync::Mutex<wire::WriteLog>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Note successful prelude writes, even when a later expression fails.
+/// Nothing in the diagnostic path should change a write's result.
+pub fn write_text(path: &str, text: &str) -> io::Result<()> {
+    std::fs::write(path, text)?;
+    // The host also needs the cell-local report when audit logging is off.
+    if let Ok(mut log) = WRITES.lock() {
+        if log.paths.len() == 32 {
+            log.truncated = true;
+        } else if let Some(p) = std::fs::canonicalize(path)
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .filter(|p| p.len() <= 4096)
+        {
+            #[cfg(windows)]
+            let p = if let Some(unc) = p.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc}")
+            } else if let Some(local) = p.strip_prefix(r"\\?\") {
+                local.to_owned()
+            } else {
+                p
+            };
+            log.paths.push(p);
+            log.fingerprints
+                .push(wire::WriteLog::fingerprint(text.as_bytes()));
+        } else {
+            log.truncated = true;
+        }
+    }
+    Ok(())
+}
+
+pub fn take_writes() -> wire::WriteLog {
+    WRITES
+        .lock()
+        .map(|mut log| std::mem::take(&mut *log))
+        .unwrap_or_default()
+}
+
 // Each worker serves one cell at a time. Parallel helpers share this bounded
 // list and the main loop drains it once when emitting the cell's completion.
 static LAUNCHES: std::sync::Mutex<Vec<wire::Launch>> = std::sync::Mutex::new(Vec::new());
@@ -302,6 +343,14 @@ pub fn drain_helpers() -> Result<()> {
             "Cannot drain helper processes"
         );
     }
+    // Charge the force/reap phase from the first actual escalation. A
+    // descheduled interpreter can otherwise miss the entire SIGKILL window.
+    // The host still bounds the complete handshake and verifies the census.
+    #[cfg(target_os = "linux")]
+    let mut forced = None;
+    #[cfg(target_os = "linux")]
+    let grace = Instant::now() + Duration::from_millis(150);
+    #[cfg(not(target_os = "linux"))]
     let until = Instant::now() + Duration::from_millis(250);
     #[cfg(target_os = "linux")]
     signal_helpers(libc::SIGTERM);
@@ -317,13 +366,17 @@ pub fn drain_helpers() -> Result<()> {
                 return Err(e.into());
             }
         }
+        #[cfg(not(target_os = "linux"))]
         ensure!(Instant::now() < until, "Worker helper did not exit");
         if child == 0 {
-            // Allow graceful exit first, then catch newly adopted children
-            // on each pass within the existing drain deadline.
             #[cfg(target_os = "linux")]
-            if until.saturating_duration_since(Instant::now()) <= Duration::from_millis(100) {
+            if Instant::now() >= grace {
+                // Recheck newly adopted children until waitpid says ECHILD.
+                if let Some(until) = forced {
+                    ensure!(Instant::now() < until, "Worker helper did not exit");
+                }
                 signal_helpers(libc::SIGKILL);
+                forced.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
             }
             thread::sleep(Duration::from_millis(10));
         }

@@ -1,0 +1,104 @@
+/// src/mcp/mod.rs and bridge.rs. Editing the registry must neither expand
+/// environment references nor contact servers. Preserve unrelated settings.
+namespace freehands
+
+priv enum Mcp {
+    List,
+    Add { server: str, spec: std.json.Value },
+    Remove { server: str },
+    Invoke { query: McpQuery },
+}
+
+priv fn parse_mcp(move action: McpAction) -> Mcp fails { cli.Usage } {
+    match move action {
+        .List => .List
+        .Remove { name } => .Remove { server: name }
+        .Tools { server, tool } => .Invoke { query: McpQuery { server, tool } }
+        .Call { server, tool, arguments } => .Invoke { query: McpQuery { server, tool: .Some(tool), arguments: .Some(move arguments ?? "{}") } }
+        .Add { name, url, command } => {
+            let spec = std.json.object()
+            if url is .Some(address) && command.is_empty() {
+                spec.push("url", .Str { value: address.clone() })
+            } else if url is .None && !command.is_empty() && command[0].after_double_dash {
+                let args = std.buf.new<std.json.Value>()
+                for i in 0..command.len() {
+                    let value = command[i].path.to_str() ?? fail cli.refuse("Expected UTF-8 command argument")
+                    if i == 0 { spec.push("command", .Str { value }) } else { args.push(.Str { value }) }
+                }
+                spec.push("args", .List { items: move args })
+            } else { fail cli.refuse("Provide --url URL or -- COMMAND [ARGS]...") }
+            .Add { server: name, spec: spec.finish() }
+        }
+    }
+}
+
+priv fn config(home: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(home, "config.json")
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return std.json.object().finish()
+        _ => ?
+    }
+    let data = std.json.Value.parse_bytes(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+    if !data.is_object() { fail std.sys.io(.Invalid, path) }
+    data
+}
+
+priv fn replace_key(obj: std.json.Value, key: str, value: Option<std.json.Value>) -> std.json.Value {
+    let updated = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != key { updated.push(keys[i], values[i]) } }
+    }
+    if value is .Some(item) { updated.push(key, item) }
+    updated.finish()
+}
+
+priv fn global_servers(data: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    if data.get_view("mcp_servers") is .Some(servers) && servers is .Object { keys, .. } {
+        for i in 0..keys.len() { names.push(keys[i].clone()) }
+    }
+    names.sort_by(|a, b| std.Ord.cmp(a, b))
+    names
+}
+
+priv fn mcp_names(data: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let names = global_servers(data)
+    let dir = std.sys.Env.var("FREEHANDS_SESSION") ?? std.sys.Env.var("ASSISTANT_SESSION") ?? return names
+    let reserved = reserved_names(dir)?
+    names.retain(|name| !reserved.contains(name))
+    let endpoint = std.sys.Env.var("FREEHANDS_ACP_BRIDGE") ?? return names
+    let fields = endpoint.split(":")
+    if fields.len() >= 3 {
+        let active = fields[2].split(",")
+        active.sort_by(|a, b| std.Ord.cmp(a, b))
+        for i in 0..active.len() {
+            if !active[i].is_empty() && (i == 0 || active[i] != active[i - 1]) { names.push(active[i].clone()) }
+        }
+    }
+    names
+}
+
+priv fn mcp(home: str, command: Mcp) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    if command is .List {
+        let names = mcp_names(config(home)?)?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.text.join(names, "\n")}\n")?
+        return 0
+    }
+    ensure_home(home)?
+    let lock = acquire(std.path.join(home, "config.lock"), if std.os.target() is .Windows { .Exclusive } else { .ExclusiveNonBlocking })?
+    defer release(move lock)
+    let data = config(home)?
+    let servers = data.get("mcp_servers") ?? std.json.object().finish()
+    if !servers.is_object() && !servers.is_null() { fail std.sys.io(.Invalid, "mcp_servers") }
+    let updated = match command {
+        .Add { server, spec } => replace_key(servers, server, .Some(spec.clone()))
+        .Remove { server } => {
+            if servers.get_view(server) is .None { return 0 }
+            replace_key(servers, server, .None)
+        }
+        .List | .Invoke { .. } => return 0
+    }
+    let next = replace_key(data, "mcp_servers", .Some(updated))
+    std.sys.Fs.write_atomic(std.path.join(home, "config.json"), std.json.encode_pretty(next))?
+    0
+}

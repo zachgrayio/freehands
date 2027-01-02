@@ -1,0 +1,170 @@
+/// src/bin/freehands/ui/gui/catalog.rs. Scan saved state separately from
+/// projection: the worker owns the live cwd, title and status. Selection
+/// and busy transitions never reorder a row. Navigation is data, not input.
+namespace freehands
+
+priv struct WindowEntry {
+    priv sid: str
+    priv title: str
+    priv cwd: str
+    priv live: Option<u64> = .None
+    priv busy: bool = false
+    priv elsewhere: bool = false
+}
+
+priv struct WindowCatalog {
+    priv roots: Vec<str> = []
+    priv saved: Vec<WindowEntry> = []
+    priv managed: Vec<str> = []
+    priv leftovers: Vec<str> = []
+}
+
+/// Advisory display only. Never create a lock file while browsing. Opening
+/// a session always goes through the original claim and metadata recheck.
+priv fn in_other_window(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move fd)
+    if (std.sys.Fs.stat_fd(fd) ?? return false).kind != .File { return false }
+    match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
+        .Ok(_) => { std.sys.Fs.lock(fd, .Unlock) ?? (); false }
+        .Err(e) => e.kind == .WouldBlock
+    }
+}
+
+/// Trust outlives a checkout. Only the exact home/worktrees/<repo>/<name>
+/// layout is special. Compare home itself, not a redirected worktrees folder.
+priv fn store_entry(path: str, home: str) -> bool needs { std.sys.Fs } {
+    let style = std.path.host_flavor()
+    let parent = std.path.parent_in(style, path) ?? return false
+    let store = std.path.parent_in(style, parent) ?? return false
+    if (std.path.file_name_in(style, store) ?? "") != "worktrees" { return false }
+    let base = std.path.parent_in(style, store) ?? return false
+    if base == home { return true }
+    let id = (std.sys.Fs.stat(base) ?? return false).file_id() ?? return false
+    (std.sys.Fs.stat(home) ?? return false).file_id() == .Some(id)
+}
+
+priv fn registered_folder(path: str, home: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let layout = checkout_layout(path) ?? return false
+    if layout.current != path || layout.main == path { return false }
+    let root = std.os.physical_path(home) ?? return false
+    let parent = managed_parent(layout, root) ?? return false
+    if (std.path.parent_in(std.path.host_flavor(), path) ?? "") != parent { return false }
+    (try verify_checkout(layout.main, path)) is .Ok
+}
+
+priv fn scan_catalog(home: str, launch: str) -> WindowCatalog needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let c = WindowCatalog { roots: [launch.clone()] }
+    let cfg = config(home)?
+    if cfg.get_view("projects") is .Some(projects) && projects is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let path = keys[i]
+            if !absolute_dir(path) || (std.sys.Fs.stat(path) ?? continue).kind != .Dir { continue }
+            if store_entry(path, home) {
+                if !registered_folder(path, home) { c.leftovers.push(path.clone()); continue }
+                if !under_root(path, launch) { c.managed.push(path.clone()) }
+            }
+            if !c.roots.contains(path) { c.roots.push(path.clone()) }
+        }
+    }
+    let saved = inventory(home, .None)?
+    let dir = child_path(home, "sessions")
+    for i in 0..saved.len() {
+        fill_title(mut saved[i], dir)
+        let row = saved[i]
+        let elsewhere = in_other_window(child_path(child_path(dir, row.id), "session.lock"))
+        c.saved.push(WindowEntry { sid: row.id.clone(), cwd: row.cwd.clone(), title: single(row.title), elsewhere })
+    }
+    c
+}
+
+priv enum WindowAction {
+    New { cwd: str }, Resume { sid: str }, Focus { id: u64 }, Stop { id: u64 },
+    View { id: u64, page: ChatPage }, Processes,
+    Request { op: WindowOp, target: WindowEntry, value: str }, Refresh, Filter, Close, Stay,
+}
+
+priv struct WindowRow {
+    priv entry: WindowEntry
+    priv label: str
+    priv detail: str
+    priv folder: bool = false
+    priv has_sessions: bool = false
+    priv removable: bool = false
+    priv working: bool = false
+    priv action: WindowAction
+}
+
+priv fn folder_label(path: str) -> str {
+    short_tab_title(std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone())
+}
+
+priv fn catalog_rows(c: WindowCatalog, live: Vec<WindowEntry>, filter: str = "", leftovers: bool = false) -> Vec<WindowRow> {
+    // Filtering never reads a file or starts an agent.
+    let query = filter.trim().lower()
+    let roots = c.roots.clone()
+    let groups = Map.new<str, Vec<WindowEntry>>()
+    let known = Map.new<str, str>()
+    for entry in live { if !entry.sid.is_empty() { known.put(entry.sid.clone(), "") } }
+    for entry in c.saved {
+        if known.contains_str(entry.sid) { known.put(entry.sid.clone(), entry.title.clone()); continue }
+        groups.push_entry(entry.cwd.clone(), entry.clone())
+    }
+    for entry in live {
+        let copy = entry.clone()
+        if copy.title.is_empty() { copy.title = known.get_cloned_str(entry.sid) ?? "" }
+        groups.push_entry(entry.cwd.clone(), copy)
+    }
+    for (root, _) in groups.entries() { if !roots.contains(root) { roots.push(root.clone()) } }
+    roots.sort_by(|a,b| {
+        let left = folder_label(a).lower()
+        let right = folder_label(b).lower()
+        if left != right { return left.cmp(right) }
+        a.cmp(b)
+    })
+    // Resolve eligibility before filtering. A session in a nested folder
+    // still counts even if the sidebar search hides it.
+    let empty = c.managed.clone()
+    for (path, entries) in groups.entries() {
+        if !entries.is_empty() { empty.retain(|root| !under_root(root, path)) }
+    }
+    if leftovers {
+        for root in c.leftovers { if !roots.contains(root) { roots.push(root.clone()) } }
+    }
+    let rows: Vec<WindowRow> = []
+    for root in roots {
+        let entries = groups.remove(root) ?? []
+        let has_sessions = !entries.is_empty()
+        if !query.is_empty() && !root.lower().contains(query) {
+            entries.retain(|e| e.title.lower().contains(query))
+            if entries.is_empty() { continue }
+        }
+        let removable = empty.contains(root)
+        let status = if removable { "Empty worktree · " } else if c.leftovers.contains(root) { "Leftover folder · " } else { "" }
+        rows.push(WindowRow { entry: WindowEntry { cwd: root.clone(), title: folder_label(root), sid: "" }, folder: true, has_sessions, removable, label: folder_label(root), detail: "$status${single(root)}", action: .New { cwd: root.clone() } })
+        entries.sort_by(|a,b| {
+            let left = a.title.lower()
+            let right = b.title.lower()
+            if left != right { return left.cmp(right) }
+            if a.sid != b.sid { return a.sid.cmp(b.sid) }
+            (a.live ?? 0).cmp(b.live ?? 0)
+        })
+        for e in entries {
+            let short = preview_chars(e.sid, 8)
+            let label = if !e.title.is_empty() { e.title.clone() } else if !short.is_empty() { short.clone() } else { "New session" }
+            let mark = if e.busy { "◆" } else if e.live is .Some(_) { "●" } else if e.elsewhere { "Elsewhere" } else { "·" }
+            let action: WindowAction = if e.live is .Some(id) { .Focus { id } } else { .Resume { sid: e.sid.clone() } }
+            rows.push(WindowRow { entry: e.clone(), label: "$mark $label", working: e.busy, detail: "$root  $short", action })
+        }
+    }
+    rows
+}
+
+priv fn same_destination(a: WindowAction, b: WindowAction) -> bool {
+    match a {
+        .Focus { id } => b is .Focus { id: other } && id == other
+        .Resume { sid } => b is .Resume { sid: other } && sid == other
+        .New { cwd } => b is .New { cwd: other } && cwd == other
+        _ => false
+    }
+}

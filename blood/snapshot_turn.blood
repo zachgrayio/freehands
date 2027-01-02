@@ -1,0 +1,171 @@
+/// src/session/undo/mod.rs. Update only our own new turn. Preserve older
+/// evidence verbatim as JSON values, including fields this host cannot emit.
+namespace freehands
+
+@derive(std.Json)
+priv struct Interval {
+    priv before: str
+    priv after: str
+    priv paths: Map<str, bool> = Map.new()
+    @std.Json(omit_empty: true)
+    priv git: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Evidence {
+    priv version: u64
+    priv intervals: Vec<Interval>
+    priv ownership: Map<str, std.json.Value>
+    @std.Json(omit_empty: true)
+    priv display_only: Vec<str> = []
+    @std.Json(omit_empty: true)
+    priv git_base: Option<str> = .None
+    @std.Json(omit_empty: true)
+    priv partial: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Checkpoint {
+    priv commit: str
+    priv label: str
+    @std.Json(omit_empty: true)
+    priv ignored: Vec<str> = []
+    priv time: f64
+    priv owner: str
+    priv evidence: Evidence = new_evidence()
+    @std.Json(omit_empty: true)
+    priv end: Option<str> = .None
+    @std.Json(omit_empty: true)
+    priv end_time: Option<f64> = .None
+}
+
+priv struct SnapshotTurn {
+    priv repo: Snapshots
+    priv path: str
+    priv row: Checkpoint
+    // Never serialize this state into Checkpoint.
+    // None disables capture; Some(0) still allows a missing or empty side.
+    priv ignored_budget: Option<u64> = .None
+    priv ignored_changes: Map<str, IgnoredChange> = Map.new()
+    priv tracker: GitTracker
+    // Only a successful command verification authorizes a conflict preview.
+    // Never carry the boundary across turns or a failed verification.
+    priv verified: Option<str> = .None
+    priv expected: Option<[u8; 32]> = .None
+}
+
+priv fn save_checkpoint(mut turn: SnapshotTurn) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = turn.path
+    let rows: Vec<std.json.Value> = []
+    if std.sys.Fs.exists(path)? {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+        rows = std.json.decode_bytes<Vec<std.json.Value>>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+        if turn.expected is .Some(hash) {
+            if std.crypto.sha256(bytes.view_of()) != hash { fail std.sys.io(.Invalid, path) }
+            let _ = rows.pop() ?? fail std.sys.io(.Invalid, path)
+        }
+    } else if turn.expected is .Some(_) { fail std.sys.io(.Invalid, path) }
+    rows.push(std.json.Value.parse(std.json.encode(turn.row)) ?? fail std.sys.io(.Invalid, path))
+    let text = std.json.format_pretty(std.json.encode(rows)) ?? fail std.sys.io(.Invalid, path)
+    if text.len() > 64 << 20 { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.write_atomic(path, text)?
+    turn.expected = .Some(std.crypto.sha256(text))
+}
+
+priv fn start_checkpoint(move repo: Snapshots, r: Recording, prompt: str) -> SnapshotTurn needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    begin_snapshot(move repo, r.dir, r.meta.id, prompt)?
+}
+
+priv fn begin_snapshot(move repo: Snapshots, dir: str, id: str, prompt: str) -> SnapshotTurn needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let at = 0u64
+    for _ in 0..200 {
+        if at == prompt.len() { break }
+        at += std.bytes.utf8_step(prompt, at) ?? 1
+    }
+    let label = prompt[0..at].clone()
+    snapshot_init(repo)?
+    refresh_ignores(repo)?
+    let commit = snapshot_commit(repo, "before: $label")?
+    let _ = scan_peers(repo, id, .None)?
+    let tracker = GitTracker { head: project_head(repo.root), last: commit.clone(), base: commit.clone() }
+    let row = Checkpoint { commit, label, time: std.sys.Clock.wall().ns.to_f64() / 1e9, owner: id.clone() }
+    let turn = SnapshotTurn { repo: move repo, path: std.path.join(dir, "snapshots.json"), row, tracker }
+    save_checkpoint(mut turn)?
+    turn
+}
+
+priv struct FinishedCheckpoint { priv external: Vec<str>, priv patch: InlineDiff, priv updates: Vec<GitUpdate> }
+
+priv fn finish_checkpoint(move turn: SnapshotTurn) -> FinishedCheckpoint needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let lock = snapshot_lock(turn.repo)?
+    defer release(move lock)
+    let end = snapshot_commit(turn.repo, "now")?
+    let _ = advance_git(mut turn.tracker, turn.repo, end, true) ?? fail provider_error("Cannot verify Git transition")
+    if turn.tracker.base != turn.row.commit { turn.row.evidence.git_base = .Some(turn.tracker.base.clone()) }
+    turn.row.end = .Some(end.clone())
+    turn.row.end_time = .Some(std.sys.Clock.wall().ns.to_f64() / 1e9)
+    let peers = scan_peers(turn.repo, turn.row.owner, .Some(turn.row.time))?
+    let external = attribute_turn(mut turn.row, turn.repo.dir, end, peers) ?? fail std.sys.io(.Invalid, turn.path)
+    let patch = turn_diff(mut turn.row, turn.repo, end, peers, turn.ignored_changes)
+    save_checkpoint(mut turn)?
+    FinishedCheckpoint { external, patch, updates: turn.tracker.updates }
+}
+
+/// ui/chat/turn.rs starts the snapshot alongside inference, not before it.
+/// The worker only owns a copy of the session identity. The session lock and
+/// journal stay on the turn thread until it has joined this task.
+priv struct StartSnapshot { priv repo: Snapshots, priv dir: str, priv id: str, priv prompt: str }
+
+priv fn accept_snapshot(mut jobs: Jobs, move result: Result<SnapshotTurn, std.sys.IoError>) {
+    match move result {
+        .Ok(turn) => {
+            if jobs.preview_ignored { turn.ignored_budget = .Some(IGNORED_TURN_BYTES) }
+            jobs.snapshot_timeouts = 0
+            jobs.checkpoint = .Some(move turn)
+        }
+        .Err(e) => {
+            if e.kind == .TimedOut || e.kind == .WouldBlock { jobs.snapshot_timeouts += 1 }
+            warn_snapshot(jobs)
+        }
+    }
+}
+
+priv fn prepare_snapshot(move task: StartSnapshot) -> Result<SnapshotTurn, std.sys.IoError> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let StartSnapshot { repo, dir, id, prompt } = move task
+    try begin_snapshot(move repo, dir, id, prompt)
+}
+
+priv fn arm_snapshot(mut jobs: Jobs, r: Recording, prompt: str, background: bool = true) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    jobs.snapshot_timeouts = r.snapshot_timeouts
+    if jobs.snapshot_timeouts >= 2 { warn_snapshot(jobs); return }
+    let repo = snapshots(r, jobs.env) ?? { warn_snapshot(jobs); return }
+    let task = StartSnapshot { repo: move repo, dir: r.dir.clone(), id: r.meta.id.clone(), prompt: prompt.clone() }
+    if !background { accept_snapshot(mut jobs, prepare_snapshot(move task)); return }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, prepare_snapshot) {
+        .Ok(t) => {
+            let old = std.mem.replace(mut jobs.starting, .Some(move t))
+            if move old is .Some(previous) { let _ = std.sys.Thread.join(move previous) }
+        }
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move err
+            accept_snapshot(mut jobs, prepare_snapshot(move arg))
+        }
+    }
+}
+
+/// Always join, including cancellation, refusal, and transport failures.
+/// The first tool must see the finished checkpoint or the snapshot warning.
+priv fn await_snapshot(mut jobs: Jobs) {
+    if move jobs.starting.take() is .Some(t) {
+        accept_snapshot(mut jobs, std.sys.Thread.join(move t))
+    }
+}
+
+priv fn warn_snapshot(jobs: Jobs) {
+    if jobs.editor is .Some(u) && u.console {
+        let text = "Snapshots unavailable. Peering cannot verify file changes. Reserved edits invalidate the whole workspace. Writes during unreserved reads can go undetected."
+        let _ = try emit_live(u, .Diagnostic { text })
+    }
+}

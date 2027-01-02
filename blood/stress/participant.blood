@@ -1,0 +1,127 @@
+/// Only linked into //tests:blood_peer_stress. This is the Blood equivalent
+/// of the direct Agent calls in tests/peer_stress, not a second model server.
+namespace freehands
+
+priv linear struct StressWatch {
+    priv input: std.sync.Channel<freehands.peer.PeerView>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn stress_watch(move w: StressWatch) {
+    let StressWatch { input, output } = move w
+    defer std.sync.Channel.release(move input)
+    defer std.sync.Sink.release(move output)
+    loop {
+        let view = input.recv() ?? break
+        if output.send(.Frame { line: "${std.json.encode(view.peers)}\n" }) is .Err { break }
+    }
+}
+
+priv fn stress_turn(pool: PlanPool, mut lane: Lane, d: EditorDefaults, text: str, checkpointed: bool) needs {
+    rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net,
+    std.sys.Poll, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    let jobs = job_pool(.None, std.sys.Env.vars())
+    defer close_jobs(move jobs)
+    jobs.home = d.home.clone()
+    if checkpointed {
+        let repo = snapshots(lane.record, jobs.env) ?? fail provider_error("workspace snapshots unavailable")
+        jobs.checkpoint = .Some(start_checkpoint(move repo, lane.record, text)?)
+    }
+    close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
+    defer return_peer(mut lane, mut jobs)
+    let _ = editor_turn(pool, mut lane, mut jobs, d, EditorPrompt { text: text.clone(), images: [] })?
+    finish_notebooks(mut lane.books, d.modes)
+    if jobs.checkpoint.take() is .Some(turn) { let _ = finish_checkpoint(move turn)? }
+}
+
+priv fn stress_writer(move lines: std.sync.Channel<TurnEvent>) needs { std.sys.Stdio } {
+    write_frames(move lines,.None)
+}
+
+priv fn stress_participant(home: str, url: str, resume: str) needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Stdio,
+} fails { std.sys.IoError, ModelError } {
+    let cwd = std.sys.Fs.resolve(".")?
+    let o = ExecOptions { model: "model", effort: "low", base_url: url.clone(), auth: "api", tool: "bash", peer: true }
+    let endpoint = configured_endpoint(home, mut o)?
+    let cfg = config(home)?
+    let modes = route(o, cfg, registry(home)?)?
+    modes.peered = true
+    let d = EditorDefaults { home: home.clone(), options: o, modes, cfg, endpoint }
+    let pool = plan_pool()
+    defer close_plan_pool(move pool)
+    let lane = if resume.is_empty() { fresh_lane(home, cwd, d.options, "", d.cfg) ?? fail provider_error("create stress lane") }
+        else { reopen(home, resume, cwd, "", d.cfg) ?? fail provider_error("reopen stress lane") }
+    // All test replies and view changes go through one writer, even for
+    // snapshots larger than PIPE_BUF. Dropping stdin always detaches the lane.
+    let lines = std.sync.Channel.new<TurnEvent>(16)
+    let output = lines.sink()
+    let writer = match std.sys.Thread.spawn(move lines, std.sys.Thread.Options {}, stress_writer) {
+        .Ok(t) => t
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            std.sync.Channel.release(move arg)
+            std.sync.Sink.release(move output)
+            release_lane(move lane)
+            fail provider_error("start stress output")
+        }
+    }
+    defer { output.close(); std.sync.Sink.release(move output); std.sys.Thread.join(move writer) }
+    defer release_lane(move lane)
+    let input = std.sync.Channel.new<freehands.peer.PeerView>(1)
+    let watch = input.sink()
+    let task = StressWatch { input: move input, output: output.share() }
+    let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, stress_watch) {
+        .Ok(t) => t
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            watch.close()
+            std.sync.Sink.release(move watch)
+            stress_watch(move arg)
+            fail provider_error("start stress observer")
+        }
+    }
+    if move std.mem.replace(mut lane.notices, .Some(move thread)) is .Some(old) { std.sys.Thread.join(move old) }
+    let warning = try { join_workspace(mut lane.peering, home, lane.record, lane.prefix, d.options, .Some(move watch))? } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("$path: $kind")
+            let _ = output.send(.Frame { line: "refused\n" })
+            return
+        }
+    }
+    if !warning.is_empty() { fail provider_error(warning) }
+    let _ = output.send(.Frame { line: "${lane.record.meta.id}\n" })
+    let lines_in = std.io.StdinLineReader.new(std.io.Options.bounded(4096))
+    loop {
+        let line = (lines_in.next_line() ?? fail provider_error("read stress command")) ?? break
+        match line {
+            "plan" => stress_turn(pool, mut lane, d, "coordinate", false)?
+            "coordinate" | "private request" => stress_turn(pool, mut lane, d, line, true)?
+            _ if line.starts_with("say ") => { let _ = peer_action(mut lane, line)? }
+            _ if line.starts_with("reserve ") => reserve_restore(mut lane.peering, [line[8..line.len()].clone()])?
+            _ if line.starts_with("complete ") => complete_restore(mut lane.peering, [line[9..line.len()].clone()])?
+            _ => fail provider_error("unknown stress command")
+        }
+        if output.send(.Frame { line: "ok\n" }) is .Err { break }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Threads.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess,
+        std.sys.SystemFs, std.sys.SystemEnv, std.os.Libc, std.sys.SystemStdio } {
+        let args = std.os.args()
+        if !(std.os.target() is .Windows) && args.len() > 0 {
+            provide { JobSys, std.sys.ProcSys, std.os.KqueueSys } {
+                if internal_entry(std.os.args_bytes()[0].view_of()) is .Some(status) { return status }
+            }
+        }
+        if args.len() != 4 || args[0] != "participant" { return 2 }
+        try { stress_participant(args[1], args[2], args[3])?; 0u8 } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+            e => { std.sys.Stdio.eprintln("stress turn: $e"); 1 }
+        }
+    }
+}

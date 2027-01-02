@@ -22,6 +22,24 @@ fn python_executable() -> Result<std::path::PathBuf> {
         .or_else(|| which::which("python").ok())
         .context("Python 3 required")
 }
+// A pyenv shim can require Bash and other PATH tools. Resolve it before
+// deliberately restricting PATH to the fake mise directory.
+fn isolated_python() -> Result<std::path::PathBuf> {
+    let out = Command::new(python_executable()?)
+        .args([
+            "-I",
+            "-c",
+            "import json, sys; print(json.dumps(sys.executable))",
+        ])
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
 fn install(home: &Path, script: &str) -> Result<()> {
     let dir = home.join("example plugin");
     fs::create_dir_all(&dir)?;
@@ -81,10 +99,24 @@ async fn mise_terminal(
     home: &Path,
     args: &[&str],
 ) -> Result<super::super::pty::Terminal> {
+    mise_terminal_with(
+        workspace,
+        home,
+        args,
+        &std::path::absolute(python_executable()?)?,
+    )
+    .await
+}
+
+async fn mise_terminal_with(
+    workspace: &Path,
+    home: &Path,
+    args: &[&str],
+    python: &Path,
+) -> Result<super::super::pty::Terminal> {
     let bin = home.join("bin");
     fs::create_dir(&bin)?;
     fake_mise(&bin)?;
-    let python = std::path::absolute(python_executable()?)?;
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
     )))?;
@@ -191,7 +223,7 @@ fn mise_requires_approval_and_checks_before_publish() -> Result<()> {
     fs::write(dir.join("mise.toml"), "[tools]\npython = '3.13'\n")?;
     let reg = home.join("code_modes/python.toml");
     let calls = dir.join("calls");
-    let python = std::path::absolute(python_executable()?)?;
+    let python = isolated_python()?;
     let invoke = |args: &[&str], tool: &Path, directory: Option<&Path>| {
         Command::new(crate::host::executable())
             .env("FREEHANDS_HOME", home)
@@ -434,7 +466,7 @@ fn mise_shipped_definitions_are_pending_until_installed_per_user() -> Result<()>
     let bin = root.join("bin");
     fs::create_dir(&bin)?;
     fake_mise(&bin)?;
-    let python = std::path::absolute(python_executable()?)?;
+    let python = isolated_python()?;
     let shipped = root.join("optional_code_modes/python");
     let manual = home.join("code_modes/python");
     pending_python(&shipped)?;
@@ -671,7 +703,7 @@ async fn peered_inspectors_are_consumed_once_and_reaped_on_finish() -> Result<()
     let (home, control) = inspector_fixture().await?;
     let (dir, home, mut peer, mut other) = start_exec("bash", home, false, &["--peer"]).await?;
     let (_dir, _home, mut child, mut ws) =
-        start_exec_in("warm", home, dir, false, &["--peer"]).await?;
+        start_exec_in("warm", home, dir, false, &["--peer"], false).await?;
     wave(&mut ws, "first", 2).await;
     for _ in 0..2 {
         launch(&control, b"y").await?;
@@ -1246,10 +1278,8 @@ fn locked_runtime(rlocation: &str) -> Result<std::path::PathBuf> {
 
 // Install the staged Python provider against local, locked wheels. Only mise's
 // interpreter lookup is faked; venv, pip, the extension and the host are real.
-#[tokio::test]
-async fn python_notebook() -> Result<()> {
-    let home = tempfile::tempdir()?;
-    let dir = home.path().join("code_modes/python");
+fn offline_python(home: &Path) -> Result<std::path::PathBuf> {
+    let dir = home.join("code_modes/python");
     fs::create_dir_all(&dir)?;
     let shipped = Path::new(crate::host::executable())
         .parent()
@@ -1273,7 +1303,85 @@ async fn python_notebook() -> Result<()> {
     let requirements = fs::read_to_string(&lock)?;
     fs::remove_file(&lock)?;
     fs::write(lock, format!("--no-index\n--find-links .\n{requirements}"))?;
-    let python = locked_runtime(env!("FREEHANDS_TEST_PYTHON"))?;
+    locked_runtime(env!("FREEHANDS_TEST_PYTHON"))
+}
+
+#[test]
+fn python_notebook_failed_wheel_install_discards_private_runtime() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let python = offline_python(home)?;
+    // Keep the test offline, but require a wheel which cannot exist.
+    fs::write(
+        home.join("code_modes/python/requirements.txt"),
+        "--no-index\nfreehands-not-a-wheel==0.0.0\n",
+    )?;
+    let err = install_shipped(home, "python", &python, None)
+        .expect_err("pip should reject the nonexistent offline wheel");
+    ensure!(
+        err.to_string().contains("Installing Python runtime wheels"),
+        "{err}"
+    );
+    assert!(!home.join("code_modes/python.toml").exists());
+    assert!(fs::read_dir(home.join("runtimes"))?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn python_notebook_removal_preserves_an_unmarked_venv() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let dir = home.join("runtimes/python-external");
+    let python = if cfg!(windows) {
+        dir.join("Scripts/python.exe")
+    } else {
+        dir.join("bin/python")
+    };
+    fs::create_dir_all(python.parent().expect("venv interpreter directory"))?;
+    fs::write(&python, "leave intact")?;
+    let root = home.join("code_modes");
+    fs::create_dir(&root)?;
+    let mut plugin: toml::Table = toml::from_str(include_str!("fixture/plugin.toml"))?;
+    plugin.insert(
+        "command".into(),
+        toml::Value::String(python.display().to_string()),
+    );
+    fs::write(root.join("python.toml"), toml::to_string(&plugin)?)?;
+    cli(home, &["remove", "python"])?;
+    assert_eq!(fs::read_to_string(python)?, "leave intact");
+    Ok(())
+}
+
+#[tokio::test]
+async fn python_notebook_ui_approval_survives_verifier_exit() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let home = home.path();
+    let workspace = tempfile::tempdir()?;
+    let python = offline_python(home)?;
+    let mut term = mise_terminal_with(workspace.path(), home, &["--tool", "bash"], &python).await?;
+    let registration = home.join("code_modes/python.toml");
+    term.type_keys("/code python\r");
+    term.until("Install Python via mise?").await;
+    assert!(!registration.exists() && !home.join("runtimes").exists());
+    term.type_keys("y");
+    term.until("Python ▾").await;
+    term.type_keys("/code bash\r");
+    term.until("Bash ▾").await;
+    drop(term);
+    // A fresh host must be able to find the venv, without mise or the verifier.
+    let manifest: toml::Table = toml::from_str(&fs::read_to_string(&registration)?)?;
+    assert!(!manifest.contains_key("python_requirements"));
+    cli(home, &["check", "python"])?;
+    cli(home, &["remove", "python"])?;
+    assert!(fs::read_dir(home.join("runtimes"))?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn python_notebook() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let python = offline_python(home.path())?;
+    let dir = home.path().join("code_modes/python");
     install_shipped(home.path(), "python", &python, None)?;
     let runtimes = home.path().join("runtimes");
     let managed = fs::read_dir(&runtimes)?
@@ -1307,7 +1415,10 @@ async fn python_notebook() -> Result<()> {
             json!({"action":action,"code":code}),
         )
         .await?;
-        ensure!(text.contains(expected), "{code}: {text}");
+        ensure!(
+            !text.contains("Traceback (most recent call last)") && text.contains(expected),
+            "{code}: {text}"
+        );
     }
     send(&mut ws, done("finish", say("done"))).await;
     ensure!(child.wait().await?.success());

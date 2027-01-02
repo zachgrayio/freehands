@@ -1,0 +1,79 @@
+namespace freehands
+
+priv struct WindowNav {
+    priv preferences: Option<Preferences> = .None
+    priv processes: ProcessPage = ProcessPage {}
+    priv columns: u64 = 0
+    priv active: ChatPage = .Chat
+    priv cleanup: Option<Cleanup> = .None
+    priv menu: Option<WindowMenu> = .None
+    priv catalog: WindowCatalog
+    priv rows: Vec<WindowRow> = []
+    priv browsing: bool = true
+    priv leftovers: bool = false
+    priv filter: ui.TextField = ui.TextField {}
+    priv editing_filter: bool = false
+    priv cursor: u64 = 0
+    priv top: u64 = 0
+    priv page: u64 = 1
+    priv error: str = ""
+}
+
+priv fn nav_reveal(mut nav: WindowNav) {
+    // Row 0 is the heading; the last rows always contain status and keys.
+    let first = nav.cursor.saturating_sub(nav.page - 1)
+    nav.top = std.num.min(nav.cursor, std.num.max(first, std.num.min(nav.top, nav.rows.len().saturating_sub(nav.page))))
+}
+
+priv fn draw_welcome(error: str, theme: str, mut v: tui.View<TurnEvent>) {
+    v.set_title("Freehands")
+    let t = appearance(theme,v.color_depth())
+    v.col(width: .Fill,height: .Fill,background: t.base,padding: tui.Insets.xy(4,2)) { mut v =>
+        v.text("Choose a workspace",foreground: t.text.foreground)
+        v.text("")
+        v.text("Start a new session or select a saved session.",foreground: t.text.foreground)
+        if !error.is_empty() { v.text_untrusted(error,foreground: t.warn.foreground) }
+    }
+}
+
+priv fn nav_choose(mut nav: WindowNav, ev: terminal.Event, rx: [u8], selected: Option<u64>) -> WindowAction {
+    if nav.menu is .Some(_) { return window_menu_input(mut nav, ev, rx) }
+    if ev is .Mouse { row, kind, button, .. } {
+        if kind == terminal.MOUSE_SCROLL_DOWN || kind == terminal.MOUSE_SCROLL_UP {
+            let end = nav.rows.len().saturating_sub(nav.page)
+            nav.top = if kind == terminal.MOUSE_SCROLL_DOWN { std.num.min(nav.top + 3, end) } else { nav.top.saturating_sub(3) }
+            nav.cursor = std.num.max(nav.top, std.num.min(nav.top + nav.page - 1, nav.cursor))
+            return .Stay
+        }
+        if kind != terminal.MOUSE_PRESS || button != 0 && button != 2 { return .Stay }
+        if row == 1 { nav.browsing = true; return .Stay }
+        let index = row.to_u64().saturating_sub(2) + nav.top
+        if row < 2 || index >= nav.rows.len() || index >= nav.top + nav.page { return .Stay }
+        nav.cursor = index
+        if button == 2 { open_window_menu(mut nav); return .Stay }
+        return nav.rows[index].action.clone()
+    }
+    if ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at && nav.filter.paste(std.text.from_utf8_lossy(rx[at..at+size])) is .Changed { nav.editing_filter = true; return .Filter }
+    }
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_F1 + 9 && kind == terminal.KEY_PRESS { open_window_menu(mut nav); return .Stay }
+        if code == terminal.KEY_F1 + 6 && kind == terminal.KEY_PRESS {
+            nav.leftovers = !nav.leftovers
+            return .Filter
+        }
+        if code == terminal.KEY_ESCAPE {
+            if !nav.filter.value.is_empty() { nav.filter.set(""); return .Filter }
+            nav.editing_filter = false
+            if selected is .None { return .Close }
+            nav.browsing = false
+        }
+        if code == terminal.KEY_UP { nav.cursor = nav.cursor.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { nav.cursor = std.num.min(nav.rows.len().saturating_sub(1), nav.cursor + 1) }
+        if code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS && nav.cursor < nav.rows.len() { return nav.rows[nav.cursor].action.clone() }
+        nav_reveal(mut nav)
+    }
+    .Stay
+}

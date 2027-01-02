@@ -1,0 +1,117 @@
+/// ui/shared/editor/diagnostics.rs. A single latest-value mailbox, not a
+/// thread or an interpreter per key. The parser never sees the live session.
+namespace freehands
+
+priv struct DraftCheck { priv id: u64, priv mode: Plugin, priv code: str }
+priv linear struct DraftService {
+    priv generation: u64 = 0
+    priv latest: std.sync.Shared<std.sync.Mutex<Option<DraftCheck>>>
+    priv changed: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+priv linear struct DraftTask {
+    priv latest: std.sync.Shared<std.sync.Mutex<Option<DraftCheck>>>
+    priv changed: std.sync.Channel<()>
+    priv root: str
+    priv env: Vec<(str, str)>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn draft_check(d: DraftCheck, root: str, env: Vec<(str, str)>, changed: std.sync.Channel<()>) -> str needs {
+    std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc,
+} fails { WireError } {
+    let deadline = std.sys.Clock.now().saturating_add(3_000_000_000)
+    let id = std.Uuid.v4() ?? fail WireError.Invalid
+    let dir = child_path(root, id.text())
+    std.sys.Fs.make_dir_all(dir) ?? fail WireError.Invalid
+    defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    let child = launch_worker(d.mode, dir, dir, env, 3, false, false)?
+    defer std.sys.IoChild.abort(move child)
+    let _ = initialize(d.mode, mut child, true, deadline, { => changed.is_closed() || changed.len() != 0 })?
+    let request = "{\"type\":\"check\",\"code\":${std.json.encode(d.code)}}"
+    let reply = exchange(mut child, request, deadline, { => changed.is_closed() || changed.len() != 0 })?
+    let errors = diagnostics(d.code, reply)?
+    if errors.is_empty() { "" } else { errors[0].message.clone() }
+}
+
+priv fn parse_drafts(move task: DraftTask) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let DraftTask { latest, changed, output, root, env } = move task
+    defer { let _ = (try std.sys.Fs.remove_tree(root)).ok() }
+    defer std.sync.Shared.release_mutex(move latest)
+    defer std.sync.Channel.release(move changed)
+    defer std.sync.Sink.release(move output)
+    loop {
+        let _ = changed.recv() ?? break
+        loop {
+            match changed.recv_timeout(350_000_000) {
+                .Ok(_) => continue
+                .Err(.Closed) => return
+                .Err(.Timeout) => break
+            }
+        }
+        let d = latest.with_mutex(|mut value: Option<DraftCheck>| -> Option<DraftCheck> { value.take() }) ?? continue
+        if changed.is_closed() { break }
+        let status = draft_check(d, root, env, changed) ?? "Draft check unavailable"
+        if changed.len() == 0 && !changed.is_closed() { let _ = output.try_send(.Checked { id: d.id, status }) }
+    }
+}
+
+priv fn new_drafts(login: Vec<(str,str)>, move output: std.sync.Sink<TurnEvent>) -> Option<DraftService> needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let root = std.os.temp_dir(std.sys.temp_dir(), "drafts") ?? { std.sync.Sink.release(move output); return .None }
+    let changed = std.sync.Channel.new<()>(1)
+    let signal = changed.sink()
+    let latest = std.sync.Shared.new_mutex<Option<DraftCheck>>(.None)
+    let task = DraftTask { root: root.clone(), env: notebook_env(login), latest: latest.share(), changed: move changed, output: move output }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, parse_drafts) {
+        .Ok(thread) => .Some(DraftService { latest: move latest, thread: move thread, changed: move signal })
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let _ = (try std.sys.Fs.remove_tree(root)).ok()
+            let DraftTask { latest: other, changed: channel, output: sink, .. } = move arg
+            std.sync.Channel.release(move channel)
+            std.sync.Sink.release(move signal)
+            std.sync.Sink.release(move sink)
+            std.sync.Shared.release_mutex(move other)
+            std.sync.Shared.release_mutex(move latest)
+            .None
+        }
+    }
+}
+
+priv fn close_drafts(move service: DraftService) {
+    let DraftService { changed, latest, thread, .. } = move service
+    changed.close()
+    std.sync.Sink.release(move changed)
+    std.sync.Shared.release_mutex(move latest)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn check_sheet(mut e: Dispatcher, mut b: Sheet, mode: Plugin, open: bool) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let (check, diagnostic) = schedule_draft(mut e, b.editor.text(), mode, open)
+    b.check = check
+    b.diagnostic = diagnostic
+}
+
+priv fn schedule_draft(mut e: Dispatcher, code: str, mode: Plugin, open: bool) -> (Option<u64>, str) needs { std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Process, std.os.Libc } {
+    let check: Option<u64> = .None
+    let diagnostic = ""
+    let active = open && mode.capabilities.diagnostics && !code.trim_view().is_empty()
+    if active && code.len() > 32768 { diagnostic = "Draft check unavailable" }
+    let service = e.drafts.take() ?? {
+        if !active { return (.None, diagnostic) }
+        new_drafts(e.defaults.login, e.output.share()) ?? { diagnostic = "Draft check unavailable"; return (.None, diagnostic) }
+    }
+    defer {
+        let old = std.mem.replace(mut e.drafts, .Some(move service))
+        if move old is .Some(unused) { close_drafts(move unused) }
+    }
+    service.generation += 1
+    let id = service.generation
+    let request: Option<DraftCheck> = if active && code.len() <= 32768 {
+        check = .Some(id)
+        .Some(DraftCheck { id, mode: mode.clone(), code: code.clone() })
+    } else { .None }
+    service.latest.with_mutex(|mut value: Option<DraftCheck>| { value = request.clone() })
+    let _ = service.changed.try_send(())
+    (check, diagnostic)
+}

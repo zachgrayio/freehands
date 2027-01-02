@@ -1,0 +1,247 @@
+/// ui/chat/prompt/mod.rs. Suggestions are local editor state, never a
+/// second command interpreter. Only Enter on a slash item submits a command.
+namespace freehands
+
+priv struct PromptMenu {
+    priv choices: Vec<str> = []
+    priv descriptions: Vec<str> = []
+    priv selected: u64 = 0
+    priv at: Option<u64> = .None
+    priv models: bool = false
+    priv help: bool = false
+}
+
+priv fn mention_start(text: str, end: u64) -> Option<u64> {
+    let head = text[0..end]
+    let start = head.rfind("@") ?? return .None
+    if start > 0 {
+        let i = start - 1
+        while !boundary(head, i) { i -= 1 }
+        if !std.text.is_whitespace(std.text.Char(head.scalar_at(i))) { return .None }
+    }
+    for (_, c) in head[start+1..end].char_indices() {
+        if std.text.is_whitespace(std.text.Char(c)) { return .None }
+    }
+    .Some(start)
+}
+
+priv fn close_menu(e: Dispatcher, mut s: Chat) {
+    if s.menu.at is .Some(_) { mention_visibility(e, false) }
+    s.menu = PromptMenu {}
+}
+
+priv fn refresh_mentions(mut s: Chat) {
+    let at = s.menu.at ?? return
+    if mention_start(s.draft.text(), s.draft.caret()) != .Some(at) { return }
+    let items = top_mentions(s.feed.project.files, s.draft.text()[at+1..s.draft.caret()])
+    let selected = 0u64
+    if s.menu.selected < s.menu.choices.len() {
+        for i in 0..items.len() { if items[i] == s.menu.choices[s.menu.selected] { selected = i; break } }
+    }
+    s.menu.choices = items
+    s.menu.selected = selected
+}
+
+priv fn suggest_item(mut menu: PromptMenu, typed: str, name: str, description: str = "") {
+    if !name.starts_with(typed) || menu.choices.contains(name) { return }
+    if name == typed && !menu.choices.is_empty() {
+        menu.choices.insert(0, name.clone()) ?? return
+        menu.descriptions.insert(0, description.clone()) ?? return
+    } else {
+        menu.choices.push(name.clone())
+        menu.descriptions.push(description.clone())
+    }
+}
+
+priv fn slash_names(typed: str, commands: Map<str, str>) -> PromptMenu {
+    let menu = PromptMenu {}
+    for (name, detail) in slash_catalog() { suggest_item(mut menu, typed, "/$name", detail) }
+    let names: Vec<str> = []
+    for (name, _) in commands.entries() { if name != "subprocesses" { names.push(name.clone()) } }
+    names.sort_by(|a,b| a.cmp(b))
+    for name in names { suggest_item(mut menu, typed, "/$name", "Skill or custom prompt") }
+    menu
+}
+
+priv fn code_suggestions(mut menu: PromptMenu, typed: str, providers: Vec<Registration>, modes: Route) {
+    let names: Vec<str> = []
+    for p in providers { if !p.pending { names.push(p.mode.name.clone()) } }
+    names.sort_by(|a,b| a.cmp(b))
+    names.push("auto")
+    for id in names { suggest_item(mut menu, typed, "/code $id", "Switch session · resets live bindings") }
+    for p in providers {
+        if p.pending { suggest_item(mut menu, typed, "/code ${p.mode.name}", "Install via mise and switch · resets live bindings") }
+    }
+    for p in modes.modes { suggest_item(mut menu, typed, "/code view ${p.name}", "View notebook · keep all auto tools and bindings") }
+}
+
+priv fn suggest_prompt(e: Dispatcher, mut s: Chat) needs { std.sys.Fs, std.os.Libc } {
+    let typed = s.draft.text()
+    let at = mention_start(typed, s.draft.caret())
+    if (s.menu.at is .Some(_)) != (at is .Some(_)) { mention_visibility(e, at is .Some(_)) }
+    s.menu = PromptMenu { at }
+    if at is .Some(_) { refresh_mentions(mut s); return }
+    if !typed.starts_with("/") || typed.contains("\n") { return }
+    let end = typed.find(" ") ?? { s.menu = slash_names(typed, s.commands); return }
+    let name = typed[1..end]
+    let options: Vec<str> = match name {
+        "theme" => theme_names()
+        "effort" => efforts()
+        "mode" => ["self", "api"]
+        "trust" => ["on", "off"]
+        "diff" => ["all", "git"]
+        "code" => { code_suggestions(mut s.menu, typed, registry(e.defaults.home) ?? [], e.defaults.modes); return }
+        "model" => {
+            s.menu.models = true
+            let model = s.model[0..(s.model.rfind(" ") ?? s.model.len())]
+            if !model.is_empty() { suggest_item(mut s.menu, typed, "/model $model", "  Current model") }
+            s.models.clone()
+        }
+        _ => return
+    }
+    for arg in options {
+        let value = "/$name $arg"
+        let detail = match value {
+            "/theme phosphor-red" => "Ink black and phosphor red"
+            "/theme phosphor" => "Ink black and phosphor green"
+            "/theme light" => "Zinc light"
+            "/theme dark" => "Zinc dark"
+            "/theme midnight" => "Midnight violet"
+            "/theme dracula" => "Dracula purple and pink"
+            "/theme slate" => "Charcoal and sky blue"
+            "/theme grove" => "Deep green and mint"
+            "/theme paper" => "Warm light with blue ink"
+            "/mode self" => "Editable local transcript"
+            "/mode api" => "Server-managed history · API key"
+            "/diff all" => "All changes since the first prompt"
+            "/diff git" => "Working tree against HEAD"
+            _ => ""
+        }
+        suggest_item(mut s.menu, typed, value, detail)
+    }
+}
+
+priv fn menu_key(e: Dispatcher, mut s: Chat, key: tui.KeyEvent) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if key.kind == terminal.KEY_RELEASE { return false }
+    if key.code == terminal.KEY_ESCAPE && s.draft.cancel_selection() { return true }
+    if key.mods != 0 && !(key.mods == terminal.MOD_SHIFT && key.code == 63) { return false }
+    let code = key.code
+    if code == 63 && s.draft.is_empty() { s.menu.help = !s.menu.help; return true }
+    let count = s.menu.choices.len()
+    if code == terminal.KEY_ESCAPE && (count != 0 || s.menu.at is .Some(_) || s.menu.models || s.menu.help) {
+        close_menu(e, mut s)
+        return true
+    }
+    if count == 0 { return false }
+    if code == terminal.KEY_DOWN || code == terminal.KEY_UP {
+        s.menu.selected = (s.menu.selected + if code == terminal.KEY_UP { count - 1 } else { 1u64 }) % count
+        return true
+    }
+    if code != terminal.KEY_TAB && code != terminal.KEY_ENTER { return false }
+    let item = s.menu.choices[s.menu.selected].clone()
+    let at = s.menu.at
+    close_menu(e, mut s)
+    if at is .Some(pos) {
+        let _ = s.draft.replace_range(pos, s.draft.caret(), "$item ")
+        return true
+    }
+    if code == terminal.KEY_ENTER {
+        if s.draft.text() != item { s.draft.set_text(item) }
+        return false
+    }
+    s.draft.set_text("$item ")
+    suggest_prompt(e, mut s)
+    true
+}
+
+/// Preserve the actual span boundaries. A multibyte marker, a wide file
+/// name or a command longer than the alignment column must never be split
+/// at a fixed byte offset by the painter.
+priv struct TrayLine {
+    priv body: Body = Body {}
+    priv selected: bool = false
+}
+
+priv fn tray_item(mut rows: Vec<TrayLine>, name: str, detail: str = "", selected: bool = false) {
+    let line = TrayLine { selected }
+    ink_text(mut line.body,single(name),Ink { tone: if selected { .Keyword } else { .Plain } })
+    ink_text(mut line.body,single(detail),Ink { tone: .Comment, bold: selected })
+    rows.push(move line)
+}
+
+priv fn draw_tray(rows: Vec<TrayLine>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    for row in rows {
+        let bg = if row.selected { t.raised } else { t.base }
+        v.rich(width: .Fill, background: t.base) { mut v =>
+            let start = 0u64
+            for span in row.body.spans {
+                let style = ink_style(span.ink,t)
+                style.background = bg
+                v.span(row.body.text[start..span.end],style)
+                start = span.end
+            }
+        }
+    }
+}
+
+priv fn priority_key(modified_enter: bool) -> str {
+    if !modified_enter { "Ctrl+G" } else if std.os.target() is .MacOs { "Cmd+Enter" } else { "Ctrl+Enter" }
+}
+
+priv fn menu_rows(menu: PromptMenu, width: u64, height: u64, mut rows: Vec<TrayLine>, modified_enter: bool = false) {
+    if height < 2 { return }
+    if menu.help {
+        let priority = priority_key(modified_enter)
+        let keys = [
+        ("/", "Commands"),
+        ("@", "Files"),
+        ("Tab", "Complete"),
+        ("↑ ↓", "Select"),
+        ("Enter", "Send / queue"),
+        (priority, "Steer / step"),
+        ("Alt+Enter", "New line"),
+        ("Esc", "Cancel"),
+        ("Alt+↑", "Recall queued"),
+        ("Drag", "Copy text"),
+        ("Ctrl+A", "Select draft"),
+        ("Ctrl+X", "Cut selection"),
+        ("↑ /copy", "Copy message"),
+        ("F1–3", "Self / peer / next"),
+        ("F4", "Search chat"),
+        ("PgUp/Dn", "Scroll"),
+        ("Ctrl+End", "Latest"),
+        ("Ctrl+C", "Stop, then 2× quit"),
+        ("Ctrl+Q", "Quit"),
+        ("?", "Hide shortcuts"),
+        ]
+        let columns = std.num.min(3u64, std.num.max(1u64, width / 26))
+        let line = TrayLine {}
+        ink_text(mut line.body," Shortcuts",Ink { bold: true })
+        rows.push(move line)
+        line = TrayLine {}
+        for i in 0..keys.len() {
+            let (key, hint) = keys[i]
+            let left = 10u64.saturating_sub(std.text.str_width(key))
+            let right = 14u64.saturating_sub(std.text.str_width(hint))
+            ink_text(mut line.body," $key${" ".repeat(left + 1)}",Ink { tone: .Type })
+            ink_text(mut line.body,"$hint${" ".repeat(right)}",Ink { tone: .Comment })
+            if (i + 1) % columns == 0 || i + 1 == keys.len() { rows.push(move line); line = TrayLine {} }
+            if rows.len() >= height { break }
+        }
+        return
+    }
+    if menu.choices.is_empty() { return }
+    let limit = if menu.choices[0].starts_with("/code ") { 10u64 } else { 8u64 }
+    if height > 4 { rows.push(TrayLine {}) }
+    let count = std.num.min(limit, height - rows.len() - 1)
+    let start = (menu.selected + 1).saturating_sub(count)
+    for i in start..std.num.min(start + count, menu.choices.len()) {
+        let mark = if i == menu.selected { "›" } else { " " }
+        let line = " $mark ${menu.choices[i]}"
+        if width >= 40 && i < menu.descriptions.len() {
+            line.push(" ".repeat(std.num.max(1u64, 19u64.saturating_sub(std.text.str_width(line)))))
+            tray_item(mut rows,line,menu.descriptions[i],i == menu.selected)
+        } else { tray_item(mut rows,line,"",i == menu.selected) }
+    }
+    tray_item(mut rows,""," ${menu.selected + 1} of ${menu.choices.len()}  ·  ↑↓ navigate  ·  Enter select  ·  Esc close")
+}

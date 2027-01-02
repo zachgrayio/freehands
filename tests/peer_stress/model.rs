@@ -1,14 +1,10 @@
 //! A loopback Responses endpoint captures exactly what the agent sends. No API
 //! credentials, provider calls, or access to private reservation state.
+use super::Agent;
 use super::Group;
 use anyhow::{Context, Result, ensure};
-use freehands::{
-    agent::{Agent, Control},
-    session::undo::Snapshots,
-};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
     WebSocketStream, accept_async,
@@ -133,22 +129,8 @@ impl Model {
             self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await?;
             Ok::<_, anyhow::Error>(tail.to_owned())
         };
-        let (mut control, _events) = Control::new();
-        let turn = if read || contention.is_some() {
-            let checkpoint = Arc::new(
-                Snapshots::new(&agent.session)?
-                    .checkpoint_for("coordinate", true)
-                    .await?,
-            );
-            control.workspace = Some(tokio::sync::watch::channel(Some(checkpoint.clone())).1);
-            Some(checkpoint)
-        } else {
-            None
-        };
-        let (tail, ()) = tokio::try_join!(server, agent.turn("coordinate", &control))?;
-        if let Some(turn) = turn {
-            turn.finish().await?;
-        }
+        let checkpoint = (read || contention.is_some()).then_some("coordinate");
+        let (tail, ()) = tokio::try_join!(server, agent.turn("coordinate", checkpoint))?;
         Ok(tail)
     }
 }
@@ -161,13 +143,6 @@ impl Model {
         editing: &[String],
         description: &str,
     ) -> Result<()> {
-        let turn = Arc::new(
-            Snapshots::new(&agent.session)?
-                .checkpoint_for("adapter", true)
-                .await?,
-        );
-        let (mut control, _events) = Control::new();
-        control.workspace = Some(tokio::sync::watch::channel(Some(turn.clone())).1);
         let server = async {
             let body = self.request().await?;
             let text = body["input"]
@@ -195,8 +170,7 @@ impl Model {
             ensure!(output.contains("eval 0"), "{command}: {output}");
             self.reply(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]})).await
         };
-        tokio::try_join!(server, agent.turn("private request", &control))?;
-        turn.finish().await?;
+        tokio::try_join!(server, agent.turn("private request", Some("adapter")))?;
         Ok(())
     }
 }

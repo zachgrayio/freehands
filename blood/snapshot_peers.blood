@@ -1,0 +1,104 @@
+/// src/session/undo/restore/plan.rs. An open command may not have published
+/// any paths yet. Only close the horizon while holding the private repo lock
+/// and, for a live directory, its session lock as well.
+namespace freehands
+
+@derive(std.Json)
+priv struct PeerCheckpoint {
+    priv commit: str
+    priv label: str
+    priv time: f64
+    priv owner: str = ""
+    priv ignored: Vec<str> = []
+    priv evidence: Option<Evidence> = .None
+    priv end: Option<str> = .None
+    priv end_time: Option<f64> = .None
+}
+
+priv struct Competition {
+    priv peers: Vec<PeerCheckpoint> = []
+    priv uncertain: bool = false
+    priv horizon: f64 = 0.0
+}
+
+priv fn same_folder(dir: str, root: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    for (file, key) in [("session.json", "cwd"), ("config.json", "workdir")] {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, file), 4 << 20) ?? continue
+        let meta = std.json.Value.parse_bytes(bytes.view_of()) ?? continue
+        let cwd = field(meta, key)
+        if !cwd.is_empty() && (std.os.physical_path(cwd) ?? continue) == root { return true }
+    }
+    false
+}
+
+priv fn peer_entries(path: str) -> Vec<PeerCheckpoint> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+    std.json.decode_bytes<Vec<PeerCheckpoint>>(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+}
+
+priv fn verified_until(marker: str) -> f64 needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(marker, 256) ?? return 0.0
+    std.json.decode_bytes<f64>(bytes.view_of()) ?? 0.0
+}
+
+priv fn verify_inactive(dir: str, archive: bool, path: str, marker: str, covered: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if covered { return }
+    if (try peer_entries(path)).ok() is .Some(rows) {
+        let closed = true
+        for row in rows { if row.end_time is .None { closed = false; break } }
+        if closed { return }
+    }
+    if archive {
+        std.sys.Fs.write_atomic(marker, std.json.encode(std.sys.Clock.wall().ns.to_f64() / 1e9))?
+    } else {
+        let fd = acquire(std.path.join(dir, "session.lock"), .ExclusiveNonBlocking) ?? return
+        defer release(move fd)
+        std.sys.Fs.write_atomic(marker, std.json.encode(std.sys.Clock.wall().ns.to_f64() / 1e9))?
+    }
+}
+
+priv fn peer_history(mut result: Competition, mut seen: std.Set<str>, id: str, path: str, marker: str, covered: bool, since: f64) needs { std.sys.Fs } {
+    let verified = verified_until(marker)
+    let rows = peer_entries(path) ?? {
+        if !covered || verified <= 0.0 || since < verified {
+            result.uncertain = true
+            result.horizon = if covered && verified > 0.0 { std.num.max(result.horizon, verified) } else { 1e100 }
+        }
+        return
+    }
+    for row in move rows {
+        if row.end_time is .None && row.time <= verified {
+            if since < verified { result.uncertain = true; result.horizon = std.num.max(result.horizon, verified) }
+            continue
+        }
+        if row.owner != id || row.end_time is .Some(t) && t <= since { continue }
+        if !seen.insert("$id\0${row.commit}") { continue }
+        if row.end is .None || row.end_time is .None || !(row.evidence is .Some(e) && e.version == 1) { result.uncertain = true }
+        result.peers.push(move row)
+    }
+}
+
+/// Read live state before departures. A handoff may leave both copies of a
+/// checkpoint visible, but these must not be counted as two different claims.
+priv fn scan_peers(repo: Snapshots, owner: str, since: Option<f64>) -> Competition needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let result = Competition {}
+    let seen = std.Set.new<str>()
+    for (root, archive) in [(repo.sessions.clone(), false), (std.path.join(repo.dir, "departures"), true)] {
+        if archive && !std.sys.Fs.exists(root)? { continue }
+        if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.io(.Invalid, root) }
+        for item in std.sys.Fs.list(root)? {
+            if item.name == owner { continue }
+            let dir = std.path.join(root, item.name)
+            if std.sys.Fs.lstat(dir)?.kind != .Dir { continue }
+            let path = std.path.join(dir, "snapshots.json")
+            if !std.sys.Fs.exists(path)? || !archive && !same_folder(dir, repo.root) { continue }
+            let history = std.sys.Fs.lstat(path)?
+            if history.kind != .File { result.uncertain = true; result.horizon = 1e100; continue }
+            let marker = std.path.join(dir, "verified-until.json")
+            let covered = (try std.sys.Fs.lstat(marker)).ok() is .Some(m) && m.kind == .File && history.modified.ns <= m.modified.ns
+            if since is .Some(t) { peer_history(mut result, mut seen, item.name, path, marker, covered, t) }
+            else { verify_inactive(dir, archive, path, marker, covered)? }
+        }
+    }
+    result
+}

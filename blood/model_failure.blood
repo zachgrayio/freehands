@@ -1,0 +1,89 @@
+/// Never forward untrusted server messages or request fragments to the
+/// editor, turn log or console. These categories do not authorize retries.
+namespace freehands
+
+@derive(Show, Eq, Copy)
+priv enum ModelIssue { Other, Image, Quota, Rate, Auth, Model, Context, Tokens, OutputLimit, Usage }
+
+priv fn issue_code(err: std.json.Value) -> ModelIssue {
+    match field(err, "code") {
+        "invalid_image" | "invalid_image_url" | "invalid_base64_image" | "invalid_image_format" |
+        "unsupported_image_media_type" | "image_parse_error" | "image_too_large" | "image_too_small" | "failed_to_download_image" => .Image
+        "insufficient_quota" => .Quota
+        "rate_limit_exceeded" => .Rate
+        "model_not_found" => .Model
+        "invalid_api_key" | "invalid_token" | "unauthorized" => .Auth
+        "context_length_exceeded" => .Context
+        _ => .Other
+    }
+}
+
+priv fn model_issue(event: std.json.Value, message: str, status: u16) -> ModelIssue {
+    if context_overflow(message, status) { return .Context }
+    if event.get_view("error") is .Some(e) && issue_code(e) != .Other { return issue_code(e) }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && issue_code(e) != .Other { return issue_code(e) }
+    let issue = issue_code(event)
+    if issue != .Other { return issue }
+    let text = std.text.ascii_lower_str(message)
+    if text.contains("invalid image") || text.contains("invalid base64") { return .Image }
+    if text.contains("usage limit reached") { return .Usage }
+    if text.contains("rate limit") || text.contains("rate_limit") { return .Rate }
+    if text.contains("unsupported model") { return .Model }
+    if text.contains("invalid max_output_tokens") { return .OutputLimit }
+    if text.contains("too many tokens") { return .Tokens }
+    .Other
+}
+
+priv fn model_failure(status: u16, issue: ModelIssue) -> str {
+    let code = if status == 0 { "" } else { " (HTTP $status)" }
+    let reason = match issue {
+        .Image => "check the image format, size and URL or base64 data"
+        .Auth => "authentication failed"
+        .Model => "model not found or unavailable"
+        .Usage => "Usage limit reached"
+        .Quota => "insufficient quota"
+        .Rate => "rate limit exceeded"
+        .OutputLimit => "invalid max_output_tokens"
+        .Tokens => "too many tokens"
+        .Context => "context_length_exceeded; reduce the input or compact the session"
+        .Other => match status {
+            400 | 422 => "check the request input and model settings"
+            401 => "authentication failed"
+            403 => "access denied"
+            413 => "request too large"
+            429 => "rate limit exceeded"
+            _ if status >= 500 && status <= 599 => "provider error"
+            _ => "provider did not complete the response"
+        }
+    }
+    "Model request failed$code: $reason."
+}
+
+// Only the console gets stream counters and submission timing. All hosts
+// share the same safe description for terminal provider failures.
+priv fn model_error_message(error: ModelError, console: bool) -> str {
+    match error {
+        .StreamEnd { reason, count } => if console { end_message(reason, count) } else { "HTTP stream ended without response.completed" }
+        .Submission { bytes, elapsed, budget } => if console { submission_message(bytes, elapsed, budget) } else { "Model submission timed out waiting for response headers; outcome unknown" }
+        .Closed { .. } => "Model connection interrupted. Check completed work before resuming."
+        .Http { status, issue } | .Failed { status, issue } => model_failure(status, issue)
+        .Rejected { status, .. } => model_failure(status, .Other)
+        .Overflow => model_failure(0, .Context)
+        .Auth { .. } => model_failure(0, .Auth)
+        .Connect => "Could not connect to the model provider."
+        .Transport => "Model transport failed. Check completed work before retrying."
+        // ACP keeps its generic message for local protocol and worker errors.
+        _ if !console => "Turn failed. Check session logs."
+        .Interrupted => "Turn cancelled."
+        .Filtered => "Model response filtered."
+        .Limit => "Model output token limit reached."
+        .Steps => "Turn request limit reached."
+        .Truncated | .Incomplete => "Model response ended before completion."
+        .Malformed | .Correlation => "Invalid response from the model provider."
+        .ParentMiss => "Previous model response unavailable."
+        .Empty => "Model returned an empty response."
+        .DuplicateCall | .InvalidCall => "Model returned an invalid tool call."
+        .Worker => "Code mode worker failed. Check session logs."
+        .ToolUnavailable => "Requested tool unavailable."
+    }
+}

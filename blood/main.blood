@@ -1,0 +1,142 @@
+namespace freehands
+
+@derive(Copy, Eq)
+priv enum Command { Browse, Login, Logout, Doctor, Tui, Gui, Peer, Worktrees, List, Export, Rename, Remove, Mcp, AddMode, InstallMode, RemoveMode, Providers, Exec, Acp }
+
+priv struct Options {
+    priv command: Command = .Browse
+    priv peer: freehands.peer.Command = .List
+    priv exec: ExecOptions = ExecOptions {}
+    priv home: Option<str> = .None
+    priv prefix: str = ""
+    priv gui: bool = false
+    priv all: bool = false
+    priv latest: bool = false
+    priv fork: bool = false
+    priv picker: bool = false
+    priv limit: u64 = 30
+    priv output: Option<str> = .None
+    priv label: str = ""
+    priv yes: bool = false
+    priv mise: bool = false
+    priv html: bool = false
+    priv mcp: Mcp = .List
+    priv worktree: WorktreeAction = .List
+    priv launch_tree: Option<str> = .None
+    priv base: Option<str> = .None
+}
+
+@derive(Copy)
+priv struct Usage {}
+
+/// Respect existing directories (including an explicit profile alias). Never
+/// chmod a caller-supplied directory: --home may point at a shared parent.
+priv fn ensure_home(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(home)? {
+        if std.sys.Fs.stat(home)?.kind != .Dir { fail std.sys.io(.Invalid, home) }
+        return
+    }
+    if (try std.path.parent_in(std.path.host_flavor(),home)) is .Ok(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.Fs.create_dir_mode(home,0o700) catch {
+        std.sys.IoError { kind: .Exists, .. } => if std.sys.Fs.stat(home)?.kind != .Dir { fail std.sys.io(.Invalid,home) }
+        _ => ?
+    }
+}
+
+priv fn home_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("FREEHANDS_HOME") is .Some(home) { return .Some(home) }
+    let env = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    let dir = std.sys.Env.var_non_empty(env) ?? return .None
+    .Some(std.path.join(dir, ".freehands"))
+}
+
+priv fn list(rows: Vec<Meta>, o: Options) -> str needs { std.sys.Clock } {
+    if rows.is_empty() { return if o.all { "No sessions yet.\n" } else { "No sessions here yet.\n" } }
+    let out = ""
+    for i in 0..std.num.min(rows.len(), o.limit) {
+        let m = rows[i]
+        let calls = pad("${m.calls}", 4)
+        let tokens = pad(std.text.fmt_f64_fixed_ties_even(m.input.to_f64() / 1e6, 2), 6)
+        out.push("${m.id}  ${timestamp(m.updated)}  $calls calls  ${tokens}M in  ${display_name(m)}")
+        if o.all { out.push("  ${single(m.cwd)}") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn run(o: Options, home: str) -> u8 needs { OutputSys, WarningLog, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys,
+    std.sys.Threads, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.os.ExitCleanup,
+    terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.Host, ui.WindowWakeSys,
+} fails { std.sys.IoError } {
+    if o.command == .Login || o.command == .Logout { return login_cli(home, o.command == .Logout)? }
+    if o.command == .Doctor || o.command == .Exec || o.command == .Acp { return exec_cli(o, home)? }
+    if o.command == .Peer {
+        let report = freehands.peer.cli(home, o.peer)?
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$report\n")?
+        return 0
+    }
+    if o.command == .Worktrees {
+        let cwd = std.os.physical_path(".") ?? fail provider_error("Missing current directory")
+        let report = match o.worktree {
+            .List => worktree_report(home, cwd)?
+            .Add(branch) => "${add_checkout(home, cwd, branch, o.base)?}\n"
+            .Manage { target, integrate, remove, delete } => manage_checkout(home, cwd, target, integrate, remove, delete)?
+        }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
+        return 0
+    }
+    if o.command == .Mcp {
+        if o.mcp is .Invoke { query } { return invoke_cli(home, query)? }
+        return mcp(home, o.mcp)?
+    }
+    if o.command == .AddMode || o.command == .InstallMode || o.command == .RemoveMode { return manage_provider(o, home)? }
+    if o.command == .Providers { return provider_cli(home, o.prefix)? }
+    if o.command == .Export || o.command == .Rename || o.command == .Remove {
+        let rows = inventory(home, .None)?
+        let index = try { resolve(rows, o.prefix)? } catch {
+            Lookup.Empty => { std.sys.Stdio.eprintln("Expected a session ID"); return 1 }
+            Lookup.Missing => { std.sys.Stdio.eprintln("No matching session"); return 1 }
+            Lookup.Ambiguous => { std.sys.Stdio.eprintln("Ambiguous session prefix"); return 1 }
+        }
+        fill_title(mut rows[index], std.path.join(home, "sessions"))
+        let selected = rows[index]
+        let report = if o.command == .Rename {
+            rename_session(home, selected, o.label)?
+            "Renamed ${selected.id}: ${single(o.label)}\n"
+        } else if o.command == .Remove {
+            if !o.yes && !confirm_removal(selected)? { std.sys.Stdio.eprintln("Not deleted"); return 1 }
+            let nonce = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "trash UUID")
+            remove_session(home, selected, nonce)?
+            "Deleted ${selected.id}\n"
+        } else if o.output is .Some(path) {
+            export_to(home, selected, path, o.html)?
+            "Exported to ${single(path)}\n"
+        } else { export_session(home, selected, o.html)? }
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(report)?
+        return 0
+    }
+    let rows = project_rows(home, std.sys.Fs.resolve(".")?, o.all)?
+    if o.command == .List {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(list(rows, o))?
+        return 0
+    }
+    let browser = Browser { rows, home: home.clone(), theme: configured_theme(config(home)?) }
+    if o.command == .Gui { return desktop(move browser) }
+    if !std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Expected a terminal; try sessions list"); return 2 }
+    console(move browser)
+}
+
+priv fn internal_entry(verb: [u8]) -> Option<u8> needs {
+    std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc,
+    CensusSys, JobSys, std.sys.ProcSys, std.os.KqueueSys,
+} {
+    if std.bytes.eq(verb, b"--internal-git") { return .Some(internal_git(std.os.args())) }
+    if std.bytes.eq(verb, b"--internal-job") { return .Some(internal_job(std.os.args())) }
+    if std.bytes.eq(verb, b"--internal-worker") { return .Some(internal_worker(std.os.args(), false)) }
+    if std.bytes.eq(verb, b"--internal-probe") { return .Some(internal_worker(std.os.args(), true)) }
+    if std.bytes.eq(verb, b"--internal-interpreter") { return .Some(replace_interpreter(std.os.args(), true)) }
+    if std.bytes.eq(verb, b"--internal-leader") { return .Some(replace_interpreter(std.os.args(), false)) }
+    .None
+}

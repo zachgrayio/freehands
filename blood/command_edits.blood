@@ -1,0 +1,85 @@
+/// src/session/undo/command.rs. Durable references for display, not restore
+/// rights. Replay never consults the current contents of the working tree.
+namespace freehands
+
+priv const EDIT_PATHS: u64 = 128
+priv const EDIT_FILE: u64 = 512 << 10
+priv const EDIT_TOTAL: u64 = 2 << 20
+
+@derive(std.Json)
+priv struct CommandEdits {
+    priv before: str
+    priv after: str
+    priv paths: Vec<str> = []
+    @std.Json(omit_empty: true)
+    priv ignored: Map<str, bool> = Map.new()
+    priv omitted: u64 = 0
+}
+
+priv struct FileEdit {
+    priv path: str
+    priv deleted: bool
+    priv ignored: bool = false
+    priv text: Option<(Option<str>, str)> = .None
+}
+
+priv fn valid_edit_path(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.contains("�") || name.contains("\\") || name.contains(":") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 || (i > 0 && name.byte(i - 1) == 194 && c < 160) { return false }
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part.eq_ignore_ascii_case(".git") || part.ends_with(".") || part.ends_with(" ") { return false }
+    }
+    true
+}
+
+priv fn edit_entry(mut db: git.object.Store, tree: git.Oid, name: str) -> Option<git.object.TreeEntry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    try { .Some(db.read_tree_path(tree, name)?) } catch {
+        git.Error.PathNotFound => .None
+        _ => ?
+    }
+}
+
+priv fn text_blob(mut db: git.object.Store, item: git.object.TreeEntry, mut budget: u64) -> Option<str> needs { std.sys.Fs } {
+    if item.mode != 0x81A4 && item.mode != 0x81ED { return .None }
+    let header = db.read_header(item.oid) ?? return .None
+    if !(header.kind is .Blob) || header.size > EDIT_FILE || header.size > budget { return .None }
+    budget -= header.size
+    let data = db.read_blob(item.oid) ?? return .None
+    if data.len() != header.size || data.contains(0) { return .None }
+    (try data.into_str()).ok()
+}
+
+priv fn edit_text(mut db: git.object.Store, old: Option<git.object.TreeEntry>, new: Option<git.object.TreeEntry>, mut budget: u64) -> Option<(Option<str>, str)> needs { std.sys.Fs } {
+    let before: Option<str> = if old is .Some(e) { .Some(text_blob(mut db, e, mut budget) ?? return .None) } else { .None }
+    let after = if new is .Some(e) { text_blob(mut db, e, mut budget) ?? return .None } else { "" }
+    .Some((before, after))
+}
+
+priv fn read_edits(root: str, dir: str, edits: CommandEdits) -> Vec<FileEdit> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if edits.paths.len() + edits.ignored.len() > EDIT_PATHS { fail git.Error.InvalidOid }
+    let a = git.Oid.parse(edits.before)?
+    let b = git.Oid.parse(edits.after)?
+    let db = git.object.Store.open_dir(std.path.join(dir, "objects"), a.format())?
+    let before = db.read_commit(a)?.tree
+    let after = db.read_commit(b)?.tree
+    let budget = EDIT_TOTAL
+    let files: Vec<FileEdit> = []
+    for name in edits.paths {
+        if !valid_edit_path(name) { fail git.Error.PathNotFound }
+        let old = edit_entry(mut db, before, name)?
+        let new = edit_entry(mut db, after, name)?
+        if old is .None && new is .None { fail git.Error.PathNotFound }
+        let text = edit_text(mut db, old, new, mut budget)
+        files.push(FileEdit { path: std.path.join_in(std.path.host_flavor(), root, name), deleted: new is .None, text })
+    }
+    let ignored = edits.ignored.entries()
+    ignored.sort_by(|a, b| a.0.cmp(b.0))
+    for (name, deleted) in ignored {
+        if !valid_edit_path(name) { fail git.Error.PathNotFound }
+        files.push(FileEdit { path: std.path.join_in(std.path.host_flavor(), root, name), deleted, ignored: true })
+    }
+    files
+}

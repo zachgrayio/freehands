@@ -1,0 +1,146 @@
+/// src/session/undo/restore/plan.rs. The plan is a comparison of immutable
+/// trees, never an instruction to write the contents of a display patch.
+namespace freehands
+
+priv struct UndoPlan {
+    priv now: str
+    priv start: str
+    priv label: str
+    priv steps: Vec<FileStep> = []
+    priv conflicts: Vec<str> = []
+    priv kept: Vec<str> = []
+}
+
+priv fn baseline(row: PeerCheckpoint) -> str {
+    if row.evidence is .Some(e) && e.git_base is .Some(base) { return base.clone() }
+    row.commit.clone()
+}
+
+priv fn restore_overlap(range: [PeerCheckpoint], paths: Vec<str>, peers: Competition) fails { std.sys.IoError } {
+    let end = range[range.len()-1].end_time ?? fail provider_error("Missing turn end time")
+    if !paths.is_empty() && range[0].time < peers.horizon { fail provider_error("Cannot verify ownership across a damaged peer checkpoint") }
+    let verified = true
+    let own = std.Set.new<str>()
+    for row in range {
+        let _ = own.insert(row.commit.clone())
+        if row.evidence is .None { verified = false }
+    }
+    for other in peers.peers {
+        if own.contains(other.commit) { continue }
+        if verified && other.evidence is .Some(e) {
+            if !paths.is_empty() && (other.end is .None || other.end_time is .None) {
+                fail provider_error("Peer ${preview_chars(other.owner, 8)} has an unfinished checkpoint. Cannot verify ownership before restoring.")
+            }
+            for path in paths {
+                if claimed_path(e, path) { fail provider_error("Peer ${preview_chars(other.owner, 8)} also edited $path. Review the changes before restoring.") }
+            }
+        } else if other.time < end { fail provider_error("Another session overlapped this turn in the same folder. Authorship is ambiguous.") }
+    }
+}
+
+priv fn reverse_paths(mut db: git.object.Store, range: [PeerCheckpoint], only: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, git.Error } {
+    let paths: Vec<str> = []
+    let seen = std.Set.new<str>()
+    for row in range {
+        let end = row.end ?? fail provider_error("No recorded turn end. Review the changes in Git instead.")
+        let before = db.read_commit(git.Oid.parse(baseline(row))?)?.tree
+        let after = db.read_commit(git.Oid.parse(end)?)?.tree
+        for delta in git.diff.diff_trees(mut db, .Some(before), .Some(after), git.diff.TreeDiffOptions {})? {
+            let name = delta.path
+            if !only.is_empty() && !only.contains(name) { continue }
+            if row.evidence is .Some(e) && !eligible(e, name) {
+                if !only.is_empty() { fail provider_error("Cannot restore $name: shared or uncertain authorship") }
+                continue
+            }
+            if seen.insert(name.clone()) { paths.push(name.clone()) }
+        }
+    }
+    paths.sort_by(|a,b| a.cmp(b))
+    paths
+}
+
+/// Use the same isolated git merge-file as the reference host. A conflict,
+/// binary blob, or type change never permits an automatic overwrite.
+priv fn reverse_merge(repo: Snapshots, mut db: git.object.Store, ours: Option<(git.Oid, u32)>, base: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>) -> Option<(git.Oid, u32)> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError, git.Error } {
+    let (_, mode) = ours ?? return .None
+    if base is .None || theirs is .None { return .None }
+    let id = std.Uuid.v4() ?? fail provider_error("Cannot stage merge")
+    let dir = child_path(repo.dir, "merge-$id")
+    std.sys.Fs.create_dir(dir)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    for (name, version) in [("current", ours), ("turn-end", base), ("turn-start", theirs)] {
+        let (id, kind) = version ?? return .None
+        if kind != 0x81A4 && kind != 0x81ED { return .None }
+        let bytes = db.read_blob(id)?
+        if bytes.contains(0) { return .None }
+        std.sys.Fs.write(child_path(dir, name), bytes)?
+    }
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(repo.env.clone())
+    cmd.timeout_ns = 30_000_000_000
+    cmd.args = ["merge-file", "-p", "current", "turn-end", "turn-start"]
+    let out = std.sys.run_bytes(cmd, 64 << 20)?
+    if out.truncated || out.timed_out { fail provider_error("Incomplete Git merge") }
+    if out.status != (.Code { code: 0 }) { return .None }
+    .Some((db.write_blob(out.stdout.view_of())?, mode))
+}
+
+priv fn reverse_file(mut plan: UndoPlan, mut db: git.object.Store, range: [PeerCheckpoint], repo: Snapshots, name: str) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    let current = version_at(mut db, plan.now, name)?
+    let result = current
+    let kept = false
+    for offset in 0..range.len() {
+        let row = range[range.len() - 1 - offset]
+        let end = row.end ?? fail provider_error("No recorded turn end")
+        let before = version_at(mut db, baseline(row), name)?
+        let after = version_at(mut db, end, name)?
+        if before == after { continue }
+        if row.evidence is .Some(e) && !eligible(e, name) { fail provider_error("Cannot undo across a peer or unverified change to $name") }
+        if result == after { result = before; continue }
+        if reverse_merge(repo, mut db, result, after, before)? is .Some(merged) {
+            result = .Some(merged)
+            kept = true
+            continue
+        }
+        kept = false
+        result = version_at(mut db, baseline(range[0]), name)?
+        if result != current { plan.conflicts.push(name.clone()) }
+        break
+    }
+    if current == result { return }
+    let _ = restore_path(repo.root, name, false)?
+    for v in [current, result] {
+        if v is .Some((_, mode)) && mode == 0xE000 { fail provider_error("Cannot restore nested Git repository at $name") }
+    }
+    if kept { plan.kept.push(name.clone()) }
+    plan.steps.push(FileStep { path: name.clone(), before: current, after: result })
+}
+
+/// Caller holds the snapshot lock. Read peer history again on confirmation;
+/// it may have changed even if all the workspace bytes still match.
+priv fn undo_plan(repo: Snapshots, owner: str, range: [PeerCheckpoint], only: Vec<str> = []) -> UndoPlan needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    if range.is_empty() { fail provider_error("Nothing to undo in this session") }
+    let db = transfer_db(repo, range[0].commit)?
+    let paths = try { reverse_paths(mut db, range, only)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+        _ => fail provider_error("Invalid snapshot tree")
+    }
+    let peers = scan_peers(repo, owner, .Some(range[0].time))?
+    restore_overlap(range, paths, peers)?
+    let now = snapshot_commit(repo, "before safe restore")?
+    let plan = UndoPlan { now, start: range[0].commit.clone(), label: range[0].label.clone() }
+    for path in paths {
+        try { reverse_file(mut plan, mut db, range, repo, path)? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+            _ => fail provider_error("Invalid snapshot at $path")
+        }
+    }
+    plan
+}

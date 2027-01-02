@@ -1,0 +1,150 @@
+/// src/workspace/worktree.rs and src/bin/freehands/worktrees.rs.
+namespace freehands
+
+priv enum WorktreeAction {
+    List
+    Add(str)
+    Manage { target: Option<str>, integrate: bool, remove: bool, delete: bool }
+}
+
+priv struct Layout { priv main: str, priv current: str }
+
+priv fn checkout_layout(cwd: str) -> Layout needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let repo = git.discover(cwd) ?? fail provider_error("Not a Git repository")
+    if repo.bare { fail provider_error("Bare repository") }
+    let current = std.os.physical_path(repo.root) ?? fail provider_error("Missing checkout")
+    if repo.git_dir == repo.common_dir { return Layout { main: current.clone(), current } }
+    for tree in repo.worktrees()? {
+        if tree.git_dir == tree.common_dir {
+            let main = std.os.physical_path(tree.root) ?? fail provider_error("Missing main checkout")
+            return Layout { main, current }
+        }
+    }
+    fail provider_error("Missing main checkout")
+}
+
+priv fn git_checkout(path: str) -> git.Repo needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let tree = git.discover(path) ?? fail provider_error("Worktree registration changed")
+    if tree.bare || !tree.prefix.is_empty() || (std.os.physical_path(tree.root) ?? "") != path { fail provider_error("Worktree registration changed") }
+    tree
+}
+
+priv fn checkout_target(layout: Layout, cwd: str, target: Option<str>) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let linked = layout.current.clone()
+    if target is .Some(name) {
+        let path = std.os.physical_path(child_path(cwd, name)) ?? ""
+        let count = 0u64
+        for tree in git_checkout(layout.main)?.worktrees()? {
+            let root = std.os.physical_path(tree.root) ?? continue
+            let branch = (git.refs.head_branch(tree) ?? .None) ?? "detached"
+            if root == path || branch == name { linked = root; count += 1 }
+        }
+        if count != 1 { fail provider_error("Expected one registered worktree: $name") }
+    }
+    if linked == layout.main { fail provider_error("Cannot use main as a linked worktree") }
+    linked
+}
+
+priv fn verify_checkout(main: str, linked: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    for entry in git_checkout(main)?.worktrees()? {
+        if entry.git_dir != entry.common_dir && (std.os.physical_path(entry.root) ?? "") == linked { return }
+    }
+    fail provider_error("Worktree registration changed")
+}
+
+priv fn checkout_branch(repo: git.Repo) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    (git.refs.head_branch(repo) ?? .None) ?? fail provider_error("Detached HEAD at ${repo.root}")
+}
+
+priv fn checkout_head(repo: git.Repo) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = (git.refs.resolve_head(repo) ?? .None) ?? fail provider_error("Missing HEAD at ${repo.root}")
+    id.to_hex()
+}
+
+priv fn merge_checkout(mut runner: ProjectGit, main: str, linked: str) -> str needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let from = git_checkout(linked)?
+    let to = git_checkout(main)?
+    let source = checkout_branch(from)?
+    let dest = checkout_branch(to)?
+    if source == dest { fail provider_error("Both checkouts are on the same branch") }
+    if worktree_dirty(from)? { fail provider_error("Commit worktree changes first") }
+    if worktree_dirty(to)? { fail provider_error("Main worktree has uncommitted changes") }
+    let commit = checkout_head(from)?
+    try {
+        let _ = project_git(mut runner, main, ["merge", "--no-ff", "--no-edit", "--no-overwrite-ignore", "--no-autostash", commit])?
+    } catch {
+        error => {
+            if std.sys.Fs.exists(child_path(to.git_dir, "MERGE_HEAD"))? {
+                let _ = project_git(mut runner, main, ["merge", "--abort"]) ?? fail provider_error("Merge failed. Automatic abort failed; review main before continuing")
+            }
+            fail error
+        }
+    }
+    "Merged $source into $dest"
+}
+
+priv fn forget_checkout(home: str, linked: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    defer release(move lock)
+    let cfg = config(home)?
+    let projects = cfg.get("projects") ?? return
+    if projects.get_view(linked) is .None { return }
+    let next = replace_key(cfg, "projects", .Some(replace_key(projects, linked, .None)))
+    std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(next))?
+}
+
+priv fn remove_checkout(mut runner: ProjectGit, home: str, main: str, linked: str, delete: bool) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let tree = git_checkout(linked)?
+    if worktree_dirty(tree)? { fail provider_error("Commit worktree changes first") }
+    let branch = if delete { checkout_branch(tree)? } else { "" }
+    let _ = project_git(mut runner, main, ["worktree", "remove", "--", linked.clone()])?
+    if std.sys.Fs.exists(linked)? { fail provider_error("Git left files at $linked. Check for open files before cleaning up. The branch was kept.") }
+    forget_checkout(home, linked) ?? fail provider_error("Worktree removed, but could not clear its trust decision")
+    if delete {
+        try { let _ = project_git(mut runner, main, ["branch", "-d", "--", branch])? } catch {
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, "Worktree removed; Git refused safe branch deletion: $path")
+        }
+    }
+}
+
+priv fn manage_checkout(home: str, cwd: str, target: Option<str>, integrate: bool, remove: bool, delete: bool) -> str needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { std.sys.IoError } {
+    let layout = checkout_layout(cwd)?
+    let main = layout.main
+    let linked = checkout_target(layout, cwd, target)?
+    if remove && linked == layout.current { fail provider_error("Cannot remove current worktree; run from main or use /worktree finish") }
+    let roots: Vec<str> = [linked.clone()]
+    if integrate { roots.push(main.clone()) }
+    let leases = freehands.peer.acquire_leases(home, roots)?
+    let changed: Vec<str> = []
+    let notice = ""
+    // Publish an already-completed merge even when cleanup subsequently fails.
+    let outcome: Result<str, std.sys.IoError> = try {
+        let runner = ProjectGit { writers: freehands.peer.grants(leases) ?? fail provider_error("Missing worktree reservation") }
+        verify_checkout(main, linked)?
+        if remove {
+            freehands.peer.fence_root(leases, linked) ?? fail provider_error("Worktree in use by Freehands")
+            if !active_under(home, linked, matching_sessions(home, .None)?).is_empty() { fail provider_error("Worktree in use by Freehands") }
+        }
+        let report = ""
+        if integrate {
+            report = merge_checkout(mut runner, main, linked)?
+            changed.push(main.clone())
+            notice = preview_chars("$report: ${checkout_head(git_checkout(main)?)?}", 128)
+        }
+        if remove {
+            try { remove_checkout(mut runner, home, main, linked, delete)? } catch {
+                std.sys.IoError { kind, path } => fail std.sys.io(kind, "$report Could not complete removal of $linked: $path")
+            }
+            report = "$report Removed $linked"
+        }
+        "$report\n"
+    }
+    freehands.peer.release_leases(move leases, changed, notice) ?? fail provider_error("Releasing worktree reservation")
+    match outcome { .Ok(report) => report, .Err(e) => fail e }
+}

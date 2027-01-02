@@ -1,0 +1,107 @@
+namespace freehands
+
+priv fn drawer_person(id: str) -> freehands.peer.Peer {
+    let p = freehands.peer.Peer { id: id.clone(), instance: id.clone(), phase: "editing" }
+    for i in 0..30 { p.paths.push("src/$i.rs") }
+    for i in 0..36 { p.markdown.push("$id line $i\n\n") }
+    p
+}
+
+priv fn drawer_f(mut d: Drawer, n: u32) {
+    let _ = drawer_input(mut d, .Key { code: terminal.KEY_F1+n-1, kind: terminal.KEY_PRESS, mods: 0 })
+}
+
+priv fn drawer_mouse(x: u32, y: u32, kind: u8) -> terminal.Event {
+    .Mouse { col: x, row: y, kind, button: 0, sub_x: 128, sub_y: 128, mods: 0 }
+}
+
+test "live drawer stable selection scroll and resize" {
+    let d = Drawer {}
+    let a = drawer_person("a123")
+    let b = drawer_person("b123")
+    let c = drawer_person("c123")
+    drawer_update(mut d, freehands.peer.PeerView { local: drawer_person("self1234"), peers: [b.clone(), c.clone()] })
+    drawer_f(mut d, 1)
+    let _ = drawer_layout(mut d, 120, 44)
+    let offset = 0u64
+    assert pane_lines(d, true, 119, mut offset)[0].contains("Self self1234") && !d.peer
+    drawer_f(mut d, 3)
+    let both = std.text.join(pane_lines(d, false, 59, mut offset), "\n")
+    assert both.contains("Peer b123 (1/2)") && both.contains(" more") && both.contains("F3 next")
+    let grip = d.grip.to_u32()
+    assert drawer_input(mut d, drawer_mouse(10, grip-1, terminal.MOUSE_SCROLL_DOWN))
+    assert d.left == 3 && d.right == 0
+    assert drawer_input(mut d, drawer_mouse(88, grip-1, terminal.MOUSE_SCROLL_DOWN))
+    assert d.right == 3
+    drawer_f(mut d, 3)
+    drawer_update(mut d, freehands.peer.PeerView { peers: [a,b,c] })
+    assert d.right == 0 && pane_lines(d, false, 59, mut offset)[0].contains("Peer c123 (3/3)")
+    drawer_f(mut d, 3)
+    assert pane_lines(d, false, 59, mut offset)[0].contains("Peer a123 (1/3)")
+    assert drawer_input(mut d, drawer_mouse(8, grip, terminal.MOUSE_PRESS))
+    assert drawer_input(mut d, drawer_mouse(8, 90, terminal.MOUSE_DRAG))
+    let high = drawer_layout(mut d, 120, 44)
+    assert high > grip.to_u64() && high < 32
+    assert below_drawer(d, drawer_mouse(5, high.to_u32()+4, terminal.MOUSE_PRESS)) == drawer_mouse(5, 4, terminal.MOUSE_PRESS)
+    assert drawer_input(mut d, drawer_mouse(8, 0, terminal.MOUSE_DRAG))
+    assert drawer_input(mut d, drawer_mouse(8, 0, terminal.MOUSE_RELEASE))
+    assert drawer_layout(mut d, 120, 44) < grip.to_u64() && !d.drag
+    drawer_f(mut d, 1)
+    assert !d.own && d.peer
+    for w in [16u64,8,88] { let _ = pane_lines(d, false, w, mut offset) }
+    drawer_f(mut d, 2)
+    assert drawer_layout(mut d, 100, 32) == 0
+}
+
+test "peer drawer distinguishes task from published note and self switches back to solo" {
+    let p = freehands.peer.Peer { id: "abcd1234-5678", instance: "first", phase: "editing", task: "Check imports" }
+    assert public_note(p) == "Task: Check imports"
+    p.markdown = "Keep compatibility"
+    assert public_note(p) == "Keep compatibility"
+    p.markdown = ""
+    assert public_note(p) == "Task: Check imports"
+    p.task = ""
+    assert public_note(p) == "Outbox empty"
+    let d = Drawer { grip: 12 }
+    let offset = 0u64
+    drawer_update(mut d, freehands.peer.PeerView { local: p.clone(), peers: [drawer_person("other")] })
+    assert pane_lines(d, true, 54, mut offset)[1] == "No locked files"
+    p.paths = ["local.rs"]
+    drawer_update(mut d, freehands.peer.PeerView { local: p.clone(), peers: [drawer_person("other")] })
+    assert pane_lines(d, true, 54, mut offset)[1].contains("local.rs")
+    drawer_update(mut d, freehands.peer.PeerView { local: p })
+    assert pane_lines(d, true, 54, mut offset)[0].contains("Outbox · outbox.md")
+    assert pane_lines(d, false, 54, mut offset)[0].contains("No live peers")
+}
+
+priv fn plan_item(seq: u64, id: str) -> freehands.peer.Activity {
+    freehands.peer.Activity { seq, at: 0, id: id.clone(), message_index: .Some(seq), kind: .Outbox, text: "plan $seq" }
+}
+
+test "activity follows newest, pins older messages across updates and filters both timelines" {
+    let d = Drawer {}
+    let me = freehands.peer.Source { id: "me", items: [plan_item(1, "me"), plan_item(3, "me")] }
+    let other = freehands.peer.Source { id: "other", items: [plan_item(2, "other")] }
+    let a = freehands.peer.ArchiveView { seq: 3, plans: [me,other] }
+    let change = plan_item(4, "other")
+    change.kind = .Edited
+    a.changes.push(change)
+    let view = freehands.peer.PeerView { local: drawer_person("me"), peers: [drawer_person("other")], archive: .Some(a.clone()) }
+    drawer_update(mut d, view.clone())
+    open_activity(mut d)
+    assert d.feeds.plans.items[0].seq == 3
+    select_item(mut d.feeds.plans, 1)
+    d.feeds.plans.scroll = 2
+    a.plans[0].items.push(plan_item(5, "me"))
+    a.seq = 5
+    view.archive = .Some(a)
+    drawer_update(mut d, move view)
+    assert d.feeds.plans.index == 2 && d.feeds.plans.scroll == 2
+    assert d.feeds.plans.items[2].seq == 2
+    focus_member(mut d, 1)
+    assert d.feeds.changes.items.is_empty() && d.feeds.plans.items[0].seq == 5
+    focus_member(mut d, 2)
+    assert d.feeds.plans.items.len() == 1 && d.feeds.changes.items.len() == 1
+    drawer_update(mut d, freehands.peer.PeerView { local: drawer_person("me") })
+    assert d.feeds.filter == "" && d.feeds.plans.items.len() == 4
+}

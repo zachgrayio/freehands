@@ -1,0 +1,65 @@
+# Replace the native SDK's build.rs with the pinned rules_rs bindgen tool.
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_rs//rs:rules_rust_bindgen.bzl", "rust_bindgen")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+
+exports_files(["Cargo.toml", "Cargo.lock", "LICENSE.MIT"])
+
+filegroup(
+    name = "headers",
+    srcs = ["ffi/wgpu.h", "ffi/webgpu.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(name = "api", hdrs = [":headers"])
+
+# Same opaque handles as build.rs: the C spelling is a pointer to the
+# corresponding concrete type in the crate, not bindgen's opaque struct.
+_HANDLES = [
+    "Adapter", "BindGroup", "BindGroupLayout", "Buffer", "CommandBuffer",
+    "CommandEncoder", "ComputePassEncoder", "ComputePipeline", "Device",
+    "Instance", "PipelineLayout", "QuerySet", "Queue", "RenderBundle",
+    "RenderBundleEncoder", "RenderPassEncoder", "RenderPipeline", "Sampler",
+    "ShaderModule", "Surface", "Texture", "TextureView",
+]
+
+rust_bindgen(
+    name = "src/bindings",
+    header = "ffi/wgpu.h",
+    cc_lib = ":api",
+    bindgen_flags = [
+        "--allowlist-item", "WGPU.*|wgpu.*",
+        "--ignore-functions",
+        "--no-prepend-enum-name",
+        "--clang-macro-fallback",
+    ] + [arg for handle in _HANDLES for arg in [
+        "--blocklist-type", "WGPU%s(Impl)?" % handle,
+        "--raw-line", "pub type WGPU%s = *const crate::WGPU%sImpl;" % (handle, handle),
+    ]],
+)
+
+rust_static_library(
+    name = "wgpu_native",
+    srcs = glob(["src/*.rs"]) + [":src/bindings"],
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    crate_features = ["wgsl", "vulkan"],
+    aliases = {
+        "@wgpu_crates//wgpu-core-29.0.4": "wgc",
+        "@wgpu_crates//wgpu-hal-29.0.4": "hal",
+        "@wgpu_crates//wgpu-types-29.0.4": "wgt",
+    },
+    deps = [
+        "@wgpu_crates//bitflags-2.13.0",
+        "@wgpu_crates//log-0.4.33",
+        "@wgpu_crates//parking_lot-0.12.5",
+        "@wgpu_crates//raw-window-handle-0.6.2",
+        "@wgpu_crates//smallvec-1.15.2",
+        "@wgpu_crates//thiserror-2.0.18",
+        "@wgpu_crates//wgpu-core-29.0.4",
+        "@wgpu_crates//wgpu-hal-29.0.4",
+        "@wgpu_crates//wgpu-types-29.0.4",
+    ],
+    proc_macro_deps = ["@wgpu_crates//paste-1.0.15"],
+    visibility = ["@//blood:__pkg__"],
+)

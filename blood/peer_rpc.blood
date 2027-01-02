@@ -1,0 +1,12 @@
+namespace freehands.peer
+
+priv fn submit(node: iceoryx2.Node, scope: str, session: std.Uuid, request: Envelope) -> iceoryx2.Pending needs { Iox } fails { iceoryx2.Error, WireError } {
+    let bytes = encode(request)?
+    if bytes.len() > 2048 { fail WireError.Size }
+    iceoryx2.submit(node, "$scope/p/${session.text()}", bytes, 2048, 32768)?
+}
+
+priv fn response(p: iceoryx2.Pending, workspace: std.Uuid, recipient: std.Uuid) -> Option<Envelope> needs { Iox } fails { iceoryx2.Error, WireError } {
+    let data = iceoryx2.response(p)? ?? return .None
+    .Some(receive(data.view_of(), workspace, recipient, true)?)
+}

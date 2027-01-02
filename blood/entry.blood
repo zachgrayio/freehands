@@ -1,0 +1,72 @@
+namespace freehands
+
+pub fn main() -> u8 {
+    provide {
+        freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.os.ExitCleanup,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, ui.WindowWakeSys, CensusSys, OutputSys,
+    } {
+        // Like the Rust multicall entry, pass byte arguments through before
+        // parsing global flags, probing the profile or initializing workers.
+        let args = std.os.args_bytes()
+        if !(std.os.target() is .Windows) && args.len() > 0 {
+            provide { JobSys, std.sys.ProcSys, std.os.KqueueSys } {
+                if internal_entry(args[0].view_of()) is .Some(status) { return status }
+            }
+        }
+        if args.len() > 0 && std.bytes.eq(args[0].view_of(), b"rg") {
+            // Identify the actual engine and the reference CLI contract it
+            // targets (the ripgrep pin in Cargo.lock), not a false rg build ID.
+            if args.len() == 2 && (std.bytes.eq(args[1].view_of(), b"--version") || std.bytes.eq(args[1].view_of(), b"-V")) {
+                let banner = "ripgrep compatibility target: ripgrep 16.0.0 (Freehands; engine: ${bgrep.VERSION_TEXT})\n"
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(banner) ?? return 2
+                return 0
+            }
+            args[0] = std.bytes.Bytes.new()
+            args[0].push_str("--no-require-git")
+            provide { walk.DarwinBulkSys, std.tasks.PoolTasks } { return bgrep.run_cli(args) }
+        }
+        // Long-lived agents repeatedly serialize multi-MiB checkpoints and
+        // requests. Select the runtime policy before starting any workers.
+        let _ = std.mem.prefer_low_retention()
+        // A cancellable verifier must not publish to the live registry. Its
+        // parent owns both fresh directories until it accepts the result.
+        if args.len() == 5 && std.bytes.eq(args[0].view_of(), b"__verify_mise") {
+            let v = std.os.args()
+            let runtime: Option<str> = if v[4].is_empty() { .None } else { .Some(v[4].clone()) }
+            return try { install_provider(v[1],v[3],v[2],true,true,runtime)? } catch {
+                std.sys.IoError { kind,path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
+            }
+        }
+        let options = try { parse(std.os.args())? } catch { usage => return cli.report(move usage) }
+        let dir = options.home ?? home_dir() ?? { std.sys.Stdio.eprintln("No home directory"); return 1 }
+        // std::path::absolute, not canonicalize: a profile alias is visible
+        // in skill paths. Workspace and IPC identities resolve separately.
+        if dir.is_empty() { std.sys.Stdio.eprintln("Invalid home directory"); return 1 }
+        let home = if absolute_dir(dir) { dir } else if std.os.target() is .Windows {
+            std.sys.Fs.resolve(dir) ?? { std.sys.Stdio.eprintln("Invalid home directory"); return 1 }
+        } else {
+            let cwd = std.sys.Fs.resolve(".") ?? { std.sys.Stdio.eprintln("Invalid working directory"); return 1 }
+            child_path(cwd, dir)
+        }
+        try {
+            // Create the profile before IPC, legacy import, or a subdirectory
+            // can implicitly create it with the process default permissions.
+            match options.command {
+                .List | .Export | .Providers | .Doctor | .Logout => ()
+                _ => ensure_home(home)?
+            }
+            if options.command == .Tui {
+                if !options.gui && !std.sys.Stdio.is_tty(1) { fail provider_error("Expected a terminal") }
+                provide { UiOutput } {
+                    on_start(options, home)
+                    exec_cli(options, home)?
+                }
+            } else {
+                on_start(options, home)
+                provide { NoUiOutput } { run(options, home)? }
+            }
+        } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Freehands: ${single(path)}: $kind"); 1 }
+        }
+    }
+}

@@ -1,0 +1,90 @@
+/// src/session/undo/transition.rs. Read each touched directory once per
+/// boundary; a pull of thousands of siblings is not thousands of tree scans.
+namespace freehands
+
+priv struct TreeCache {
+    priv loaded: std.Set<git.Oid> = std.Set.new()
+    priv entries: Map<(git.Oid, str), (git.Oid, u32)> = Map.new()
+}
+
+priv fn tree_item(mut cache: TreeCache, mut db: git.object.Store, tree: git.Oid, path: str) -> Option<(git.Oid, u32)> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let root = tree
+    let offset = 0u64
+    loop {
+        if cache.loaded.insert(root) {
+            for entry in db.read_tree(root)?.entries {
+                cache.entries.put((root, entry.name.clone()), (entry.oid, entry.mode))
+            }
+        }
+        let end = std.bytes.find_byte(path, offset, path.len(), '/')
+        let key = (root, path[offset..end].clone())
+        let value = cache.entries.get_cloned(key) ?? return .None
+        if end == path.len() { return if value.1 == 0x4000 { .None } else { .Some(value) } }
+        if value.1 != 0x4000 { return .None }
+        root = value.0
+        offset = end + 1
+    }
+}
+
+/// Rebuild only directories that contain selected paths. Neither live index
+/// is a scratch area, and the source tree is always a private snapshot.
+priv fn graft(mut db: git.object.Store, base: Option<git.Oid>, src: Option<git.Oid>, prefix: str,
+    leaves: std.Set<str>, dirs: std.Set<str>, depth: u64) -> Option<git.Oid> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if depth > 128 { fail provider_error("Git tree depth") }
+    let old = Map.new<str, git.object.TreeEntry>()
+    let next = Map.new<str, git.object.TreeEntry>()
+    let names = std.Set.new<str>()
+    if base is .Some(id) {
+        for e in db.read_tree(id)?.entries { let _ = names.insert(e.name.clone()); old.put(e.name.clone(), e.clone()) }
+    }
+    if src is .Some(id) {
+        for e in db.read_tree(id)?.entries { let _ = names.insert(e.name.clone()); next.put(e.name.clone(), e.clone()) }
+    }
+    let entries: Vec<git.object.TreeEntry> = []
+    for name in names.items() {
+        let path = "$prefix$name"
+        let a = old.get_cloned_str(name)
+        let b = next.get_cloned_str(name)
+        let selected = leaves.contains_str(path)
+        if dirs.contains_str(path) {
+            let before: Option<git.Oid> = if a is .Some(x) && x.is_dir() { .Some(x.oid) } else { .None }
+            let after: Option<git.Oid> = if b is .Some(y) && y.is_dir() { .Some(y.oid) } else { .None }
+            if before is .None && a is .Some(_) && !selected { fail provider_error("Ambiguous Git path $path") }
+            if graft(mut db, before, after, "$path/", leaves, dirs, depth+1)? is .Some(tree) {
+                if selected && after is .None && b is .Some(_) { fail provider_error("Ambiguous Git directory $path") }
+                entries.push(git.object.TreeEntry { name: name.clone(), oid: tree, mode: 0x4000 })
+                continue
+            }
+            if !selected { continue }
+        }
+        if selected {
+            // A leaf can replace a directory only when its old children
+            // were also selected above. Never drop unrelated descendants.
+            if a is .Some(old_entry) && old_entry.is_dir() && !dirs.contains_str(path) {
+                fail provider_error("Unselected Git directory $path")
+            }
+            if b is .Some(e) && !e.is_dir() { entries.push(e.clone()) }
+        } else if a is .Some(e) { entries.push(e.clone()) }
+    }
+    if depth != 0 && entries.is_empty() { return .None }
+    .Some(db.write_tree(move entries)?)
+}
+
+priv fn git_overlay(repo: Snapshots, mut db: git.object.Store, base: str, source: git.Oid, paths: Vec<str>) -> str needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process,
+} fails { git.Error, std.sys.IoError } {
+    if paths.is_empty() { return base.clone() }
+    let leaves = std.Set.new<str>()
+    let dirs = std.Set.new<str>()
+    for path in paths {
+        let _ = leaves.insert(path.clone())
+        for i in 0..path.len() { if path.byte(i) == '/' { let _ = dirs.insert(path[0..i].clone()) } }
+    }
+    let parent = git.Oid.parse(base)?
+    let old = db.read_commit(parent)?.tree
+    let tree = graft(mut db, .Some(old), .Some(source), "", leaves, dirs, 0)? ?? fail provider_error("Missing Git tree")
+    let who = git.object.Signature { name: "freehands", email: "freehands@localhost", timestamp: std.sys.Clock.wall().ns / 1_000_000_000, tz_offset_min: 0 }
+    let id = db.write_commit(tree, [parent], who, who, "Git review baseline")?.to_hex()
+    let _ = snapshot_git(repo, ["update-ref", "refs/freehands/baselines/$id", id.clone()])?
+    id
+}

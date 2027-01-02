@@ -1,0 +1,135 @@
+namespace freehands
+
+test "queue rows: reserve, promote and remove by displayed index, never by abbreviated text" {
+    let q = Priority {}
+    q.queue.push_back("already sent")
+    q.queue.push_back("steer")
+    q.reserved = 1
+    let items: std.VecDeque<str> = std.VecDeque.new()
+    for s in ["hidden","same\noriginal","same\nnew"] { items.push_back(s.clone()) }
+    let rows = queue_rows(items,q)
+    assert rows.len() == 3 && rows[0].text == "same" && rows[0].index == .Some(1)
+    assert rows[1].index == .Some(2) && rows[2].index is .None && rows[2].text == "steer"
+    assert take_followup(mut items,1) == .Some("same\noriginal")
+    assert items.pop_front() == .Some("hidden") && items.pop_front() == .Some("same\nnew")
+}
+
+test "inline: only the matching successful draft check consumes a deferred Enter once" {
+    let c = CellComposer { active: .Some(1), check: .Some(5), waiting: true }
+    assert checked_cell(mut c, 4, "") is .None && c.waiting
+    assert checked_cell(mut c, 5, "parse error") is .None && !c.waiting
+    assert !c.valid && c.diagnostic == "parse error"
+    c.check = .Some(6)
+    c.waiting = true
+    assert checked_cell(mut c, 6, "") == .Some(1)
+    assert c.valid && !c.waiting && checked_cell(mut c, 6, "") is .None
+}
+
+test "inline: editing, switching focus and clicking elsewhere disarm pending code, releases do not" {
+    let c = CellComposer { active: .Some(0), check: .Some(1), waiting: true }
+    cancel_pending(mut c, .Key { code: terminal.KEY_ENTER, mods: 0, kind: terminal.KEY_RELEASE })
+    assert c.waiting
+    let events: Vec<terminal.Event> = [
+        .Key { code: 120, mods: 0, kind: terminal.KEY_PRESS },
+        .Key { code: terminal.KEY_F1, mods: 0, kind: terminal.KEY_PRESS },
+        .Focus { gained: false },
+        .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row: 0, col: 0, mods: 0 },
+    ]
+    for event in events {
+        c.check = .Some(2)
+        c.waiting = true
+        cancel_pending(mut c, event)
+        assert !c.waiting && checked_cell(mut c, 2, "") is .None
+    }
+}
+
+test "inline: provider input is distinct from worksheet; both complete from one live environment" {
+    let b = Sheet {}
+    let p = editor_plugin("sql", "SELECT SET")
+    b.editor.set_text("sel")
+    b.chat_code.set_text("SET_")
+    b.bindings.push(["Values", "SET_price", "int"])
+    assert completion(b, p, true) == .Some(("SET_price", "price"))
+    assert completion(b, p) == .Some(("select", "ect"))
+    let r = Route { auto: false, modes: [p.clone()] }
+    assert cell_sources(r) == 0
+    r.auto = true
+    assert cell_sources(r) == 1
+}
+
+test "inline: input menu clamps to a short terminal and keeps the selected provider visible" {
+    let c = CellComposer { cursor: .Some(11) }
+    assert input_menu_height(mut c, 13, 6) == 6
+    assert c.top == 1 && c.first == 7 && c.shown == 5
+    c.cursor = .Some(0)
+    assert input_menu_height(mut c, 13, 25) == 11 && c.first == 0
+    assert input_menu_height(mut c, 13, 1) == 0 && c.cursor is .None
+}
+
+test "Ratatui 100x30 and 80x24: the slash tray displaces the composer, never the footer" {
+    for (width,height,top,body) in [(100u64,30u64,22u64,19u64),(80u64,24u64,16u64,14u64)] {
+        let frame = chat_bounds(width, height, 1, 0, false)
+        assert frame.input == top && frame.body == body && frame.width == width - 4
+        let rows: Vec<TrayLine> = []
+        menu_rows(slash_names("/", Map.new()), frame.width, frame.available, mut rows)
+        assert rows.len() == 10 && rows[0].body.text.is_empty() && rows[1].body.text.starts_with(" › /help")
+        place_tray(mut frame, rows.len())
+        assert frame.input == top-10 && frame.body == body-10
+        assert frame.input + 5 + rows.len() == height - 3
+    }
+}
+
+// ui/chat/view/tests/interaction.rs::badge_measures_completed_draw_intervals_and_forgets_idle_samples
+test "badge measures completed draws only and forgets idle samples" {
+    let samples = std.VecDeque.new<u64>()
+    for i in 0..11u64 {
+        completed_draw(mut samples,i*60_000_000)
+        if i < 5 { assert draw_rate(mut samples,i*60_000_000) is .None }
+    }
+    assert draw_rate(mut samples,600_000_000) == .Some(17)
+    assert draw_rate(mut samples,2_600_000_000) is .None && samples.is_empty()
+}
+
+test "long tray command has a separator before its description" {
+    let rows: Vec<TrayLine> = []
+    menu_rows(PromptMenu { choices: ["/theme phosphor-red"], descriptions: ["Ink black"] },80,10,mut rows)
+    assert rows[1].body.text == " › /theme phosphor-red Ink black"
+    assert rows[1].selected && rows[1].body.spans[0].end == " › /theme phosphor-red ".len
+    assert rows[1].body.spans[1].ink.tone == .Comment
+}
+
+test "connection stats distinguish waiting, receiving, complete and interrupted responses" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", trusted: .Some(false), git: false } }
+    s.http = true
+    s.started = .Some(100)
+    assert response_lines(s,"server")[1] == "No response yet"
+    s.latency = .Some(45)
+    assert response_lines(s,"server")[2] == "Receiving response…"
+    s.timing = .Some(ResponseTiming { ttft: .Some(125), duration: 1420, bytes: 1234 })
+    s.started = .None
+    assert response_lines(s,"server") == ["server","HTTP headers  45ms","TTFT  125ms","Response  1420ms","Request  1234 bytes"]
+    s.timing = .None
+    s.http = false
+    assert response_lines(s,"server")[2] == "Response interrupted"
+}
+
+test "composer gaps and stale busy buttons never send a draft" {
+    let s = Chat { cwd: "/w", folder: Project { root: "/w", trusted: .Some(false), git: false } }
+    s.frame = ChatFrame { input: 10, lines: 1, x: 2, width: 96, mode: 10, send: 88 }
+    assert composer_hit(s,5,12) == .Some(.Mode)
+    assert composer_hit(s,88,12) == .Some(.Send)
+    assert composer_tip(s,88,12) == "Send message · Enter"
+    assert composer_tip(s,5,12) == "Choose code mode · /code"
+    s.started = .Some(1)
+    assert composer_hit(s,88,12) is .None
+    s.frame.send = 60
+    s.frame.priority = 68
+    assert composer_hit(s,66,12) == .Some(.Queue)
+    assert composer_hit(s,67,12) is .None
+    assert composer_tip(s,67,12).is_empty() && composer_tip(s,93,12) == "Stop this turn · Esc"
+    assert composer_hit(s,68,12) == .Some(.Priority)
+    assert composer_hit(s,92,12) is .None
+    assert composer_hit(s,93,12) == .Some(.Stop)
+    s.started = .None
+    assert composer_hit(s,93,12) is .None
+}

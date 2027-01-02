@@ -1,0 +1,211 @@
+/// The grid backend already diffs painted cells. Retain the *layout* across
+/// frames too: typing, cursor motion and timer ticks have no effect on the
+/// heights, hit regions or styles of a finished message. Keep only one width.
+namespace freehands
+
+priv struct FeedCache {
+    priv viewport: tui.Viewport = tui.Viewport.new()
+    priv searching: bool = false
+    priv pinned: bool = false
+    priv jumped: bool = false
+    priv cut: u64 = 0
+    priv banner: bool = false
+    priv banner_rows: u64 = 0
+    priv count: u64 = 0
+    priv start: u64 = 0
+    priv measured: u64 = 0
+    priv width: u64 = 0
+    priv notebook: bool = false
+    priv selected: Option<u64> = .None
+    priv through: u64 = 0
+    priv tail: u64 = 0
+    priv rows: Vec<str> = []
+}
+
+// Scroll input is relative while anchored. Keep ample space on both sides
+// of this value for wheel events, distinct from Ctrl+Home and Ctrl+End.
+priv const PINNED_SCROLL: u64 = 0x8000_0000
+priv const HISTORY_FIRST: u64 = 0xffff_ffff
+
+priv fn needs_gap(f: ChatFeed, index: u64) -> bool {
+    index < f.lines.len() && (f.lines[index] is .Prompt { .. } || f.lines[index] is .Command { .. })
+}
+
+/// A virtual history item is the banner (0) or one feed line (id-1).
+/// Materialize exactly the visible range, keeping the flattened row and hit
+/// coordinates used by the notebook, gallery and diff renderers local to it.
+priv fn anchored_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, banner: Vec<str>, mut rows: Vec<str>, target: Option<u64>) {
+    let vp = std.mem.replace(mut f.cache.viewport,tui.Viewport.new())
+    let reflow = !f.cache.pinned || f.reflow || f.cache.notebook != notebook || f.cache.width != width
+    if reflow { vp.reflow() }
+    let home = f.scroll == HISTORY_FIRST
+    if home { vp.scroll(.First) }
+    else if target is .Some(index) {
+        vp.window.top = .Some(tui.ViewportAnchor { row: index+1 })
+    } else if f.cache.pinned {
+        vp.scroll(.Lines { delta: PINNED_SCROLL.to_i64()-f.scroll.to_i64() })
+    } else {
+        vp.window.reset()
+        vp.scroll(.Lines { delta: -f.scroll.to_i64() })
+    }
+    let count = f.lines.len()+1
+    // A separator before a prompt belongs to the preceding logical item.
+    // Appending can change both the former tail and the new tail.
+    if count > 1 { vp.invalidate(count-1) }
+    if f.cache.count > 0 && f.cache.count != count { vp.invalidate(f.cache.count-1) }
+    f.cache.count = count
+    let gap = !banner.is_empty() && !banner[banner.len()-1].is_empty() && needs_gap(f,0)
+    let header = banner.len()+if gap { 1u64 } else { 0u64 }
+    if f.cache.banner_rows != header { vp.invalidate(0); reflow = true }
+    f.cache.banner_rows = header
+    let scratch: Vec<str> = []
+    let jumped = vp.update(count,width.to_u16(),page.to_u16()) { id =>
+        if id == 0 { return header }
+        let index = id-1
+        let at = dirty_from(f.dirty_messages,index)
+        if at < f.dirty_messages.len() && f.dirty_messages[at] == index { prepare_message(mut f,index) }
+        reset_flow(mut f)
+        scratch.clear()
+        layout_range(mut f,notebook,width,index,id,mut scratch)
+        let pad = !scratch.is_empty() && !scratch[scratch.len()-1].is_empty() && needs_gap(f,id)
+        scratch.len()+if pad { 1u64 } else { 0u64 }
+    }
+    f.cache.jumped = jumped || home || target is .Some(_)
+    let first = if vp.visible.is_empty() { 0u64 } else { vp.visible[0].index }
+    let end = if vp.visible.is_empty() { 0u64 } else { vp.visible[vp.visible.len()-1].index }
+    f.cache.cut = if vp.visible.is_empty() { 0u64 } else { vp.visible[0].cut }
+    let start = first.saturating_sub(1)
+    let show = first == 0 && !vp.visible.is_empty()
+    if reflow || show != f.cache.banner || f.cache.start != start || f.cache.through != end || f.cache.selected != f.selected || f.cache.measured > 0 {
+        reset_flow(mut f)
+        rows.clear()
+        if show { for line in banner { rows.push(line.clone()) } }
+        layout_range(mut f,notebook,width,start,end,mut rows)
+        if !rows.is_empty() && !rows[rows.len()-1].is_empty() && needs_gap(f,end) { rows.push("") }
+    } else if show {
+        for i in 0..banner.len() { rows[i] = banner[i].clone() }
+    }
+    f.cache.banner = show
+    f.cache.pinned = vp.scrolled() || f.selected is .Some(_)
+    if !f.cache.pinned { f.scroll = 0; f.reflow = true } else { f.reflow = false }
+    f.cache.viewport = move vp
+    f.cache.start = start
+    f.cache.through = end
+    f.cache.width = width
+    f.cache.notebook = notebook
+    f.cache.selected = f.selected
+}
+
+/// Transfer, don't copy, the layout to the renderer. Transient notices are
+/// appended after the immutable prefix and discarded before returning it.
+priv fn take_flow(mut f: ChatFeed, notebook: bool, width: u64, page: u64, move banner: Vec<str>) -> Vec<str> {
+    if f.cache.searching { f.cache.searching = false; f.reflow = true }
+    let rows = std.mem.replace(mut f.cache.rows, [])
+    let from = f.cache.through
+    // Reserve a small logical window on either side of a typical scroll.
+    // Do not wrap older turns at startup or on width changes. Collapsed
+    // calls can consume zero rows: widen the slice if it underfills.
+    let limit = std.num.max(64u64, std.num.min(2048u64, page*4))
+    let need = page.saturating_add(f.scroll)
+    // A mouse disclosure already has coordinates in the retained window.
+    // Only a dock jump to an offscreen cell needs earlier history.
+    let outside = false
+    if f.reveal is .Some(index) {
+        outside = true
+        for h in f.hits { if h.index == index && h.action is .Cell { outside = false; break } }
+    }
+    f.cache.measured = 0
+    f.cache.jumped = false
+    let target: Option<u64> = .None
+    if f.jump.take() is .Some(n) && n > 0 && n <= f.prompts.len() { target = .Some(f.prompts[n-1]) }
+    if outside && f.reveal is .Some(i) && i < f.calls.len() { target = .Some(f.calls[i]) }
+    if f.reveal_copy { target = f.selected }
+    if target is .Some(_) || f.scroll == HISTORY_FIRST || f.cache.pinned && f.scroll != 0 || f.scroll > 0 && need > rows.len() && f.cache.start > 0 {
+        anchored_flow(mut f,notebook,width,page,banner,mut rows,target)
+        return move rows
+    }
+    if f.cache.pinned { f.reflow = true; f.cache.pinned = false; from = 0 }
+    let start = f.cache.start
+    if f.scroll == 0 && (width != f.cache.width || start > f.lines.len() || f.lines.len()-start > limit*2 || from == 0) {
+        start = f.lines.len().saturating_sub(limit)
+    } else if f.scroll > 0 && need > rows.len() { start = start.saturating_sub(std.num.max(std.num.max(limit, f.lines.len()-start), need-rows.len())) }
+    let rebuild = start != f.cache.start || f.reflow || width != f.cache.width || notebook != f.cache.notebook || f.selected != f.cache.selected ||
+        from > f.lines.len() || start == 0 && rows.len() < banner.len()
+    for j in dirty_from(f.dirty_messages,start)..f.dirty_messages.len() {
+        let i = f.dirty_messages[j]
+        if i >= from { break }
+        if i+1 != from || !(f.lines[i] is .Answer { .. }) { rebuild = true; break }
+        // Only the final answer can stream. Discard that block, including
+        // its link and image geometry; do not rewrap prior messages.
+        from = i
+        rows.truncate(f.cache.tail)
+        while !f.styles.is_empty() && f.styles[f.styles.len()-1].row >= f.cache.tail { let _ = try f.styles.pop() }
+        while !f.gallery.areas.is_empty() && f.gallery.areas[f.gallery.areas.len()-1].first >= f.cache.tail { let _ = try f.gallery.areas.pop() }
+    }
+    if rebuild {
+        reset_flow(mut f)
+        if start == 0 { rows = banner.clone() } else { rows.clear() }
+        from = start
+        f.reflow = false
+    } else if start == 0 {
+        for i in 0..banner.len() { rows[i] = banner[i].clone() }
+    }
+    f.cache.width = width
+    f.cache.notebook = notebook
+    f.cache.selected = f.selected
+    if from < f.lines.len() { append_layout(mut f, notebook, width, from, mut rows) }
+    while start > 0 && rows.len() < need {
+        let increment = std.num.max(limit, f.lines.len()-start)
+        start = start.saturating_sub(increment)
+        reset_flow(mut f)
+        if start == 0 { rows = banner.clone() } else { rows.clear() }
+        append_layout(mut f, notebook, width, start, mut rows)
+    }
+    f.cache.banner = start == 0 && !banner.is_empty()
+    f.cache.start = start
+    f.cache.through = f.lines.len()
+    move rows
+}
+
+priv fn keep_flow(mut f: ChatFeed, move rows: Vec<str>, length: u64) {
+    rows.truncate(length)
+    f.cache.rows = move rows
+}
+
+priv fn visible_style(styles: Vec<StyledRow>, first: u64) -> u64 {
+    let lo = 0u64
+    let hi = styles.len()
+    while lo < hi {
+        let mid = lo + (hi-lo)/2
+        if styles[mid].row < first { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The gutter belongs to the message, not its Markdown source. Copy, search
+/// and file indexing always see the unadorned content. Offset links by cells
+/// and style runs by bytes, including for wide and combining graphemes.
+priv fn message_rows(mut f: ChatFeed, body: Body, width: u64, owner: u64, answer: bool, needle: str, mut rows: Vec<str>) {
+    let tree = width >= 12
+    let n = if !tree { 0u64 } else if answer { 4u64 } else { 3u64 }
+    if answer && tree { rows.push(" │") }
+    let first = rows.len()
+    let style = f.styles.len()
+    wrap_media(body, width-n, mut rows, mut f.styles, needle, owner, mut f.gallery)
+    if !tree { return }
+    for i in first..rows.len() {
+        let prefix = if answer {
+            if i == first || style < f.styles.len() && f.styles[style].row == i && f.styles[style].branch { " │─ " } else if rows[i].is_empty() { " │" } else { " │  " }
+        } else if i == first { " ▸ " } else { "   " }
+        rows[i] = "$prefix${rows[i]}"
+        if style >= f.styles.len() || f.styles[style].row != i { continue }
+        let row = std.mem.replace(mut f.styles[style], StyledRow { row: i })
+        for j in 0..row.spans.len() { row.spans[j].end += prefix.len() }
+        // Image rows already include the four-cell gutter in paint_blocks.
+        if !row.spans.is_empty() { for j in 0..row.hits.len() { row.hits[j].left += n; row.hits[j].right += n } }
+        row.prompt = !answer
+        let _ = try row.spans.insert(0, InkRange { end: prefix.len(), ink: Ink { gutter: answer, tone: if answer { .Comment } else { .Info } } })
+        f.styles[style] = move row
+        style += 1
+    }
+}

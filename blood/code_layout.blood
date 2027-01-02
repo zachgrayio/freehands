@@ -1,0 +1,103 @@
+/// Lex the original lines, not their visual fragments. A continued string or
+/// block comment retains its color across both soft and hard breaks. Rows are
+/// indices into the owning document, so a resize only rebuilds the index.
+namespace freehands
+
+priv struct CodeRow { priv first: u64, priv last: u64, priv run: u64 }
+priv struct CodeLayout {
+    priv runs: Vec<syntax.Run> = []
+    priv rows: Vec<CodeRow> = []
+    priv width: u64 = 0
+}
+
+// Preserve the lexer's token classes. In particular a Blood function call
+// must not be collapsed into the same color as its arguments and delimiters.
+priv fn code_tone(tone: syntax.Tone) -> syntax.Tone {
+    match tone { .Plain | .Space => .Property, _ => tone }
+}
+
+/// Shell lexers use Variable for both commands and unquoted arguments.
+/// Promote only words in command position; leave quoted text and comments
+/// alone, even when they contain pipelines or control operators.
+priv fn shell_commands(line: str, mut tokens: Vec<syntax.Span>) {
+    let command = true
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.tone == .Space { continue }
+        let word = line[token.start..token.end]
+        if token.tone == .Operator || token.tone == .Punctuation {
+            if word.contains("|") || word.contains(";") || word.contains("&") || word.ends_with("(") { command = true }
+        } else if token.tone == .Keyword {
+            command = word == "then" || word == "do" || word == "if" || word == "else" || word == "while"
+        } else {
+            if command && token.tone == .Variable && (token.end == line.len() || line.byte(token.end) != '=') {
+                tokens[i].tone = .Function
+            }
+            command = false
+        }
+    }
+}
+
+priv fn code_run(mut layout: CodeLayout, end: u64, tone: syntax.Tone) {
+    let n = layout.runs.len()
+    if n > 0 && layout.runs[n-1].tone == tone { layout.runs[n-1].end = end }
+    else { layout.runs.push(syntax.Run { end,tone }) }
+}
+
+/// Use the same source limits as ui/shared/syntax.rs. The remainder is
+/// still navigable and copyable, but does not allocate a token per byte.
+priv fn syntax_runs(mut layout: CodeLayout, text: str, language: str) {
+    let label = syntax_label(language)
+    let lexer = syntax.start(label)
+    let tokens: Vec<syntax.Span> = []
+    let offset = 0u64
+    while offset < text.len() && offset <= 128*1024 {
+        let limit = std.num.min(offset+16385,text.len())
+        let stop = std.bytes.find_byte(text,offset,limit,'\n')
+        if stop-offset > 16384 || stop-offset == 16384 && stop < text.len() { break }
+        let line = text[offset..stop]
+        syntax.lex_line(mut lexer,line,mut tokens)
+        if label == "bash" || label == "sh" || label == "shell" { shell_commands(line,mut tokens) }
+        for token in tokens {
+            let end = offset+token.end
+            let quoted = token.tone == .StringLit || language == "json" && token.tone == .Property
+            let quote = line.byte(token.start)
+            if quoted && (quote == 34 || quote == 39) && token.end-token.start >= 2 && line.byte(token.end-1) == quote {
+                code_run(mut layout,offset+token.start+1,.Property)
+                if token.end-token.start > 2 { code_run(mut layout,end-1,.StringLit) }
+                code_run(mut layout,end,.Property)
+            } else { code_run(mut layout,end,code_tone(token.tone)) }
+        }
+        offset = stop+1
+    }
+}
+
+priv fn layout_code(mut layout: CodeLayout, text: str, language: str, width: u64) {
+    if layout.rows.is_empty() && !language.is_empty() { syntax_runs(mut layout,text,language) }
+    if !layout.rows.is_empty() && layout.width == width { return }
+    layout.width = width
+    layout.rows.clear()
+    let at = 0u64
+    let run = 0u64
+    while at <= text.len() {
+        let line = ui.tokens.next_wrapped_line(text,width,mut at)
+        while run < layout.runs.len() && layout.runs[run].end <= line.start { run += 1 }
+        layout.rows.push(CodeRow { first: line.start, last: line.end, run })
+    }
+}
+
+priv fn paint_code(text: str, layout: CodeLayout, i: u64, indent: str, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    let row = layout.rows[i]
+    v.rich(width: .Fill) { mut v =>
+        if !indent.is_empty() { v.span(indent,tui.Style {}) }
+        let at = row.first
+        for j in row.run..layout.runs.len() {
+            if at >= row.last { break }
+            let token = layout.runs[j]
+            let end = std.num.min(row.last,token.end)
+            v.span(terminal.sanitize(text[at..end].clone()),ink_style(Ink { tone: token.tone },t))
+            at = end
+        }
+        if at < row.last { v.span(terminal.sanitize(text[at..row.last].clone()),tui.Style { foreground: t.text.foreground }) }
+    }
+}

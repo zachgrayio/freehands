@@ -158,15 +158,7 @@ pub(super) fn digest(
                 "Declare writes in editing (workspace-relative paths only, never the outbox). ",
             );
         }
-        out.push_str(
-            "Shared checkout. Work independently; preserve concurrent changes. Peers already \
-             see reservations and recent edits. Optional plan: \
-             $FREEHANDS_SESSION/outbox.md (1 KiB; no prompts or secrets). Don't negotiate file \
-             ownership. Make narrow edits against current contents. When possible, check \
-             expected text in the write call instead of a separate re-read. Run slow checks separately. \
-             Only if blocked: freehands peer context <id> or freehands peer say --to <id> \
-             'message'. Finish when your task is verified, without polling peers.\n",
-        );
+        out.push_str(include_str!("../agent/request/peers.txt"));
     }
     let fallback = |id: &str| format!("Peer {id}: freehands peer context {id}\n");
     let reserved = plans

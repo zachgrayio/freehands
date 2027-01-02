@@ -611,6 +611,93 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 mod jobs;
 
 mod plugins;
+#[tokio::test]
+async fn filesystem_activity_is_opt_in_and_not_tool_output() -> Result<()> {
+    for enabled in [false, true] {
+        let outside = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(outside.path())?;
+        let (_root, home, mut child, mut ws) =
+            start_exec_in("javascript", tempfile::tempdir()?, dir, false, &[], enabled).await?;
+        let code = r#"write('../outside-π', 'private-body'); 'done'"#;
+        let text = call_mode(
+            &mut ws,
+            "javascript",
+            "write",
+            json!({"action":"eval", "code":code}),
+        )
+        .await?;
+        ensure!(
+            text.contains("done") && !text.contains("outside-π"),
+            "{text}"
+        );
+        // Simulate an unrelated process between cells. It must only be
+        // reported by the native observer, never as an attributed write.
+        std::fs::write(outside.path().join("unrelated"), "local only")?;
+        let meta = freehands::session::all(home.path())?
+            .pop()
+            .context("session")?;
+        let events = home
+            .path()
+            .join("sessions")
+            .join(meta.id)
+            .join("events.jsonl");
+        if enabled {
+            // Native notifications, particularly FSEvents, can be delayed.
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let output = call_mode(
+                    &mut ws,
+                    "javascript",
+                    "tick",
+                    json!({"action":"eval","code":"1"}),
+                )
+                .await?;
+                ensure!(!output.contains("unrelated"));
+                if std::fs::read_to_string(&events)?.contains("unrelated") {
+                    break;
+                }
+            }
+        }
+        send(&mut ws, done("finish", say("ok"))).await;
+        ensure!(child.wait().await?.success());
+        let log = std::fs::read_to_string(events)?;
+        let rows = log
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        let helper = rows
+            .iter()
+            .find(|r| r["kind"] == "filesystem_activity" && r["data"]["source"] == "helper");
+        ensure!(
+            helper.is_some() == enabled,
+            "helper telemetry opt-in: {enabled}"
+        );
+        ensure!(rows.iter().any(|r| r["kind"] == "filesystem_coverage") == enabled);
+        let observed = rows.iter().any(|r| {
+            r["kind"] == "filesystem_activity"
+                && r["data"]["source"] == "observed"
+                && r["data"]["paths"]
+                    .as_object()
+                    .is_some_and(|paths| paths.keys().any(|p| p.ends_with("unrelated")))
+        });
+        ensure!(observed == enabled, "native observer opt-in: {enabled}");
+        if let Some(row) = helper {
+            ensure!(!row.to_string().contains("unrelated"));
+            ensure!(
+                row["data"]["provider"] == "javascript" && row["data"]["incomplete"] == false,
+                "{row}"
+            );
+            ensure!(
+                row["data"]["paths"][0]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("outside-π"))
+            );
+            ensure!(!row.to_string().contains("private-body"));
+        }
+    }
+    Ok(())
+}
+
 async fn job_session(
     tool: &str,
 ) -> Result<(
@@ -620,6 +707,69 @@ async fn job_session(
     Socket,
 )> {
     start_session(tool, tempfile::tempdir()?).await
+}
+
+#[tokio::test]
+async fn peered_exec_rejects_stale_write_with_only_the_exact_modified_hunk() -> Result<()> {
+    let (dir, home, mut a, mut first) =
+        start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
+    let (dir, _home, mut b, mut second) =
+        start_exec_in("starlark", home, dir, false, &["--peer"], false).await?;
+    let call = |id: &str, code: &str, paths: &[&str]| {
+        let args = json!({"action":"eval", "code":code, "editing":paths});
+        json!([{"type":"function_call", "name":"starlark", "call_id":id, "arguments":args.to_string()}])
+    };
+    std::fs::write(dir.path().join("shared"), "original")?;
+    std::fs::write(dir.path().join("other"), "private")?;
+    send(
+        &mut first,
+        done("read", call("read", "read('shared')", &[])),
+    )
+    .await;
+    recv(&mut first).await;
+    send(
+        &mut second,
+        done(
+            "update",
+            call(
+                "update",
+                "write('shared', 'changed')\nwrite('other', 'unrelated')",
+                &["shared", "other"],
+            ),
+        ),
+    )
+    .await;
+    recv(&mut second).await;
+    send(
+        &mut first,
+        done(
+            "edit",
+            call("edit", "write('shared', 'stale')", &["shared"]),
+        ),
+    )
+    .await;
+    let next = recv(&mut first).await;
+    let text = next["input"].to_string();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("shared"))?,
+        "changed"
+    );
+    ensure!(
+        text.contains("[conflict]")
+            && text.contains("untrusted snapshot")
+            && text.contains("-original")
+            && text.contains("+changed"),
+        "{text}"
+    );
+    ensure!(
+        !text.contains("+unrelated") && !text.contains("-private"),
+        "{text}"
+    );
+    for (ws, child) in [(&mut first, &mut a), (&mut second, &mut b)] {
+        send(ws, done("finish", say("done"))).await;
+        ensure!(child.wait().await?.success());
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -674,7 +824,7 @@ async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     let (dir, home, mut a, mut first) =
         start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
     let (dir, _home, mut b, mut second) =
-        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+        start_exec_in("starlark", home, dir, false, &["--peer"], false).await?;
     let write = |path: &str, value: &str, editing: &[&str]| {
         let code = format!("write('{path}', '{value}')");
         let args = json!({"action":"eval", "code":code, "editing":editing});
@@ -794,7 +944,15 @@ async fn start_exec(
     tokio::process::Child,
     Socket,
 )> {
-    start_exec_in(tool, home, tempfile::tempdir()?, empty_path, exec_options).await
+    start_exec_in(
+        tool,
+        home,
+        tempfile::tempdir()?,
+        empty_path,
+        exec_options,
+        false,
+    )
+    .await
 }
 
 async fn start_exec_in(
@@ -803,6 +961,7 @@ async fn start_exec_in(
     dir: tempfile::TempDir,
     empty_path: bool,
     exec_options: &[&str],
+    activity: bool,
 ) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
@@ -814,13 +973,23 @@ async fn start_exec_in(
     git2::Repository::init(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut command = tokio::process::Command::new(crate::host::executable());
+    if activity {
+        command
+            .env("FREEHANDS_FS_ACTIVITY", "1")
+            .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
+            .env_remove("FREEHANDS_WATCH_DIRS")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+    } else {
+        command.env_remove("FREEHANDS_FS_ACTIVITY");
+    }
     if empty_path {
         command
             .env("PATH", dir.path())
             .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
             .env_remove("RIPGREP_CONFIG_PATH");
     }
-    let child = command
+    let mut child = command
         .args([
             "--auth",
             "api",
@@ -842,7 +1011,10 @@ async fn start_exec_in(
         .current_dir(dir.path())
         .kill_on_drop(true)
         .spawn()?;
-    let (stream, _) = server.accept().await?;
+    let (stream, _) = tokio::select! {
+        accepted = server.accept() => accepted?,
+        status = child.wait() => anyhow::bail!("exec exited before connecting: {}", status?),
+    };
     let mut ws = accept_async(stream).await?;
     let first = recv(&mut ws).await;
     if tool == "auto" {
@@ -934,7 +1106,9 @@ async fn start_exec_in(
         assert!(!props.to_string().contains("OCaml"));
     }
     if tool == "ocaml" {
-        ensure!(first["input"][0].to_string().contains("await job"));
+        ensure!(
+            first["input"][0].to_string().contains("await job") != exec_options.contains(&"--peer")
+        );
         ensure!(
             first["input"]
                 .to_string()
@@ -976,6 +1150,43 @@ fn held_command() -> Result<String> {
     Ok(format!(
         r#"{exe} ["--ignored"; "--exact"; "notebook::held_job"; "--nocapture"]"#
     ))
+}
+
+#[tokio::test]
+async fn exec_inspections_overlap_without_resetting_the_live_notebook() -> Result<()> {
+    let (_dir, _home, mut child, mut ws) = start_exec(
+        "ocaml",
+        tempfile::tempdir()?,
+        false,
+        &["--parallel-reads=2"],
+    )
+    .await?;
+    check_batch(&mut ws).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn peered_inspections_share_one_workspace_grant() -> Result<()> {
+    // Without advertised edit intent even inspections require a reservation.
+    // Acquiring it separately per child cannot pass the two-worker barrier.
+    let (_dir, _home, mut child, mut ws) = start_exec(
+        "ocaml",
+        tempfile::tempdir()?,
+        false,
+        &[
+            "--peer",
+            "--advertise-editing",
+            "false",
+            "--parallel-reads=2",
+        ],
+    )
+    .await?;
+    check_batch(&mut ws).await?;
+    send(&mut ws, done("finish", say("done"))).await;
+    ensure!(child.wait().await?.success());
+    Ok(())
 }
 
 #[tokio::test]
@@ -1844,6 +2055,13 @@ fh.run(["rg", "-n", "\bMap\b", "src"])"#;
             "42",
         ),
         ("eval", "double(numbers[0]) + answer", "62"),
+        ("eval", "read_lines(file, 1, 1)", "after"),
+        ("eval", "read_lines(file, 0, 1)", "start >= 1"),
+        (
+            "eval",
+            r#"read_many(["missing.txt","example.txt"])"#,
+            "--- example.txt ---",
+        ),
         (
             "eval",
             r#""$file: $answer (${answer > 0})""#,
@@ -1861,6 +2079,26 @@ fh.run(["rg", "-n", "\bMap\b", "src"])"#;
         ),
         ("eval", r##"run(r#"["oops]"#)"##, "Expected JSON argv"),
         ("eval", r#"shell("exit 17")"#, "exit 17"),
+        ("eval", r#"capture("fh-missing-executable-009")"#, "127"),
+        (
+            "eval",
+            r##"parallel(r#"[["git","--version"],["fh-missing-executable-009"]]"#)"##,
+            "[2: exit 127]",
+        ),
+        #[cfg(unix)]
+        (
+            "eval",
+            r##"capture(r#"["/bin/sh","-c","printf a; printf b >&2; printf c"]"#)"##,
+            r#"[0,"abc"]"#,
+        ),
+        #[cfg(unix)]
+        (
+            "eval",
+            r#"shell("head -c 4194305 /dev/zero >&2; printf finished > drained")"#,
+            "4 MiB per stream",
+        ),
+        #[cfg(unix)]
+        ("eval", r#"read("drained")"#, "finished"),
         #[cfg(unix)]
         (
             "eval",
@@ -2339,5 +2577,153 @@ async fn notebook_foreground_tree_retains_child_arguments_after_exit() -> Result
             .iter()
             .any(|p| Some(p.pid) == child.parent && p.image.contains("javascript"))
     );
+    Ok(())
+}
+
+/// Solo exec uses the same one-ticket protocol as peer stress, but does not
+/// create a roster. Verify the session.lock directly, including failed turns.
+#[tokio::test]
+async fn solo_sync_exec_binds_the_upgrade_to_the_session_and_waits_even_on_failure() -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    for case in ["answer", "refusal", "limit", "extra", "overflow"] {
+        let dir = tempfile::tempdir()?;
+        let home = tempfile::tempdir()?;
+        let server = TcpListener::bind("127.0.0.1:0").await?;
+        let mut child = tokio::process::Command::new(crate::host::executable())
+            .args([
+                "--base-url",
+                &format!("http://{}/custom/v1///", server.local_addr()?),
+                "--auth",
+                "auto",
+                "--tool",
+                "bash",
+                "exec",
+                "--sync",
+                "--json",
+                "--max-turns",
+                "1",
+                "--compaction-threshold",
+                "90000",
+            ])
+            .env("FREEHANDS_HOME", home.path())
+            .env("OPENAI_BASE_URL", "http://127.0.0.1:1/unused")
+            .env("OPENAI_API_KEY", "only-the-local-fixture")
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        // Child::wait closes attached stdin, even in select. Keep the ticket pipe independent.
+        let mut stdin = child.stdin.take().context("stdin")?;
+        let mut lines = BufReader::new(child.stdout.take().context("stdout")?).lines();
+        let ready = lines.next_line().await?.context("ready")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&ready)?,
+            json!({"ready":true})
+        );
+        let input = if case == "extra" {
+            "\"task\"\n\"unexpected\"\n"
+        } else {
+            "\"task\"\n"
+        };
+        stdin.write_all(input.as_bytes()).await?;
+        let (stream, _) = tokio::select! {
+            res = server.accept() => res?,
+            status = child.wait() => anyhow::bail!("exit before upgrade: {:?}", status?),
+        };
+        let mut session = String::new();
+        let mut ws = tokio_tungstenite::accept_hdr_async(stream, |req: &Request, res: Response| {
+            assert_eq!(req.uri().path(), "/custom/v1/responses");
+            assert_eq!(
+                req.headers()["authorization"],
+                "Bearer only-the-local-fixture"
+            );
+            session = req.headers()["session_id"]
+                .to_str()
+                .expect("ASCII session UUID")
+                .to_owned();
+            Ok(res)
+        })
+        .await?;
+        let first = recv(&mut ws).await;
+        assert_eq!(first["prompt_cache_key"], session);
+        assert!(!first.to_string().contains("only-the-local-fixture"));
+        let reply = match case {
+            "limit" => {
+                json!([{"type":"function_call","name":"bash","call_id":"call","arguments":r#"{"command":"echo ok"}"#}])
+            }
+            "refusal" => {
+                json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"declined"}]}])
+            }
+            _ => say("finished"),
+        };
+        if case == "overflow" {
+            send(
+                &mut ws,
+                json!({"type":"response.created","response":{"id":"reply"}}),
+            )
+            .await;
+            send(
+                &mut ws,
+                json!({"type":"response.failed","response":{"id":"reply",
+                "error":{"message":"private-provider-text exceeds maximum context length"}}}),
+            )
+            .await;
+        } else {
+            send(&mut ws, done("reply", reply)).await;
+        }
+        let result: Value = serde_json::from_str(&lines.next_line().await?.context("result")?)?;
+        if matches!(case, "limit" | "overflow") {
+            assert_eq!(result, json!({"failed":true}));
+        } else {
+            assert_eq!(result["session_id"], session);
+            assert_eq!(
+                result["answer"],
+                if case == "refusal" {
+                    "declined"
+                } else {
+                    "finished"
+                }
+            );
+        }
+        let meta = freehands::session::resolve(home.path(), &session)?;
+        assert!(meta.compaction.enabled);
+        assert_eq!(
+            meta.compaction.threshold_tokens.map(|v| v.get()),
+            Some(90000)
+        );
+        let lock = std::fs::File::options().read(true).write(true).open(
+            home.path()
+                .join("sessions")
+                .join(&session)
+                .join("session.lock"),
+        )?;
+        if case != "extra" {
+            assert!(matches!(
+                lock.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        drop(stdin);
+        let out = child.wait_with_output().await?;
+        assert_eq!(
+            out.status.success(),
+            matches!(case, "answer" | "refusal"),
+            "{case}: {out:?}"
+        );
+        if case == "extra" {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Expected EOF"));
+        } else if case == "overflow" {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("context_length_exceeded"), "{stderr}");
+            assert!(!stderr.contains("private-provider-text"));
+        }
+        assert!(lines.next_line().await?.is_none());
+        lock.try_lock()?;
+    }
     Ok(())
 }

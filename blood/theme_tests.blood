@@ -1,0 +1,61 @@
+namespace freehands
+
+test "Blood defaults to phosphor red but respects existing reference theme names" {
+    for json in ["{}", r#"{"theme":2}"#, r#"{"theme":"missing"}"#] {
+        assert configured_theme(std.json.Value.parse(json)?) == "phosphor-red"
+    }
+    for name in theme_names() {
+        assert configured_theme(std.json.Value.parse("{\"theme\":\"$name\"}")?) == name
+        let t = appearance(name, .Truecolor)
+        assert t.base != t.text.foreground && t.base != t.selected && t.base != t.quiet.foreground
+        let indexed = appearance(name, .C256)
+        assert terminal.unpack_color(indexed.base.raw()) is .Palette && indexed.base != indexed.text.foreground
+        assert selection(appearance(name, .Mono), true).reverse
+    }
+    assert appearance("phosphor", .Truecolor).text.foreground == ui.tokens.PackedColor.hex(0x5cff8a)
+}
+
+test "changing theme preserves unrelated settings and refuses unknown colors" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/config.json", r#"{"theme":"phosphor","foo":42}"#)?
+        assert save_theme("/home", "PAPER")? == "paper"
+        assert (try save_theme("/home", "missing")) is .Err
+        let cfg = config("/home")?
+        assert configured_theme(cfg) == "paper" && cfg.get("foo")?.as_u64() == .Some(42)
+    }
+}
+
+test "the shared browser grid paints red on ink including empty cells" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let b = Browser { home: "/home", rows: inventory("/home", .None)? }
+        let app = tui.TestApp.new<Action>(60, 12)
+        app.rt.set_theme(appearance(b.theme, .Truecolor))
+        let _ = app.draw { mut v => draw(mut b, mut v) }
+        let grid = app.rt.grid
+        assert terminal.unpack_fg(terminal.cell(grid, 0, 0).b) == terminal.hex_color(0xff465d)
+        assert terminal.unpack_bg(terminal.cell(grid, 0, 1).b) == terminal.hex_color(0xff465d)
+        assert terminal.unpack_bg(terminal.cell(grid, 59, 11).b) == terminal.hex_color(0x090204)
+    }
+}
+
+test "desktop theme menu previews Light and Dark surfaces, not their inverted accents" {
+    for active in ["light", "dark"] {
+        let c = Chrome { popup: true }
+        let frame = theme_popover(mut c, 800.0, 600.0, active, palette_rgb(active))
+        let dots = 0u64
+        for mark in frame.fills {
+            if mark.radius != 6.0 { continue }
+            let hit = hit_chrome(c, mark.at.x+6.0, mark.at.y+6.0)
+            assert hit is .Some(.Color { .. })
+            if hit is .Some(.Color { key }) {
+                let palette = palette_rgb(key)
+                let surface = key == "light" || key == "dark"
+                assert mark.fill == ui_rgb(if surface { palette[0] } else { palette[5] })
+                dots += 1
+            }
+        }
+        assert dots == theme_names().len()
+    }
+}

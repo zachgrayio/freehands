@@ -17,9 +17,6 @@ struct Global {
     /// Show the estimated session cost beside the chat context meter.
     #[serde(default)]
     show_cost: bool,
-    /// Allow local, in-memory previews of explicitly edited ignored text files. May reveal secrets.
-    #[serde(default, rename = "preview_ignored_edits")]
-    _preview_ignored_edits: bool,
     /// Workspace trust by absolute root path.
     #[serde(rename = "projects")]
     _projects: Option<HashMap<String, Trust>>,
@@ -258,4 +255,11 @@ pub(super) fn fields(data: &Value) -> Vec<Field> {
     let mut rows = Vec::new();
     visit(&mut rows, &[], &SCHEMA, data);
     rows
+}
+
+#[test]
+fn settings_schema_contract() {
+    let shared: Value = serde_json::from_str(include_str!("../../../../../blood/settings.json"))
+        .expect("Blood settings schema");
+    assert_eq!(shared, *SCHEMA, "refresh blood/settings.json from SCHEMA");
 }

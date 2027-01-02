@@ -1,0 +1,287 @@
+/// src/auth/{mod,refresh}.rs. A saved bearer is never a substitute for an
+/// API key on a different origin, or for server-managed conversation state.
+namespace freehands
+
+priv const API_BASE: str = "https://api.openai.com/v1"
+priv const ISSUER: str = "https://auth.openai.com"
+priv const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+
+priv fn private_ipv4(host: str) -> bool {
+    let ip = std.sys.Ipv4Addr.parse(host) ?? return false
+    ip.addr >> 24 == 10 || ip.addr >> 20 == 0xac1 || ip.addr >> 16 == 0xc0a8
+}
+
+priv fn configured_endpoint(home: str, mut o: ExecOptions, file_key: str = "") -> ApiEndpoint needs { std.sys.Env } fails { std.sys.IoError } {
+    if o.memory.is_empty() { o.memory = std.sys.Env.var_non_empty("FREEHANDS_MEMORY") ?? "self" }
+    if !o.custom_continuation && o.continuation && std.sys.Env.var("FREEHANDS_SELF_CONTINUATION") is .Some(value) {
+        o.continuation = boolish(value) ?? fail provider_error("Invalid FREEHANDS_SELF_CONTINUATION")
+        o.custom_continuation = o.continuation
+    }
+    if o.auth.is_empty() { o.auth = std.sys.Env.var_non_empty("OPENAI_AUTH_MODE") ?? "auto" }
+    if o.auth != "api" && o.auth != "auto" && o.auth != "chatgpt" || o.memory != "self" && o.memory != "api" {
+        fail provider_error("Invalid auth or memory mode")
+    }
+    if o.base_url.is_empty() { o.base_url = std.sys.Env.var_non_empty("OPENAI_BASE_URL") ?? API_BASE.clone() }
+    let key = std.sys.Env.var("OPENAI_API_KEY") ?? (if o.allow_private_http { "" } else { file_key.clone() })
+    let e = api_endpoint(o.base_url, key, o.allow_private_http && o.auth == "api")?
+    if o.chatgpt_websocket is .Some(ws) { e.chatgpt_websocket = ws }
+    else if std.sys.Env.var("FREEHANDS_CHATGPT_WEBSOCKET") is .Some(value) {
+        e.chatgpt_websocket = match value {
+            "true" => true
+            "false" => false
+            _ => fail provider_error("Invalid FREEHANDS_CHATGPT_WEBSOCKET")
+        }
+    }
+    e.home = home.clone()
+    e.auth = o.auth.clone()
+    if !e.local && e.base != API_BASE && !o.custom_continuation { o.continuation = false }
+    e
+}
+
+priv fn plan(home: str, endpoint: ApiEndpoint, auth: str, mode: Mode) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let eligible = mode == .Local && endpoint.base == API_BASE
+    if auth == "chatgpt" {
+        if !eligible { fail provider_error("ChatGPT requires memory=self and the default OpenAI endpoint") }
+        return true
+    }
+    if !eligible || auth != "auto" { return false }
+    (std.sys.Fs.stat(child_path(home, "auth.json")) ?? return false).kind == .File
+}
+
+priv fn auth_guard(home: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let path = child_path(home, "auth.lock")
+    let end = http.read_deadline(std.sys.Clock.now(), 30_000)
+    loop {
+        match try acquire(path, .ExclusiveNonBlocking) {
+            .Ok(fd) => return move fd
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                if std.sys.Clock.now() >= end { fail provider_error("Timed out locking login") }
+                std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+            }
+            .Err(err) => fail err
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Login {
+    priv client_id: str
+    priv access_token: str
+    priv refresh_token: str
+    priv expires_at: u64
+}
+
+@derive(std.Json)
+priv struct Token {
+    priv access_token: str
+    priv refresh_token: Option<str> = .None
+    priv expires_in: u64
+    priv id_token: Option<str> = .None
+    priv scope: Option<str> = .None
+}
+
+priv struct Bearer { priv token: str, priv plan: bool, priv rotated: bool = false }
+
+priv fn bearer_id(b: Bearer) -> Option<[u8; 32]> {
+    if b.plan { .Some(std.crypto.sha256(b.token)) } else { .None }
+}
+
+priv fn refresh_reason(status: u16, body: str) -> bool {
+    if status == 401 { return true }
+    if status != 400 { return false }
+    let text = body.trim().lower()
+    if text.is_empty() || text == "null" { return true }
+    for part in ["authentication failed", "authentication required", "unauthorized", "invalid_token", "token_expired",
+        "token expired", "expired token", "invalid token", "invalid access token", "invalid_access_token",
+        "token has expired", "token is expired", "token revoked"] {
+        if text.contains(part) { return true }
+    }
+    false
+}
+
+priv fn encode_form(pairs: Vec<(str, str)>) -> str {
+    let form = ""
+    for (key, value) in pairs {
+        if !form.is_empty() { form.push("&") }
+        std.url.encode_form(mut form, key)
+        form.push("=")
+        std.url.encode_form(mut form, value)
+    }
+    form
+}
+
+/// Only fixed issuer URLs and the validated /models route reach this client.
+/// No automatic redirects or retries, even on a truncated refresh response.
+priv fn auth_http(target: str, headers: str, form: str, limit: u64, end: u64, stop: || -> bool) -> (u16, str) needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let err = provider_error("Authentication request failed")
+    let url = http.parse_url(target) ?? fail err
+    let method: http.Method = if form.is_empty() { .Get } else { .Post }
+    let request = http.format_request_head(method, url, "application/json", headers, form.len(), false) ?? fail err
+    request.push(form)
+    if stop() { fail err }
+    let wire = connect_transport(url, end, .None) ?? fail err
+    defer abort_transport(move wire)
+    write_transport(mut wire, request, end) ?? fail err
+    let reply = read_head(mut wire, end, stop) ?? fail err
+    let status = reply.headers.status
+    let cap = if status >= 200 && status < 300 { limit } else { 64u64 << 10 }
+    let bytes = std.bytes.Bytes.new()
+    while read_reply_body(mut reply, mut wire, mut bytes, cap, end, stop) ?? fail err {}
+    if status < 200 || status >= 300 { return (status, std.text.from_utf8_lossy(bytes.view_of())) }
+    (status, bytes.into_str() ?? fail err)
+}
+
+priv fn oauth_exchange(form: str) -> Token needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let (status, body) = auth_http("$ISSUER/api/accounts/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, http.read_deadline(std.sys.Clock.now(), 30_000), || false)?
+    if status < 200 || status >= 300 { fail provider_error("Token exchange failed: HTTP $status") }
+    token_response(body)?
+}
+
+priv fn token_response(body: str) -> Token fails { std.sys.IoError } {
+    let token = std.json.decode<Token>(body) ?? fail provider_error("Invalid token response")
+    if token.scope is .Some(s) && !s.split_whitespace().contains(PLAN_SCOPE) { fail provider_error("ChatGPT plan usage not granted") }
+    token
+}
+
+priv fn rotate(mut login: Login, t: Token, now: u64) fails { std.sys.IoError } {
+    check_bearer(t.access_token)?
+    if t.access_token.is_empty() { fail provider_error("Missing refreshed access token") }
+    login.access_token = t.access_token.clone()
+    if t.refresh_token is .Some(refresh) && !refresh.is_empty() { login.refresh_token = refresh.clone() }
+    login.expires_at = now.saturating_add(t.expires_in)
+}
+
+priv fn save_login(path: str, login: Login) needs { std.os.Libc } fails { std.sys.IoError } {
+    std.os.save_atomic(path, std.json.encode(login)) ?? fail provider_error("Failed to save login")
+}
+
+priv fn credentials(endpoint: ApiEndpoint, mode: Mode, rejected: Option<[u8; 32]> = .None) -> Bearer needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc,
+} fails { std.sys.IoError } {
+    let home = endpoint.home
+    if !plan(home, endpoint, endpoint.auth, mode)? {
+        if rejected is .Some(_) { fail provider_error("ChatGPT login changed during the request. Retry the turn.") }
+        return Bearer { token: api_key(endpoint)?, plan: false }
+    }
+    saved_credentials(home, rejected, |form: str| try oauth_exchange(form))?
+}
+
+priv fn saved_credentials(home: str, rejected: Option<[u8; 32]>, refresh: |str| -> Result<Token, std.sys.IoError>) -> Bearer needs {
+    std.sys.Clock, std.sys.Fs, std.os.Libc,
+} fails { std.sys.IoError } {
+    // Re-read after taking the cross-process lock: another holder might
+    // already have replaced the rejected bearer. Turn cancellation is
+    // cooperative; the lock covers both exchange and durable publication.
+    let lock = auth_guard(home)?
+    defer release(move lock)
+    let path = child_path(home, "auth.json")
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20) ?? fail provider_error("Run freehands login")
+    let login = std.json.decode<Login>(raw.into_str() ?? fail provider_error("Invalid login")) ?? fail provider_error("Invalid login")
+    let rotate_now = login.expires_at <= now_ms() / 1000 + 300 || rejected is .Some(old) && old == std.crypto.sha256(login.access_token)
+    if rotate_now {
+        let form = encode_form([("grant_type", "refresh_token"), ("client_id", login.client_id.clone()),
+            ("refresh_token", login.refresh_token.clone()), ("resource", API_BASE.clone())])
+        let result = refresh(form)
+        match move result {
+            .Ok(t) => rotate(mut login, t, now_ms() / 1000)?
+            .Err(error) => fail error
+        }
+        save_login(path, login)?
+    }
+    check_bearer(login.access_token)?
+    if login.access_token.is_empty() { fail provider_error("Run freehands login") }
+    Bearer { token: login.access_token, plan: true, rotated: rotate_now }
+}
+
+priv fn visible_models(body: str) -> Vec<str> fails { std.sys.IoError } {
+    let err = provider_error("Invalid model list")
+    let json = std.json.Value.parse(body) ?? fail err
+    let rows = json.get_view("data") ?? json.get_view("models") ?? fail err
+    if !rows.is_array() { fail err }
+    let models: Vec<str> = []
+    for i in 0..rows.len() {
+        let row = rows.at_view(i) ?? continue
+        if row.get_view("visibility") is .Some(v) && v.as_str() != .Some("list") { continue }
+        if row.get_view("id") is .Some(id) && id.as_str() is .Some(s) { models.push(s) }
+        else if row.get_view("slug") is .Some(slug) && slug.as_str() is .Some(s) { models.push(s) }
+        else if row.as_str() is .Some(s) { models.push(s) }
+    }
+    models
+}
+
+priv fn discover_models(endpoint: ApiEndpoint, mode: Mode, stop: || -> bool) -> (Vec<str>, bool) needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc,
+} fails { std.sys.IoError } {
+    let rejected: Option<[u8; 32]> = .None
+    loop {
+        if stop() { fail provider_error("Model discovery canceled") }
+        let bearer = credentials(endpoint, mode, rejected)?
+        let (status, body) = auth_http("${endpoint.base}/models", "Authorization: Bearer ${bearer.token}\r\n", "", 4 << 20, http.read_deadline(std.sys.Clock.now(), 30_000), stop)?
+        if status >= 200 && status < 300 { return (visible_models(body)?, bearer.plan) }
+        if !bearer.plan || rejected is .Some(_) || !refresh_reason(status, body) { fail provider_error("Model discovery failed: HTTP $status") }
+        rejected = bearer_id(bearer)
+    }
+}
+
+priv fn doctor(endpoint: ApiEndpoint, o: ExecOptions) -> u8 needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Stdio,
+} fails { std.sys.IoError } {
+    let mode: Mode = if o.memory == "api" { .Api } else { .Local }
+    let (models, use_plan) = discover_models(endpoint, mode, || false)?
+    let route = if use_plan { "ChatGPT" } else { "API key" }
+    let transport = if use_plan && !endpoint.chatgpt_websocket { "HTTP/2" } else { "WebSocket" }
+    std.sys.Stdio.write_out("${models.len()} models · $route · $transport · ${endpoint.base}\n")?
+    0
+}
+
+priv fn auth_status(endpoint: ApiEndpoint, memory: str) -> str needs { std.sys.Fs } {
+    let mode: Mode = if memory == "api" { .Api } else { .Local }
+    let selected = plan(endpoint.home, endpoint, endpoint.auth, mode) ?? return "unknown"
+    let ok = if selected {
+        (std.sys.Fs.stat(child_path(endpoint.home, "auth.json")) ?? return "unauthenticated").kind == .File
+    } else { !endpoint.token.is_empty() }
+    if ok { "authenticated" } else { "unauthenticated" }
+}
+
+@derive(Show, Eq, Copy)
+priv enum AuthReason { Unauthorized, Credential, BadRequest, Empty }
+
+priv fn auth_reason(reason: AuthReason) -> str {
+    match reason {
+        .Unauthorized => "401_unauthorized"
+        .Credential => "credential_rejected"
+        .BadRequest => "400_bad_request"
+        .Empty => "400_bad_request_empty"
+    }
+}
+
+priv fn auth_code(err: std.json.Value) -> bool {
+    match field(err, "code") {
+        "invalid_api_key" | "invalid_token" | "invalid_access_token" | "token_expired" | "unauthorized" => true
+        _ => false
+    }
+}
+
+/// Only the initial event can prove the create was rejected. Never treat
+/// a token limit, output from the model, or a failed steer as an auth retry.
+priv fn auth_rejection(frame: std.json.Value, incremental: bool) -> Option<AuthReason> {
+    let kind = field(frame, "type")
+    if kind != "error" && kind != "response.failed" || !no_generation(frame) { return .None }
+    if auth_code(frame) || frame.get_view("error") is .Some(e) && auth_code(e) { return .Some(.Credential) }
+    let assigned = !field(frame, "response_id").is_empty()
+    if frame.get_view("response") is .Some(r) {
+        if r.get_view("error") is .Some(err) && auth_code(err) { return .Some(.Credential) }
+        if !field(r, "id").is_empty() { assigned = true }
+    }
+    let status = count(frame, "status") ?? return .None
+    if status == 401 { return .Some(.Unauthorized) }
+    if assigned || incremental || status != 400 { return .None }
+    let msg = rejection_message(frame)
+    if msg.is_empty() && frame.get_view("message") is .None && frame.get_view("error") is .None { return .None }
+    if !refresh_reason(400, msg) { return .None }
+    if msg.trim().is_empty() || msg.trim().lower() == "null" { .Some(.Empty) } else { .Some(.BadRequest) }
+}

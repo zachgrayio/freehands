@@ -1,0 +1,20 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -44,2 +44,2 @@
+ [features]
+-default = ["wgsl", "spirv", "glsl", "dx12", "metal", "vulkan", "gles"]
++default = ["wgsl", "vulkan"]
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -42,3 +42,3 @@
+     #![allow(dead_code)]
+-    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
++    include!("bindings.rs");
+ }
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1182,3 +1182,4 @@
++#define WGPU_NATIVE_HAS_MEMORY_HINTS 1
+ typedef enum WGPUMemoryHints
+ {
+     /** Same as Performance (the wgpu default). */

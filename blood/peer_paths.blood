@@ -1,0 +1,92 @@
+/// Protocol 2 comparison keys, never paths to open. A NUL separator sorts
+/// descendants together before siblings such as foo-bar and foo.rs.
+namespace freehands.peer
+
+@derive(Eq, Copy)
+pub enum Purpose { Declaration, Observation }
+
+@derive(Eq, Copy)
+pub enum Case { Sensitive, Fold }
+
+@derive(Eq)
+pub struct Paths {
+    priv keys: Vec<str> = []
+    priv bytes: u64 = 0
+}
+
+pub fn workspace() -> Paths { Paths { keys: ["."], bytes: 1 } }
+
+priv fn windows_alias(part: str) -> bool {
+    if part.ends_with(" ") || part.ends_with(".") || part.contains(":") { return true }
+    for i in 1..part.len() {
+        if part.byte(i - 1) == '~' && part.byte(i) >= '0' && part.byte(i) <= '9' { return true }
+    }
+    false
+}
+
+/// Inspect each component before processing '..'. A link may be the final
+/// Git entry of a change, never a traversable directory or a declared target.
+priv fn key(root: str, mode: Case, raw: str, purpose: Purpose) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = raw.trim().replace("\\", "/")
+    if name.is_empty() || name.contains("\0") || name.starts_with("/") ||
+        name.len() >= 3 && name.byte(1) == ':' && name.byte(2) == '/' {
+        fail std.sys.io(.Invalid, raw)
+    }
+    let pieces = name.split("/")
+    let parts: Vec<str> = []
+    let path = root.clone()
+    for i in 0..pieces.len() {
+        let part = pieces[i]
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            let _ = parts.pop() ?? fail std.sys.io(.Invalid, raw)
+            path = std.path.parent(path) ?? fail std.sys.io(.Invalid, raw)
+            continue
+        }
+        if std.os.target() is .Windows && windows_alias(part) { fail std.sys.io(.Invalid, raw) }
+        path = std.path.join(path, part)
+        let info: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(path)?) } catch {
+            std.sys.IoError { kind: .NotFound, .. } => .None
+            _ => ?
+        }
+        if info is .Some(s) && s.kind == .Symlink && (purpose != .Observation || i + 1 != pieces.len()) {
+            fail std.sys.io(.Invalid, raw)
+        }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() { return "." }
+    let joined = std.text.join(parts, "\0")
+    if mode == .Fold { joined.lower() } else { joined }
+}
+
+priv fn covers(a: str, b: str) -> bool {
+    a == "." || a == b || b.len() > a.len() && b.byte(a.len()) == 0 && b.starts_with(a)
+}
+
+pub fn paths(root: str, mode: Case, names: Vec<str>, purpose: Purpose) -> Paths needs { std.sys.Fs } fails { std.sys.IoError } {
+    let keys: Vec<str> = []
+    let all = false
+    for name in names {
+        let k = key(root, mode, name, purpose)?
+        if k == "." { all = true }
+        keys.push(k)
+    }
+    if all { return workspace() }
+    keys.sort_by(|x, y| x.cmp(y))
+    keys.dedup_by(|x, y| covers(x, y))
+    let bytes: u64 = 0
+    for k in keys { bytes += k.len() }
+    Paths { keys, bytes }
+}
+
+pub fn overlaps(a: Paths, b: Paths) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.keys.len() && j < b.keys.len() {
+        let x = a.keys[i]
+        let y = b.keys[j]
+        if covers(x, y) || covers(y, x) { return true }
+        if x.cmp(y) is .Less { i += 1 } else { j += 1 }
+    }
+    false
+}

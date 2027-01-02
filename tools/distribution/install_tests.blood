@@ -1,0 +1,63 @@
+namespace distribution
+
+test "installation paths match platform conventions" {
+    let (bundle, bin) = paths("root", false)
+    assert bundle == std.path.join("root", "lib/freehands") && bin == std.path.join("root", "bin")
+    let (flat, entry) = paths("root", true)
+    assert flat == "root" && entry == flat
+}
+
+priv fn scratch() -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.os.temp_dir(std.sys.Env.var_non_empty("TEST_TMPDIR") ?? std.sys.temp_dir(), "install") ?? fail invalid("tmp")
+}
+
+test "failed bundle update keeps the previous host until resources are ready" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = scratch()?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let from = std.path.join(dir, "src")
+        let dest = std.path.join(dir, "dest")
+        let exe = std.path.join(dest, host())
+        let blocker = std.path.join(dest, "code_modes")
+        std.sys.Fs.make_dir_all(std.path.join(from, "code_modes"))?
+        std.sys.Fs.make_dir_all(dest)?
+        std.sys.write_text(exe, "old")?
+        std.sys.write_text(std.path.join(from, host()), "new")?
+        std.sys.write_text(std.path.join(from, "code_modes/bash.toml"), "manifest")?
+        std.sys.write_text(blocker, "not a directory")?
+        assert (try copy_tree(from, dest, host())) is .Err
+        assert std.sys.Fs.read_text(exe)? == "old"
+        std.sys.Fs.remove(blocker)?
+        copy_tree(from, dest, host())?
+        assert std.sys.Fs.read_text(exe)? == "new"
+        assert std.sys.Fs.read_text(std.path.join(blocker, "bash.toml"))? == "manifest"
+    }
+}
+
+test "copy replaces a read-only destination with a writable complete file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = scratch()?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let src = std.path.join(dir, "src")
+        let dst = std.path.join(dir, "dst")
+        std.sys.write_text(src, "new")?
+        std.sys.write_text(dst, "old")?
+        let fd = std.sys.Fs.open(dst, .ReadWrite)?
+        std.sys.set_file_mode(fd, 292) catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+        std.sys.Fs.close(move fd)?
+        copy(src, dst)?
+        assert std.sys.Fs.read_text(dst)? == "new" && (std.sys.Fs.lstat(dst)?.mode & 128) != 0
+    }
+}
+
+test "a relative symlink atomically replaces an existing Unix entrypoint" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = scratch()?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let link = std.path.join(dir, host())
+        std.sys.write_text(link, "old")?
+        entrypoint(dir)?
+        assert std.sys.Fs.read_link(link)? == "../lib/freehands/freehands"
+    }
+}

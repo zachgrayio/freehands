@@ -1,0 +1,101 @@
+/// tests/protocol/notebook.rs::notebook_foreground_tree_retains_child_arguments_after_exit
+/// Run the same V8 worker and lock-gated child. Release it only once a live
+/// sample contains the PID the fixture wrote, independent of command hints.
+namespace freehands
+
+priv fn held_notebook() needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads,
+    std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs,
+} fails { WireError, std.sys.IoError } {
+    let exe = std.sys.Env.var_non_empty("FH_TEST_HOST") ?? fail std.sys.io(.Invalid, "host")
+    let helper = std.sys.Env.var_non_empty("FH_TEST_TREE") ?? fail std.sys.io(.Invalid, "protocol")
+    let js = std.sys.Env.var_non_empty("FH_TEST_JS") ?? fail std.sys.io(.Invalid, "worker")
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "foreground") ?? fail std.sys.io(.Invalid, "directory")
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let hold = acquire(std.path.join(dir, "hold-job"), .Exclusive)?
+    defer std.sys.Fs.close_quiet(move hold)
+    std.sys.write_text(std.path.join(dir, "report-pid"), "")?
+    let short = if std.os.target() is .Windows { "run('cmd.exe',['/C','echo','short-lived-marker'])" } else { "run('echo',['short-lived-marker'])" }
+    let code = "run(${std.json.encode(helper)}, ['--ignored', '--exact', 'notebook::held_job']); $short"
+    let p = Plugin { name: "javascript", command: js, protocol: 1, capabilities: Capabilities {
+        persistent: true, inspect: true, stack: true, pop: true, bindings: true, diagnostics: true, managed_jobs: true } }
+    let jobs = job_pool(.None, std.sys.Env.vars())
+    defer close_jobs(move jobs)
+    let worker = open_interpreter(p, dir, dir, jobs.env, exe)?
+    defer stop_interpreter(move worker)
+    let end = std.sys.Clock.now().saturating_add(120_000_000_000)
+    start_interpreter(p, mut worker, end, { => false })?
+    let cell = Cell { action: .Eval, code, description: "User REPL" }
+    let output = std.path.join(dir, "user.txt")
+    let released = false
+    let finished = false
+    let (result, report) = submit_watched(mut jobs, mut worker, p, dir, dir, cell, output, end, true, { live =>
+        if live.finished { finished = live.report.ram is .Some(_) }
+        if !released && live.report.ram is .Some(_) {
+            let pid = std.sys.Fs.read_text(std.path.join(dir, "held.pid")) ?? ""
+            for row in live.report.members {
+                if row.running && "${row.pid}" == pid {
+                    released = (try std.sys.Fs.lock(hold, .Unlock)) is .Ok(_)
+                    break
+                }
+            }
+        }
+        false
+    })?
+    assert released && finished && result.completed.status == 0
+    assert report.cpu is .Some(_) && report.ram is .Some(_)
+    let markers = 0u64
+    let parent: Option<u32> = .None
+    for member in report.members {
+        assert !member.running
+        if member.command is .Some(cmd) {
+            if cmd.contains("short-lived-marker") { markers += 1 }
+            if cmd.contains("notebook::held_job") { parent = member.parent }
+        }
+    }
+    assert markers == 1
+    let found = false
+    for row in report.members { if parent == .Some(row.pid) && row.image.contains("javascript") { found = true } }
+    assert found
+    let text = std.sys.Fs.read_text(std.path.join(dir, "events.jsonl")) ?? fail WireError.Invalid
+    let event = std.json.Value.parse(text) ?? fail WireError.Invalid
+    assert field(event, "kind") == "resources"
+    let data = event.get_view("data") ?? fail WireError.Invalid
+    assert field(data, "command") == cell.code && field(data, "output_file") == output
+    let members = data.get_view("members") ?? fail WireError.Invalid
+    assert !std.json.encode(members).contains("command") && !std.json.encode(members).contains("held_job")
+}
+
+test "notebook foreground tree retains child arguments after exit" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } {
+        held_notebook()?
+    }
+}
+
+test "Linux notebook supervisor survives replacement of the running host" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let exe = std.sys.Env.var_non_empty("FH_TEST_HOST") ?? fail std.sys.io(.Invalid, "host")
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "reexec") ?? fail std.sys.io(.Invalid, "directory")
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        // Hold the old inode through unlink, then start its real worker trampoline.
+        let cmd = std.sys.command("/bin/sh")
+        cmd.cwd = dir.clone()
+        cmd.args = ["-ec", r#"cp "$1" host; exec 9<host; rm host; exec /proc/self/fd/9 --internal-probe /bin/echo live"#, "test", exe.clone()]
+        let out = std.sys.run_bytes(cmd, 4096)?
+        assert out.status == (.Code { code: 0 }) && out.stdout.to_str()? == "live\n"
+        // Search, peer commands and CLI callbacks use the exported path
+        // inside the worker, where /proc/self would refer to the shell.
+        cmd.args = ["-ec", r#"
+cp "$1" host; exec 9<host; rm host
+mkdir code_modes
+printf 'name="demo"\nprotocol=1\ncommand="/bin/sh"\nargs=["%s/demo"]\n' "$PWD" >code_modes/demo.toml
+printf '"$FREEHANDS_EXE" --version > "%s/marker"\n' "$PWD" > demo
+# The probe exits before the protocol handshake; only test the callback.
+/proc/self/fd/9 --home "$PWD" code_mode check demo 2>/dev/null || :
+grep '^freehands ' marker
+"#, "test", exe]
+        let callback = std.sys.run_bytes(cmd,4096)?
+        assert callback.status == (.Code { code: 0 })
+    }
+}

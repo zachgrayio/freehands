@@ -1,0 +1,306 @@
+/// Window-local session ownership. Never infer a worker identity from a
+/// sidebar index: the catalog can change during a provider probe or a turn.
+namespace freehands
+
+priv linear struct WindowTab {
+    priv id: u64
+    priv rename: Option<(str,str)> = .None
+    priv panel: ChatPanel
+}
+
+priv linear struct WindowDesk {
+    priv defaults: EditorDefaults
+    priv launch: str
+    priv next: u64 = 1
+    priv selected: Option<u64> = .None
+    priv tabs: Vec<WindowTab>
+    priv deletion: Option<std.os.Fd> = .None
+    priv nav: WindowNav
+    priv scan: Option<DeskScan> = .None
+}
+
+priv fn close_desk(move desk: WindowDesk) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let WindowDesk { tabs, deletion, scan, .. } = move desk
+    if move scan is .Some(reader) { close_scan(move reader) }
+    close_pin(move deletion)
+    // Signal every running turn before waiting on the first worker.
+    for tab in tabs.view_linear() {
+        tab.panel.inbox.close()
+        for task in tab.panel.app.editor.busy.view_linear() { task.cancel.close() }
+    }
+    for tab in move tabs { let WindowTab { panel, .. } = move tab; close_panel(move panel) }
+}
+
+priv fn window_entry(tab: WindowTab) -> WindowEntry {
+    let s = tab.panel.app.chat
+    let sid = if s.sid.is_empty() { s.resume.clone() ?? "" } else { s.sid.clone() }
+    let title = ""
+    for lane in tab.panel.app.editor.ready.view_linear() { title = single(lane.record.meta.title) }
+    WindowEntry { sid, title, live: .Some(tab.id), cwd: s.cwd.clone(), busy: s.started is .Some(_) || s.preparing is .Some(_) }
+}
+
+priv fn entry_changed(before: WindowEntry, after: WindowEntry) -> bool {
+    before.sid != after.sid || before.title != after.title || before.cwd != after.cwd || before.busy != after.busy
+}
+
+priv fn desk_index(d: WindowDesk, id: u64) -> Option<u64> {
+    let tabs = d.tabs.view_linear()
+    for i in 0..tabs.len() { if tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn desk_rebuild(mut d: WindowDesk, scan: bool) needs { std.sys.Fs, std.os.Libc } {
+    if scan {
+        match (try scan_catalog(d.defaults.home, d.launch)) {
+            .Ok(c) => d.nav.catalog = c
+            .Err(_) => d.nav.error = "Cannot refresh saved sessions"
+        }
+    }
+    let live: Vec<WindowEntry> = []
+    for tab in d.tabs.view_linear() { live.push(window_entry(tab)) }
+    let previous: Option<WindowAction> = if d.nav.browsing && d.nav.cursor < d.nav.rows.len() { .Some(d.nav.rows[d.nav.cursor].action.clone()) } else { .None }
+    d.nav.rows = catalog_rows(d.nav.catalog, live, d.nav.filter.value, d.nav.leftovers)
+    d.nav.cursor = 0
+    for i in 0..d.nav.rows.len() {
+        let action = d.nav.rows[i].action
+        if previous is .Some(key) && same_destination(key, action) { d.nav.cursor = i; break }
+        if action is .Focus { id } && d.selected == .Some(id) { d.nav.cursor = i }
+        if d.selected is .None && action is .New { cwd } && cwd == d.launch { d.nav.cursor = i }
+    }
+    nav_reveal(mut d.nav)
+}
+
+priv fn park_pictures(mut s: Chat) {
+    park_gallery(mut s.feed.gallery)
+    if s.viewer.take() is .Some(doc) {
+        park_gallery(mut doc.gallery)
+        if doc.picture.take() is .Some(pic) {
+            discard_bitmap(mut pic)
+            doc.picture = .Some(move pic)
+        }
+        s.viewer = .Some(move doc)
+    }
+}
+
+priv fn desk_focus(mut d: WindowDesk, id: u64) needs { std.sys.Fs, std.os.Libc } {
+    if desk_index(d, id) is .None { return }
+    if d.selected is .Some(old) && old != id && desk_index(d, old) is .Some(i) {
+        let tab = d.tabs.swap_remove(i) ?? return
+        let _ = drag_event(mut tab.panel.app.chat, .Focus { gained: false })
+        cancel_pending(mut tab.panel.app.chat.composer, .Focus { gained: false })
+        park_pictures(mut tab.panel.app.chat)
+        tab.panel.app.chat.feed.compressor = lz4.CompressScratch.new()
+        d.tabs.push_linear(move tab)
+    }
+    d.selected = .Some(id)
+    d.nav.filter.set("")
+    d.nav.editing_filter = false
+    d.nav.browsing = false
+    d.nav.error = ""
+    desk_rebuild(mut d, false)
+}
+
+priv fn desk_stop(mut d: WindowDesk, id: u64) needs { std.os.Libc, rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let i = desk_index(d, id) ?? return
+    let tab = d.tabs.swap_remove(i) ?? return
+    if !tab.panel.app.chat.startup_error.is_empty() { d.nav.error = single(tab.panel.app.chat.startup_error) }
+    let WindowTab { panel, .. } = move tab
+    close_panel(move panel)
+    if d.selected == .Some(id) {
+        d.selected = .None
+        d.nav.browsing = true
+    }
+    desk_rebuild(mut d, true)
+}
+
+priv fn desk_open(mut d: WindowDesk, cwd: str, resume: Option<Meta>, picker: bool, fork: bool, initial: bool,
+    window: ui.WindowWaker) needs { ui.WindowWakeSys, terminal.TermWakeSys, std.sys.Threads, std.sys.Clock, std.sys.Process,
+    std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native, std.sys.Random,
+} fails { std.sys.IoError } {
+    if !fork && resume is .Some(saved) {
+        let found: Option<u64> = .None
+        for tab in d.tabs.view_linear() { if window_entry(tab).sid == saved.id { found = .Some(tab.id); break } }
+        if found is .Some(id) { desk_focus(mut d, id); return }
+    }
+    if !absolute_dir(cwd) || std.sys.Fs.stat(cwd)?.kind != .Dir { fail provider_error("Workspace unavailable: $cwd") }
+    let defaults = d.defaults.clone()
+    defaults.cfg = config(defaults.home)?
+    if !initial { defaults.options.prompt = ""; defaults.options.checkout = .None }
+    let opts = defaults.options.clone()
+    let mode: Mode = if resume is .Some(row) { row.mode } else if opts.memory == "api" { .Api } else { .Local }
+    if !plan(defaults.home, defaults.endpoint, opts.auth, mode)? { let _ = api_key(defaults.endpoint)? }
+    if resume is .Some(row) && opts.tool.is_empty() && opts.providers is .None && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None && std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .None {
+        opts.tool = row.code_mode.clone() ?? ""
+    }
+    defaults.modes = route(opts, defaults.cfg, registry(defaults.home)?)?
+    defaults.modes.peered = opts.peer
+    let target: Option<Meta> = if fork && resume is .Some(row) { .Some(fork_session(defaults.home, row)?) } else { resume.clone() }
+    let panel = start_panel(move defaults, cwd, target, picker, fork, .Desktop(window))?
+    errdefer close_panel(move panel)
+    prepare_panel(mut panel)?
+    let id = d.next
+    d.next += 1
+    d.tabs.push_linear(WindowTab { id, panel: move panel })
+    desk_focus(mut d, id)
+}
+
+priv fn desk_drain(mut d: WindowDesk) -> (bool, bool) needs { ui.WindowHost, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads,
+    std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let dirty = false
+    if d.scan is .Some(reader) && reader.result.try_recv() is .Ok(catalog) {
+        receive_processes(mut d.nav.processes,1,move catalog)
+        if move d.scan.take() is .Some(done) { close_scan(move done) }
+        dirty = true
+    }
+    let more = false
+    let refresh = false
+    let scan = false
+    let changed_theme: Option<str> = .None
+    let stopped: Vec<u64> = []
+    // Each tab gets the same bounded quota, including non-selected tabs.
+    for i in 0..d.tabs.len_linear() {
+        let tab = d.tabs.swap_remove(i) ?? break
+        let before = window_entry(tab)
+        let previous_theme = tab.panel.app.chat.theme.clone()
+        let background_image = false
+        for n in 0..128 {
+            let msg = match tab.panel.inbox.try_recv() { .Ok(value) => value, .Err(_) => break }
+            if n == 127 { more = true }
+            if d.selected != .Some(tab.id) && msg is .Picture { .. } { background_image = true }
+            match chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, move msg) {
+                .Quit => { stopped.push(tab.id); dirty = true; break }
+                .Redraw => { if d.selected == .Some(tab.id) { dirty = true } }
+                .None => ()
+            }
+        }
+        if background_image { park_pictures(mut tab.panel.app.chat) }
+        if tab.rename is .Some(_) && tab.panel.app.editor.ready.len_linear() > 0 {
+            if (try apply_tab_rename(mut tab)) is .Err(err) { d.nav.error = single(err.path) }
+            scan = true
+            refresh = true
+        }
+        if tab.panel.app.chat.theme != previous_theme { changed_theme = .Some(tab.panel.app.chat.theme.clone()) }
+        let after = window_entry(tab)
+        if entry_changed(before, after) { refresh = true }
+        if before.sid != after.sid || before.cwd != after.cwd || before.busy && !after.busy { scan = true }
+        d.tabs.push_linear(move tab)
+        d.tabs.swap(i, d.tabs.len_linear() - 1)
+    }
+    if changed_theme is .Some(name) { desk_theme(mut d, name); dirty = true }
+    for id in stopped { desk_stop(mut d, id) }
+    if refresh { desk_rebuild(mut d, scan); dirty = true }
+    (dirty, more)
+}
+
+/// A review is for one saved conversation in one folder, not an ID prefix.
+priv fn reviewed_session(home: str, target: WindowEntry) -> Meta needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = std.Uuid.parse(target.sid) ?? fail provider_error("Session unavailable")
+    let m = metadata(child_path(home, "sessions"), id.text()) ?? fail provider_error("Session no longer available")
+    if m.cwd != target.cwd || m.id != target.sid { fail provider_error("Session moved; select it again") }
+    m
+}
+
+priv fn apply_tab_rename(mut tab: WindowTab) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let (sid, title) = tab.rename.take() ?? return
+    let app = tab.panel.app
+    if app.editor.ready.len_linear() != 1 || app.editor.ready.view_linear()[0].record.meta.id != sid {
+        fail provider_error("Session changed; select it again")
+    }
+    set_chat_option(mut tab.panel.app.editor, mut tab.panel.app.chat, "rename", title)?
+}
+
+priv fn edit_window_session(mut d: WindowDesk, target: WindowEntry, op: WindowOp, value: str) needs {
+    std.os.Libc, rustls.Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Env,
+} fails { std.sys.IoError } {
+    if target.elsewhere { fail provider_error("End the session in its other window first") }
+    let home = d.defaults.home.clone()
+    if target.live is .Some(id) {
+        let i = desk_index(d, id) ?? fail provider_error("Session closed")
+        let actual = window_entry(d.tabs.view_linear()[i])
+        if actual.sid != target.sid || actual.cwd != target.cwd { fail provider_error("Session changed; select it again") }
+        if op == .Stop { desk_stop(mut d, id); return }
+    }
+    let row = reviewed_session(home, target)?
+    if op == .Rename {
+        if value.trim().is_empty() { fail provider_error("Expected a title") }
+        if target.live is .Some(id) && desk_index(d, id) is .Some(i) {
+            let tab = d.tabs.swap_remove(i) ?? fail provider_error("Session closed")
+            defer d.tabs.push_linear(move tab)
+            tab.rename = .Some((target.sid.clone(), value.trim()))
+            if tab.panel.app.editor.ready.len_linear() > 0 { apply_tab_rename(mut tab)? }
+        } else { rename_session(home, row, value)? }
+    } else if op == .Delete {
+        // Only move the directory once the worker has joined and dropped
+        // its session lock. remove_session reacquires and revalidates it.
+        if target.live is .Some(id) { desk_stop(mut d, id) }
+        remove_session(home, row, std.Uuid.v4() ?? fail provider_error("Trash UUID"), false)?
+        // Trash succeeds independently. Offer a second, default-No review
+        // only for an empty managed checkout; never infer consent to remove it.
+        if (try checkout_layout(target.cwd)) is .Ok(layout) && !under_root(layout.current, d.launch) && registered_folder(layout.current, home) {
+            let _ = try review_window_cleanup(mut d, layout.current, .RemoveTree)
+        }
+    }
+}
+
+/// The setting belongs to the window, not the selected session. Preserve
+/// unrelated config drafts: saving one must still recheck the old version.
+priv fn desk_theme(mut d: WindowDesk, name: str) {
+    d.defaults.cfg = replace_key(d.defaults.cfg, "theme", .Some(.Str { value: name.clone() }))
+    for i in 0..d.tabs.len_linear() {
+        let tab = d.tabs.swap_remove(i) ?? break
+        tab.panel.app.chat.theme = name.clone()
+        d.tabs.push_linear(move tab)
+        d.tabs.swap(i, d.tabs.len_linear() - 1)
+    }
+}
+
+/// The empty chooser has no ChatPanel or agent. A single-shot request uses
+/// the same catalog decoder as PageReader and wakes the window after send.
+priv linear struct DeskScan {
+    priv thread: std.sys.Thread<()>
+    priv result: std.sync.Channel<ProcessCatalog>
+}
+priv linear struct ScanRequest {
+    priv home: str
+    priv old: ProcessCatalog
+    priv reply: std.sync.Sink<ProcessCatalog>
+    priv window: ui.WindowWaker
+}
+
+priv fn scan_desk(move task: ScanRequest) needs { std.sys.Fs, ui.WindowWakeSys } {
+    let ScanRequest { home, old, reply, window } = move task
+    defer std.sync.Sink.release(move reply)
+    if reply.send(process_catalog(home,move old)) is .Ok { let _ = window.wake() }
+}
+
+priv fn close_scan(move req: DeskScan) {
+    let DeskScan { thread, result } = move req
+    result.close()
+    std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move result)
+}
+
+priv fn start_desk_scan(mut d: WindowDesk, window: ui.WindowWaker) needs { std.sys.Fs, std.sys.Threads, ui.WindowWakeSys } {
+    d.nav.processes.open = true
+    d.nav.browsing = false
+    if d.scan is .Some(_) { return }
+    let result = std.sync.Channel.new<ProcessCatalog>(1)
+    let task = ScanRequest { home: d.defaults.home.clone(), window, reply: result.sink(),
+        old: std.mem.replace(mut d.nav.processes.catalog,ProcessCatalog {}) }
+    match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, scan_desk) {
+        .Ok(thread) => {
+            d.nav.processes.loading = .Some(1)
+            let req = DeskScan { thread: move thread, result: move result }
+            if move std.mem.replace(mut d.scan,.Some(move req)) is .Some(old) { close_scan(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let ScanRequest { reply,old,.. } = move arg
+            std.sync.Sink.release(move reply)
+            std.sync.Channel.release(move result)
+            d.nav.processes.catalog = move old
+            d.nav.processes.catalog.error = "Cannot load sessions"
+        }
+    }
+}

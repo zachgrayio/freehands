@@ -21,7 +21,7 @@ pub struct PeerView {
     pub departures: Vec<(String, String)>,
 }
 /// Public state of a live participant.
-#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[allow(clippy::exhaustive_structs)] // Public DTOs are also constructed by external UI clients.
 pub struct Peer {
     /// Session UUID.

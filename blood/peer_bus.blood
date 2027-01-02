@@ -1,0 +1,195 @@
+/// src/peer/bus.rs. Protocol 2 embeds rkyv 0.8's little-endian 32-bit archive.
+/// The 192-byte Envelope is last, aligned to 8; owned strings and vectors are
+/// serialized depth-first before it. Offsets are relative to the field, not
+/// the envelope. Never cast a transport buffer to a native pointer.
+namespace freehands.peer
+
+priv const HEADER: u64 = 16
+priv const ROOT: u64 = 192
+priv const VARIANT: u64 = 56
+priv const LIMIT: u64 = 65536
+priv const PROTOCOL: u16 = 2
+
+@derive(Eq, Show, Copy)
+priv enum WireError { Size, Header, Workspace, Routing, Invalid, Privacy }
+
+@derive(Eq)
+priv struct Snapshot {
+    priv title: str = ""
+    priv phase: str = ""
+    priv task: str = ""
+    priv outbox_md: Option<str> = .None
+    priv edited: Vec<str> = []
+    priv share_transcript: bool = false
+}
+
+@derive(Eq)
+priv enum Message {
+    Hello { join: std.Uuid, reply_to: Option<std.Uuid>, epoch: u64, generation: u64, snapshot: Snapshot }
+    Status { snapshot: Snapshot }
+    Edited { epoch: u64, generation: u64, files: Vec<str>, before: str, after: str, summary: str }
+    Note { to: Option<std.Uuid>, text: str }
+    Bye { reason: Option<str> }
+    Relay { request: std.Uuid, target: std.Uuid, to: Option<std.Uuid>, text: str }
+    ContextReq { request: std.Uuid, target: std.Uuid, include_recent: bool }
+    ContextRes { request: std.Uuid, target: std.Uuid, epoch: u64, generation: u64, latest_seq: u64, snapshot: Snapshot,
+        active_paths: Vec<str>, notes: Vec<str>, excerpts: Vec<str> }
+}
+
+@derive(Eq)
+priv struct Envelope {
+    priv workspace: std.Uuid
+    priv session: std.Uuid
+    priv instance: std.Uuid
+    priv seq: u64
+    priv kind: Message
+}
+
+priv fn put_id(mut b: std.bytes.Bytes, at: u64, id: std.Uuid) {
+    b.put_u64_be(at, id.hi)
+    b.put_u64_be(at + 8, id.lo)
+}
+
+priv fn get_id(b: [u8], at: u64) -> std.Uuid {
+    std.Uuid { hi: std.bytes.load_u64_be(b, at), lo: std.bytes.load_u64_be(b, at + 8) }
+}
+
+priv fn put_optional_id(mut b: std.bytes.Bytes, at: u64, id: Option<std.Uuid>) {
+    if id is .Some(value) { b.set(at, 1); put_id(mut b, at + 1, value) }
+}
+
+priv fn flag(b: [u8], at: u64) -> bool fails { WireError } {
+    if b[at] > 1 { fail WireError.Invalid }
+    b[at] != 0
+}
+
+priv fn optional_id(b: [u8], at: u64) -> Option<std.Uuid> fails { WireError } {
+    if flag(b, at)? { .Some(get_id(b, at + 1)) } else { .None }
+}
+
+priv fn snapshot_field(mut w: rkyv.Writer, at: u64, s: Snapshot) fails { WireError } {
+    rkyv.text_field(mut w, at, s.title) ?? fail WireError.Size
+    rkyv.text_field(mut w, at + 8, s.phase) ?? fail WireError.Size
+    rkyv.text_field(mut w, at + 16, s.task) ?? fail WireError.Size
+    rkyv.optional_text_field(mut w, at + 24, s.outbox_md) ?? fail WireError.Size
+    rkyv.list_field(mut w, at + 36, s.edited) ?? fail WireError.Size
+    if s.share_transcript { w.body.set(at + 44, 1) }
+}
+
+priv fn put_rpc(mut w: rkyv.Writer, tag: u8, request: std.Uuid, target: std.Uuid) {
+    w.body.set(VARIANT, tag)
+    put_id(mut w.body, VARIANT + 1, request)
+    put_id(mut w.body, VARIANT + 17, target)
+}
+
+priv fn encode(e: Envelope) -> std.bytes.Bytes fails { WireError } {
+    let w = rkyv.writer(ROOT, 8, LIMIT, HEADER) ?? fail WireError.Size
+    match e.kind {
+        .Hello { join, reply_to, epoch, generation, snapshot } => {
+            put_id(mut w.body, VARIANT + 1, join)
+            put_optional_id(mut w.body, VARIANT + 17, reply_to)
+            w.body.put_u64_le(VARIANT + 40, epoch)
+            w.body.put_u64_le(VARIANT + 48, generation)
+            snapshot_field(mut w, VARIANT + 56, snapshot)?
+        }
+        .Status { snapshot } => { w.body.set(VARIANT, 1); snapshot_field(mut w, VARIANT + 4, snapshot)? }
+        .Edited { epoch, generation, files, before, after, summary } => {
+            w.body.set(VARIANT, 2)
+            w.body.put_u64_le(VARIANT + 8, epoch)
+            w.body.put_u64_le(VARIANT + 16, generation)
+            rkyv.list_field(mut w, VARIANT + 24, files) ?? fail WireError.Size
+            rkyv.text_field(mut w, VARIANT + 32, before) ?? fail WireError.Size
+            rkyv.text_field(mut w, VARIANT + 40, after) ?? fail WireError.Size
+            rkyv.text_field(mut w, VARIANT + 48, summary) ?? fail WireError.Size
+        }
+        .Note { to, text } => { w.body.set(VARIANT, 3); put_optional_id(mut w.body, VARIANT + 1, to); rkyv.text_field(mut w, VARIANT + 20, text) ?? fail WireError.Size }
+        .Bye { reason } => { w.body.set(VARIANT, 4); rkyv.optional_text_field(mut w, VARIANT + 4, reason) ?? fail WireError.Size }
+        .Relay { request, target, to, text } => {
+            put_rpc(mut w, 5, request, target)
+            put_optional_id(mut w.body, VARIANT + 33, to)
+            rkyv.text_field(mut w, VARIANT + 52, text) ?? fail WireError.Size
+        }
+        .ContextReq { request, target, include_recent } => {
+            put_rpc(mut w, 6, request, target)
+            if include_recent { w.body.set(VARIANT + 33, 1) }
+        }
+        .ContextRes { request, target, epoch, generation, latest_seq, snapshot, active_paths, notes, excerpts } => {
+            put_rpc(mut w, 7, request, target)
+            w.body.put_u64_le(VARIANT + 40, epoch)
+            w.body.put_u64_le(VARIANT + 48, generation)
+            w.body.put_u64_le(VARIANT + 56, latest_seq)
+            snapshot_field(mut w, VARIANT + 64, snapshot)?
+            rkyv.list_field(mut w, VARIANT + 112, active_paths) ?? fail WireError.Size
+            rkyv.list_field(mut w, VARIANT + 120, notes) ?? fail WireError.Size
+            rkyv.list_field(mut w, VARIANT + 128, excerpts) ?? fail WireError.Size
+        }
+    }
+    put_id(mut w.body, 0, e.workspace)
+    put_id(mut w.body, 16, e.session)
+    put_id(mut w.body, 32, e.instance)
+    w.body.put_u64_le(48, e.seq)
+    let data = rkyv.finish(move w) ?? fail WireError.Size
+    data.copy_from_str(0, "FHIO", 0, 4)
+    data.put_u16_le(4, PROTOCOL)
+    let size = data.len() - HEADER
+    data.put_u32_le(8, size.to_u32())
+    data
+}
+
+priv fn read_snapshot(b: [u8], at: u64, mut cursor: u64) -> Snapshot fails { WireError } {
+    let title = rkyv.read_text(b, at, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+    let phase = rkyv.read_text(b, at + 8, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+    let task = rkyv.read_text(b, at + 16, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+    let outbox_md = rkyv.read_optional(b, at + 24, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+    if outbox_md is .Some(note) && note.len() > 1024 { fail WireError.Privacy }
+    let edited = rkyv.read_list(b, at + 36, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+    Snapshot { title, phase, task, outbox_md, edited, share_transcript: flag(b, at + 44)? }
+}
+
+priv fn receive(b: [u8], workspace: std.Uuid, recipient: std.Uuid, rpc: bool) -> Envelope fails { WireError } {
+    if b.len < HEADER + ROOT || b.len > LIMIT || b.len % 8 != 0 { fail WireError.Size }
+    if !std.bytes.eq(b[0..4], b"FHIO") || std.bytes.load_u32_le(b, 4) != PROTOCOL.to_u32() ||
+        std.bytes.load_u32_le(b, 8).to_u64() != b.len - HEADER || std.bytes.load_u32_le(b, 12) != 0 { fail WireError.Header }
+    let root = b.len - ROOT
+    if get_id(b, root) != workspace { fail WireError.Workspace }
+    let at = root + VARIANT
+    let tag = b[at]
+    if tag > 7 { fail WireError.Invalid }
+    if (tag >= 5) != rpc || rpc && get_id(b, at + 17) != recipient { fail WireError.Routing }
+    let cursor = HEADER
+    let kind: Message = match tag {
+        0 => .Hello { join: get_id(b, at + 1), reply_to: optional_id(b, at + 17)?, epoch: std.bytes.load_u64_le(b, at + 40),
+            generation: std.bytes.load_u64_le(b, at + 48), snapshot: read_snapshot(b, at + 56, mut cursor)? }
+        1 => .Status { snapshot: read_snapshot(b, at + 4, mut cursor)? }
+        2 => {
+            let files = rkyv.read_list(b, at + 24, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+            let before = rkyv.read_text(b, at + 32, mut cursor, root) ?? fail WireError.Invalid
+            let after = rkyv.read_text(b, at + 40, mut cursor, root) ?? fail WireError.Invalid
+            let summary = rkyv.read_text(b, at + 48, mut cursor, root) ?? fail WireError.Invalid
+            .Edited { epoch: std.bytes.load_u64_le(b, at + 8), generation: std.bytes.load_u64_le(b, at + 16), files, before, after, summary }
+        }
+        3 => {
+            let text = rkyv.read_text(b, at + 20, mut cursor, root) ?? fail WireError.Invalid
+            if text.is_empty() || text.len() > 1024 { fail WireError.Invalid }
+            .Note { to: optional_id(b, at + 1)?, text }
+        }
+        4 => .Bye { reason: rkyv.read_optional(b, at + 4, mut cursor, b.len - ROOT) ?? fail WireError.Invalid }
+        5 => .Relay { request: get_id(b, at + 1), target: recipient, to: optional_id(b, at + 33)?, text: rkyv.read_text(b, at + 52, mut cursor, root) ?? fail WireError.Invalid }
+        6 => .ContextReq { request: get_id(b, at + 1), target: recipient, include_recent: flag(b, at + 33)? }
+        7 => {
+            let snapshot = read_snapshot(b, at + 64, mut cursor)?
+            let active_paths = rkyv.read_list(b, at + 112, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+            let notes = rkyv.read_list(b, at + 120, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+            let excerpts = rkyv.read_list(b, at + 128, mut cursor, b.len - ROOT) ?? fail WireError.Invalid
+            let size: u64 = 0
+            for text in excerpts { size += text.len() }
+            if size > 8192 { fail WireError.Privacy }
+            .ContextRes { request: get_id(b, at + 1), target: recipient, epoch: std.bytes.load_u64_le(b, at + 40),
+                generation: std.bytes.load_u64_le(b, at + 48), latest_seq: std.bytes.load_u64_le(b, at + 56),
+                snapshot, active_paths, notes, excerpts }
+        }
+        _ => fail WireError.Invalid
+    }
+    if !rkyv.complete(cursor, root, 8) { fail WireError.Invalid }
+    Envelope { workspace, session: get_id(b, root + 16), instance: get_id(b, root + 32), seq: std.bytes.load_u64_le(b, root + 48), kind }
+}

@@ -1,0 +1,43 @@
+# Only the upstream C ABI, with the Rust host's exact service types and crate
+# graph. Blood calls it directly; no cbindgen executable or Rust host shim.
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_proc_macro.bzl", "rust_proc_macro")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
+
+
+rust_proc_macro(
+    name = "iceoryx2_ffi_macros",
+    srcs = ["//ffi-macros:srcs"],
+    crate_root = "//ffi-macros:src/lib.rs",
+    edition = "2024",
+    deps = [
+        "@crates//iceoryx2-bb-elementary-traits-0.10.999",
+        "@crates//proc-macro2-1.0.107",
+        "@crates//quote-1.0.47",
+        "@crates//syn-2.0.119",
+    ],
+)
+
+rust_library(
+    name = "iceoryx2_ffi_service_types",
+    srcs = ["//service-types:srcs"],
+    crate_root = "//service-types:src/lib.rs",
+    crate_features = ["std"],
+    edition = "2024",
+    deps = ["@crates//iceoryx2-0.10.999"],
+)
+
+rust_static_library(
+    name = "iceoryx2_ffi_c",
+    srcs = ["//c:srcs"],
+    crate_root = "//c:src/lib.rs",
+    crate_features = ["std"],
+    edition = "2024",
+    proc_macro_deps = [":iceoryx2_ffi_macros", "@crates//iceoryx2-bb-derive-macros-0.10.999"],
+    deps = [":iceoryx2_ffi_service_types"] + ["@crates//iceoryx2%s-0.10.999" % suffix for suffix in [
+        "", "-bb-concurrency", "-bb-container", "-bb-elementary", "-bb-elementary-traits",
+        "-bb-flatbuffers", "-bb-lock-free", "-bb-loggers", "-bb-posix", "-bb-print",
+        "-bb-system-types", "-cal", "-log", "-pal-posix",
+    ]],
+    visibility = ["@//blood:__pkg__"],
+)

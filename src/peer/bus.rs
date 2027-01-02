@@ -260,3 +260,88 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[test]
+fn protocol_two_archive_vectors() -> Result<()> {
+    let mut frames = include_str!("archive.hex").lines();
+    let snapshot = Snapshot {
+        title: "Long session title".into(),
+        phase: "editing".into(),
+        task: "abcdefgh".into(),
+        outbox_md: Some("🌱 Plan".into()),
+        edited: vec!["a".into(), "src/main.blood".into()],
+        share_transcript: true,
+    };
+    let id = [4; 16];
+    let target = [5; 16];
+    for kind in [
+        Message::Hello {
+            join: id,
+            reply_to: Some(target),
+            epoch: 1,
+            generation: 2,
+            snapshot: snapshot.clone(),
+        },
+        Message::Status(snapshot.clone()),
+        Message::Edited {
+            epoch: 1,
+            generation: 2,
+            files: vec!["src/lib.rs".into(), "b".into()],
+            before: "before".into(),
+            after: "after".into(),
+            summary: "new content".into(),
+        },
+        Message::Note {
+            to: Some(target),
+            text: "hello".into(),
+        },
+        Message::Bye {
+            reason: Some("leaving".into()),
+        },
+        Message::Relay {
+            request: id,
+            target,
+            to: None,
+            text: "a".repeat(80),
+        },
+        Message::ContextReq {
+            request: id,
+            target,
+            include_recent: true,
+        },
+        Message::ContextRes {
+            request: id,
+            target,
+            epoch: 1,
+            generation: 2,
+            latest_seq: 3,
+            snapshot,
+            active_paths: vec!["a".into()],
+            notes: vec!["before after".into()],
+            excerpts: vec!["use this path".into(), "text".into()],
+        },
+        Message::Status(Snapshot::default()),
+    ] {
+        let rpc = matches!(
+            kind,
+            Message::ContextReq { .. } | Message::ContextRes { .. } | Message::Relay { .. }
+        );
+        let bytes = encode(&Envelope {
+            workspace: [1; 16],
+            session: [2; 16],
+            instance: [3; 16],
+            seq: 17,
+            kind,
+        })?;
+        receive(&bytes, [1; 16], target, rpc)?;
+        use std::fmt::Write;
+        let mut encoded = String::new();
+        for b in bytes.iter() {
+            write!(encoded, "{b:02x}")?;
+        }
+        assert_eq!(frames.next(), Some(encoded.as_str()));
+    }
+    assert!(frames.next().is_none());
+    Ok(())
+}

@@ -1,0 +1,183 @@
+/// src/bin/freehands/ui/chat/feed/viewer.rs. Private viewport; chat continues
+/// to receive updates while it is hidden. Only the pending page ID may finish.
+namespace freehands
+
+priv struct DocumentView {
+    priv gallery: Gallery = Gallery {}
+    priv id: u64
+    priv name: str
+    priv picture: Option<Picture> = .None
+    // A new crop is still the same document (and resident texture).
+    priv decode: Option<u64> = .None
+    priv body: Body = Body {}
+    priv loading: bool = true
+    priv width: u64 = 0
+    priv top: u64 = 0
+    priv page: u64 = 0
+    priv rows: Vec<str> = []
+    priv styles: Vec<StyledRow> = []
+}
+
+priv fn show_document(mut s: Chat, id: u64, move body: Option<Body>) {
+    let doc = s.viewer.take() ?? return
+    if doc.id == id && doc.loading {
+        doc.loading = false
+        doc.body = move body ?? Body { text: "Cannot preview file. Choose a UTF-8 file up to 1 MiB in this workspace." }
+        if (try doc.name.rfind("/")).ok() is .Some(i) { doc.gallery.base = doc.name[0..i].clone() }
+        bind_media(mut doc.gallery, mut doc.body, 0)
+    }
+    s.viewer = .Some(move doc)
+}
+
+priv fn show_picture(mut s: Chat, id: u64, move bitmap: Option<image.Image>, move encoded: Vec<u8>) {
+    let doc = s.viewer.take() ?? return
+    if doc.id == id && doc.loading || doc.decode == .Some(id) {
+        doc.loading = false
+        doc.decode = .None
+        match move bitmap {
+            .Some(img) => {
+                if doc.picture.take() is .Some(p) {
+                    // A pan/zoom may have changed while the reader decoded.
+                    p.source = move img
+                    p.encoded = move encoded
+                    doc.picture = .Some(move p)
+                } else { doc.picture = .Some(Picture { source: move img, encoded: move encoded }) }
+            }
+            .None => { doc.picture = .None; doc.body = Body { text: "Cannot preview image." } }
+        }
+    }
+    s.viewer = .Some(move doc)
+}
+
+priv fn document_layout(mut doc: DocumentView, width: u64, height: u64) {
+    doc.page = height.saturating_sub(2)
+    if doc.loading { return }
+    let cols = std.num.max(1u64, width.saturating_sub(4))
+    if cols != doc.width {
+        doc.width = cols
+        doc.rows.clear()
+        doc.styles.clear()
+        doc.gallery.areas.clear()
+        wrap_media(doc.body, cols, mut doc.rows, mut doc.styles, "", 0, mut doc.gallery)
+    }
+    doc.top = std.num.min(doc.top, doc.rows.len().saturating_sub(doc.page))
+}
+
+priv fn draw_document(mut e: Dispatcher, mut doc: DocumentView, root: str, t: tui.Theme, mut v: tui.View<TurnEvent>, metrics: Option<tui.gpu.Options>) needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    if doc.picture.take() is .Some(img) {
+        let p = img
+        paint_picture(mut p, doc.name, t, mut v, metrics)
+        doc.picture = .Some(move p)
+        return
+    }
+    doc.gallery.left = 2
+    if gallery_layout(mut doc.gallery, root, v.width().to_u64(), metrics) { doc.width = 0 }
+    document_layout(mut doc, v.width().to_u64(), v.height().to_u64())
+    request_images(mut e, mut doc.gallery, doc.top, doc.top+doc.page, 1)
+    v.col(width: .Fill, height: .Fill, background: t.base, clip: true) { mut v =>
+        v.text_untrusted(" ${doc.name}", width: .Fill, foreground: t.accent.foreground, background: t.raised, bold: true)
+        v.col(width: .Fill,height: .Fill,clip: true,padding: tui.Insets { left: 2,right: 2 }) { mut v =>
+            let k = visible_style(doc.styles,doc.top)
+            for i in doc.top..doc.top+doc.page {
+                while k < doc.styles.len() && doc.styles[k].row < i { k += 1 }
+                if paint_thumbnail(doc.gallery,i,t,mut v) { continue }
+                if doc.loading && i == 0 { v.text(if picture_kind(doc.name) { "Loading image…" } else { "Loading…" },foreground: t.quiet.foreground) }
+                else if k < doc.styles.len() && doc.styles[k].row == i { paint_body(doc.rows[i],doc.styles[k],t,mut v) }
+                else if i < doc.rows.len() { v.text_untrusted(doc.rows[i],foreground: t.text.foreground) }
+                else { v.text(" ") }
+            }
+        }
+        v.text(" Esc close  ·  ↑↓ scroll  ·  PgUp/PgDn  ·  Home/End", foreground: t.quiet.foreground)
+    }
+}
+
+priv fn hit_link(row: StyledRow, body: Body, x: u64) -> Option<str> {
+    for hit in row.hits {
+        if x >= hit.left && x < hit.right && hit.id > 0 && hit.id <= body.links.len() { return .Some(body.links[hit.id-1].clone()) }
+    }
+    .None
+}
+
+priv fn link_at(s: Chat, x: u64, y: u64) -> Option<str> {
+    if s.viewer is .Some(doc) {
+        if x < 2 || y == 0 || y > doc.page { return .None }
+        let target = doc.top+y-1
+        let k = visible_style(doc.styles,target)
+        if k < doc.styles.len() && doc.styles[k].row == target { return hit_link(doc.styles[k],doc.body,x-2) }
+        return .None
+    }
+    if y >= s.feed.visible || s.feed.selected is .Some(_) || s.feed.search is .Some(_) { return .None }
+    for row in s.feed.styles {
+        if row.row != s.feed.first + y || row.owner >= s.feed.lines.len() { continue }
+        match s.feed.lines[row.owner] {
+            .Answer { body, .. } | .Prompt { body, .. } | .Text { body, .. } => return hit_link(row, body, x)
+            _ => ()
+        }
+    }
+    .None
+}
+
+priv fn follow_link(mut e: Dispatcher, mut s: Chat, target: str) needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    if web_link(target) {
+        if std.os.target() is .Linux && std.sys.Env.var_non_empty("DISPLAY") is .None && std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None &&
+            std.sys.Env.var_non_empty("WSL_DISTRO_NAME") is .None && std.sys.Env.var_non_empty("WSL_INTEROP") is .None {
+            s.notice = "No graphical display available"
+            return
+        }
+        let cmd = browser_command(target) ?? { s.notice = "Cannot open browser"; return }
+        let _ = request_page(mut e, .Browser { cmd }) ?? { s.notice = "History reader busy"; return }
+        return
+    }
+    if s.folder.trusted != .Some(true) { s.notice = "File previews require a trusted folder"; return }
+    let base = ""
+    if s.viewer is .Some(doc) && (try doc.name.rfind("/")).ok() is .Some(i) { base = doc.name[0..i].clone() }
+    let name = local_link(s.cwd, base, target) ?? { s.notice = "Not a workspace file or HTTP(S) link"; return }
+    if !s.images && picture_kind(name) { s.notice = "Image previews are disabled"; return }
+    let read = ReadPage.Document { root: s.cwd.clone(), name: name.clone(), desktop: s.desktop }
+    let id = request_page(mut e, move read) ?? { s.notice = "History reader busy"; return }
+    s.viewer = .Some(DocumentView { id, name })
+}
+
+priv fn link_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    if ev is .Mouse { kind, button: 0, col, row, .. } && (kind == terminal.MOUSE_PRESS || kind == terminal.MOUSE_RELEASE) {
+        let old = s.press.take()
+        let link = link_at(s, col.to_u64(), row.to_u64()) ?? return false
+        if kind == terminal.MOUSE_PRESS { s.press = .Some((col, row, link)); return true }
+        if old is .Some((_,_,prior)) && prior == link {
+            follow_link(mut e, mut s, link)
+            return true
+        }
+    }
+    false
+}
+
+priv fn viewer_input(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> bool needs {
+    std.sys.Threads, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    if link_input(mut e, mut s, ev) { return true }
+    let doc = s.viewer.take() ?? return false
+    if ev is .Key { code, kind, mods } && kind != terminal.KEY_RELEASE {
+        if (mods & terminal.MOD_CTRL) != 0 && (code == 113 || code == 99 || code == 67 || code == 3) { return false }
+        if code == terminal.KEY_ESCAPE { return true }
+        if code == terminal.KEY_HOME { doc.top = 0 }
+        if code == terminal.KEY_END { doc.top = doc.rows.len().saturating_sub(doc.page) }
+        if code == terminal.KEY_UP { doc.top = doc.top.saturating_sub(1) }
+        if code == terminal.KEY_DOWN { doc.top = doc.top.saturating_add(1) }
+        if code == terminal.KEY_PAGE_DOWN { doc.top = doc.top.saturating_add(doc.page) }
+        if code == terminal.KEY_PAGE_UP { doc.top = doc.top.saturating_sub(doc.page) }
+    } else if ev is .Mouse { kind, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { doc.top = doc.top.saturating_sub(3) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { doc.top = doc.top.saturating_add(3) }
+    }
+    if doc.picture.take() is .Some(img) {
+        let p = img
+        picture_input(mut p, ev)
+        doc.picture = .Some(move p)
+    }
+    s.viewer = .Some(move doc)
+    true
+}

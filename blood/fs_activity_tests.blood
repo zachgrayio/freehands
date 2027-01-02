@@ -1,0 +1,26 @@
+namespace freehands
+
+test "nearby notices only name direct children; last kind wins and overflow is visible" {
+    let cwd = child_path("parent", "work")
+    let session = child_path("parent", "session")
+    let p = child_path("parent", "example")
+    let events: Vec<watch.Event> = [watch.Event { path: cwd.clone(), kind: .Update },
+        watch.Event { path: session.clone(), kind: .Create },
+        watch.Event { path: child_path(p,"nested"), kind: .Update },
+        watch.Event { path: p.clone(), kind: .Create }, watch.Event { path: p.clone(), kind: .Delete }]
+    let gap = false
+    let paths = nearby_paths(events,["parent"],cwd,session,mut gap)
+    assert paths.len() == 1 && paths.get(p)? == "delete" && !gap
+    for i in 0..128 { events.push(watch.Event { path: child_path("parent","$i"), kind: .Create }) }
+    assert nearby_paths(events,["parent"],cwd,session,mut gap).len() == 128
+    assert gap
+}
+
+test "declared nearby directories stay bounded" {
+    let base = child_path("base","a")
+    let cwd = child_path(child_path(base,"b"),"repo")
+    assert adjacent_dir(cwd,"../../sibling/src/file") == .Some(child_path(child_path(base,"sibling"),"src"))
+    assert adjacent_dir(cwd,"../../../outside/file") is .None
+    assert adjacent_dir(cwd,"../sibling/../../file") is .None
+    assert adjacent_dir(cwd,"../repo/within") is .None
+}

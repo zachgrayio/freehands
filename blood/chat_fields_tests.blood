@@ -1,0 +1,111 @@
+namespace freehands
+
+test "settings: Rust schema, project keys and selectable auto tabs share the JSON draft" {
+    let cfg = std.json.Value.parse(r#"{"projects":{"/a.b":"trusted"},"theme":"midnight","future":42}"#)?
+    let p = Preferences { original: cfg.clone() }
+    p.json.set_text(std.json.encode_pretty(cfg))
+    p.tree.tools = ["bash","sql"]
+    p.tree.bundled = ["sql","bash"]
+    rebuild_fields(mut p.tree,cfg)
+    assert field_label(p.tree.rows[0]) == "auto (default) ▾"
+    assert p.tree.rows[1].kind == "tabs"
+    let theme = false
+    let retries = false
+    let delay = false
+    for i in 0..p.tree.rows.len() {
+        let row = p.tree.rows[i]
+        if row.path == ["theme"] { theme = row.choices.contains("phosphor-red") }
+        if row.path == ["model_retries"] { retries = row.kind == "integer" && scalar_value(row,"0") is .Some(_) }
+        if row.path == ["model_retry_delay_ms"] { delay = row.kind == "integer" && scalar_value(row,"0") is .None }
+        assert row.path != ["preview_ignored_edits"]
+        if row.path == ["projects", "/a.b"] { p.tree.selected = i }
+    }
+    assert theme && retries && delay
+    assert p.tree.rows[p.tree.selected].choices == ["trusted","untrusted"]
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_DOWN,0,terminal.KEY_PRESS)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    let json = std.json.Value.parse(p.json.text())?
+    assert field(json.get("projects") ?? .Null,"/a.b") == "untrusted"
+    assert std.json.encode(json.get("future") ?? .Null) == "42"
+    p.tree.selected = 1
+    begin_field(mut p)
+    advance_field(mut p,32,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql"]
+    advance_field(mut p,terminal.KEY_ESCAPE,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql","bash"]
+    begin_field(mut p)
+    advance_field(mut p,32,0,terminal.KEY_PRESS)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == ["sql"] && field_label(p.tree.rows[1]) == "1 enabled ▾"
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_DELETE,0,terminal.KEY_PRESS)
+    assert p.tree.tabs == p.tree.bundled && p.tree.cursor is .None
+    begin_field(mut p)
+    advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)
+    assert p.tree.rows[1].current is .None && p.tree.cursor is .None
+    assert scalar_value(p.tree.rows[2],"0") is .None
+    assert scalar_value(p.tree.rows[2],"2") is .Some(_)
+}
+
+test "context limits: reset preserves unrelated model settings and rejects inverted thresholds before writing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        let original = r#"{"theme":"light","model_overrides":{"local.test":{"context_window":100000,"working_context_window":60000},"other":{"context_window":65536}}}"#
+        std.sys.write_text("/home/config.json",original)?
+        let meta = Meta { id: "s",cwd: "/work",mode: .Local,model: "local.test",effort: "low",updated: 0,calls: 0,input: 0,cached: 0,output: 0,context: 0,cost: 0.0 }
+        let form = edit_limits(meta,config("/home")?,.None)
+        assert form.values == ["60000",""] && digits(form.window) == "100,000"
+        form.values[1] = "50000"
+        assert (try save_limits("/home",form)) is .Err
+        assert std.sys.Fs.read_text("/home/config.json")? == original
+        form.values[0] = ""
+        let saved = save_limits("/home",form)?
+        let overrides = saved.get("model_overrides") ?? .Null
+        let local = overrides.get("local.test") ?? .Null
+        assert count(local,"auto_compact_tokens") == .Some(50000u64)
+        assert count(local,"context_window") == .Some(100000u64) && count(local,"working_context_window") is .None
+        assert count(overrides.get("other") ?? .Null,"context_window") == .Some(65536u64) && field(saved,"theme") == "light"
+    }
+}
+
+test "settings: integer entry actions follow the painted width" {
+    let p = Preferences { original: .Null }
+    rebuild_fields(mut p.tree,.Null)
+    p.tree.selected = 2
+    begin_field(mut p)
+    assert p.tree.text is .Some(_) && p.tree.rows[2].kind == "integer"
+    p.tree.capacity = 22
+    for w in [24u64,60,100] {
+        for x in w-18..w {
+            let ev = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: x.to_u32(), row: 28, mods: 0 }
+            let key = preferences_action(mut p,ev,w)
+            if x == w-18 { assert key is .Mouse { .. } }
+            else { assert key is .Key { code,.. } && code == (if x < w-8 { terminal.KEY_ENTER } else { terminal.KEY_ESCAPE }) }
+        }
+    }
+}
+
+test "settings: only painted buttons consume a mouse press, including compact actions" {
+    let p = Preferences { original: .Null }
+    rebuild_fields(mut p.tree,.Null)
+    for width in [24u64,40,59,60,80,120] {
+        for raw in [true,false] {
+            p.focus = raw
+            let buttons = field_buttons(width,raw)
+            let left = 0u64
+            for b in buttons {
+                assert b.x >= left && b.end <= width && b.end-b.x == std.text.str_width(b.label)
+                assert !raw || b.code != terminal.KEY_DELETE
+                for i in left..b.end {
+                    let ev = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: i.to_u32(), row: 2, mods: 0 }
+                    let result = preferences_action(mut p,ev,width)
+                    if i < b.x { assert result is .Mouse { .. } }
+                    else { assert result is .Key { code, .. } && code == b.code }
+                }
+                left = b.end
+            }
+            assert left == width
+        }
+    }
+}

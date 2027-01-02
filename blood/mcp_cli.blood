@@ -1,0 +1,158 @@
+/// src/mcp/{mod,bridge,client}.rs. Session routing precedes config lookup:
+/// on disconnect a user server with the same name must never receive a call.
+namespace freehands
+
+@derive(Eq)
+priv struct McpQuery {
+    priv server: str
+    priv tool: Option<str> = .None
+    priv arguments: Option<str> = .None
+}
+
+priv fn bridge_frame(key: str, q: McpQuery) -> str {
+    let name = std.json.encode(q.server)
+    let tool = std.json.encode(q.tool)
+    let cmd = if q.arguments is .Some(args) {
+        "{\"Call\":{\"server\":$name,\"tool\":$tool,\"arguments\":${std.json.encode(args)}}}"
+    } else { "{\"Tools\":{\"server\":$name,\"tool\":$tool}}" }
+    "[${std.json.encode(key)},$cmd]\n"
+}
+
+priv fn bridge_query(key: str, line: str) -> McpQuery fails { RpcError } {
+    let frame = std.json.Value.parse(line) ?? fail bad_params()
+    if !frame.is_array() || frame.len() != 2 || (frame.at(0) ?? fail bad_params()).as_str() != .Some(key.clone()) { fail bad_params() }
+    let cmd = frame.at(1) ?? fail bad_params()
+    if cmd.len() != 1 { fail bad_params() }
+    if cmd.get_view("Call") is .Some(c) {
+        return McpQuery { server: required_text(c,"server")?, tool: .Some(required_text(c,"tool")?), arguments: .Some(required_text(c,"arguments")?) }
+    }
+    let c = cmd.get_view("Tools") ?? fail bad_params()
+    let q = McpQuery { server: required_text(c,"server")? }
+    if c.get_view("tool") is .Some(t) && !t.is_null() { q.tool = .Some(required_text(c,"tool")?) }
+    q
+}
+
+priv fn mcp_error() -> std.sys.IoError { provider_error("MCP server unavailable or invalid response") }
+
+priv fn forward_mcp(q: McpQuery) -> Option<std.json.Value> needs {
+    std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let dir = std.sys.Env.var("FREEHANDS_SESSION") ?? std.sys.Env.var("ASSISTANT_SESSION") ?? return .None
+    let reserved = reserved_names(dir)?
+    let endpoint = (std.sys.Env.var("FREEHANDS_ACP_BRIDGE") ?? "").split(":")
+    if endpoint.len() != 3 || !endpoint[2].split(",").contains(q.server) {
+        if reserved.contains(q.server) { fail provider_error("Editor MCP server disconnected") }
+        return .None
+    }
+    let port = std.num.parse_u64(endpoint[0]) ?? fail mcp_error()
+    if port == 0 || port > 65535 || endpoint[1].is_empty() { fail mcp_error() }
+    let frame = bridge_frame(endpoint[1],q)
+    if frame.len() > 1 << 20 { fail provider_error("Editor MCP request too large") }
+    let end = http.read_deadline(std.sys.Clock.now(),115_000)
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 15, nsec: 0 }))?
+    let wire = http.Socket.from_fd(move fd)?
+    defer http.Socket.close(move wire)
+    wire.write_all(frame,end) ?? fail mcp_error()
+    let line = (wire.read_line_str(16 << 20,end) ?? fail mcp_error()) ?? fail mcp_error()
+    let reply = std.json.Value.parse(line) ?? fail mcp_error()
+    if reply.get_view("Err") is .Some(_) { fail provider_error(field(reply,"Err")) }
+    .Some(reply.get("Ok") ?? fail mcp_error())
+}
+
+/// Expand the original string once. Never expand text from another variable
+/// or values in an editor-provided specification.
+priv fn mcp_expand(text: str) -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    let at = 0u64
+    let out = ""
+    while at < text.len() {
+        let start = std.bytes.find_byte(text,at,text.len(),36)
+        out.push(text[at..start])
+        if start == text.len() { break }
+        at = start + 1
+        if at == text.len() || text.byte(at) != 123 { out.push("$"); continue }
+        let end = std.bytes.find_byte(text,at+1,text.len(),125)
+        if end == text.len() { fail provider_error("Unclosed environment reference") }
+        let key = text[at+1..end].clone()
+        out.push(std.sys.Env.var(key) ?? fail provider_error("Missing $key"))
+        at = end + 1
+    }
+    out
+}
+
+priv fn user_pairs(spec: std.json.Value, key: str) -> Vec<(str,str)> needs { std.sys.Env } fails { std.sys.IoError } {
+    let pairs: Vec<(str,str)> = []
+    let obj = spec.get_view(key) ?? return pairs
+    if obj.is_null() { return pairs }
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let value = mcp_expand(values[i].as_str() ?? fail mcp_error())?
+            let name = server_key(keys[i],value,key == "headers") ?? fail mcp_error()
+            for (seen,_) in pairs { if name == seen { fail provider_error("Duplicate MCP $key entry: $name") } }
+            pairs.push((name,value))
+        }
+        return pairs
+    }
+    fail mcp_error()
+}
+
+priv fn user_server(home: str, name: str) -> McpServer needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let data = config(home)?
+    let map = data.get_view("mcp_servers") ?? fail provider_error("Unknown server $name")
+    let spec = map.get_view(name) ?? fail provider_error("Unknown server $name")
+    if spec.get_view("url") is .Some(url) && !url.is_null() {
+        if spec.get_view("command") is .Some(command) && !command.is_null() { fail provider_error("Specify either command or url for $name") }
+        let address = mcp_expand(url.as_str() ?? fail mcp_error())?
+        let _ = http.parse_url(address) ?? fail mcp_error()
+        return McpServer { name: name.clone(), url: address, headers: user_pairs(spec,"headers")? }
+    }
+    let args: Vec<str> = []
+    if spec.get_view("args") is .Some(a) && !a.is_null() {
+        if !a.is_array() { fail mcp_error() }
+        for i in 0..a.len() { args.push(mcp_expand((a.at(i) ?? fail mcp_error()).as_str() ?? fail mcp_error())?) }
+    }
+    let command = mcp_expand(field(spec,"command"))?
+    if command.trim_view().is_empty() || command.contains("\0") { fail provider_error("Missing MCP command for $name") }
+    McpServer { name: name.clone(), command, args, env: user_pairs(spec,"env")? }
+}
+
+priv fn mcp_output(data: std.json.Value) -> std.json.Value needs {
+    std.sys.Env, std.sys.Fs, std.sys.Random,
+} fails { std.sys.IoError } {
+    let content = data.get_view("content") ?? return data.clone()
+    if !content.is_array() { return data.clone() }
+    let parts = std.buf.new<std.json.Value>()
+    for i in 0..content.len() {
+        let part = content.at(i) ?? fail mcp_error()
+        if part.get_view("data") is .Some(blob) && blob.is_str() {
+            let raw = std.enc.base64_decode_vec(field(part,"data"),.Standard) ?? fail mcp_error()
+            let dir = if std.sys.Env.var("FREEHANDS_SESSION") is .Some(session) { std.path.join(session,"outputs") } else { std.sys.temp_dir() }
+            std.sys.Fs.make_dir_all(dir)?
+            let id = std.Uuid.v4() ?? fail mcp_error()
+            let path = std.path.join(dir,"mcp-${id.text()}.bin")
+            std.sys.Fs.write_atomic(path,raw)?
+            parts.push(replace_key(part,"data",.Some(.Str { value: path })))
+        } else { parts.push(part) }
+    }
+    replace_key(data,"content",.Some(.List { items: move parts }))
+}
+
+priv fn invoke_cli(home: str, q: McpQuery) -> u8 needs { rustls.Native, std.sys.Dns,
+    std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let data = forward_mcp(q)? ?? {
+        let spec = resolve_mcp(user_server(home, q.server)?)
+        let client = McpClient { child: .None }
+        defer drop_client(move client)
+        invoke_mcp(mut client,spec,std.sys.Fs.resolve(".")?,std.sys.Env.vars(),q,{ => false })?
+    }
+    if q.arguments is .None {
+        if !data.is_array() { fail mcp_error() }
+        for i in 0..data.len() {
+            let item = data.at(i) ?? fail mcp_error()
+            if !std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode_pretty(item)}\n")? { break }
+        }
+    } else {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("${std.json.encode_pretty(mcp_output(data)?)}\n")?
+    }
+    0
+}

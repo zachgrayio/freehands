@@ -1,0 +1,287 @@
+/// Real rules_pkg payload, offline. No fixture commands in the installed host.
+namespace freehands
+
+priv fn bundle_host(dir: str) -> str {
+    child_path(dir, if std.os.target() is .Windows { "freehands.exe" } else { "freehands" })
+}
+
+priv fn archive_cells(id: str) -> Vec<Cell> fails { Usage } {
+    let code = match id {
+        "bash" => return [Cell { action: .Eval, code: "echo 42; echo 42 > result.txt", editing: ["result.txt"] },
+            Cell { action: .Eval, code: "echo 42; echo 42 >> result.txt" }]
+        "javascript" => return [Cell { action: .Eval, code: "const answer = 42" }, Cell { action: .Inspect, code: "typeof answer" },
+            Cell { action: .Eval, code: "answer" }, Cell { action: .Stack }, Cell { action: .Pop }]
+        "blood" => return [Cell { action: .Eval, code: ":import std.text.split" },
+            Cell { action: .Eval, code: r#"let words = std.text.split("red blue", " ")"# }, Cell { action: .Eval, code: "words[1]" },
+            Cell { action: .Eval, code: r#"shell("echo marker")"# }]
+        "cpp" | "starlark" => "6 * 7"
+        "ocaml" => "6 * 7;;"
+        "sql" => return [Cell { action: .Inspect, code: "SELECT 42" }, Cell { action: .Eval, code: "SELECT 42 AS answer, NULL AS missing" },
+            Cell { action: .Eval, code: "SELECT i FROM range(10003) t(i) ORDER BY i" },
+            Cell { action: .Eval, code: "SELECT repeat('x', 20000) AS wide FROM range(9)" }]
+        _ => fail Usage {}
+    }
+    [Cell { action: .Inspect, code: code.clone() }, Cell { action: .Eval, code }]
+}
+
+priv fn archive_worker(p: Plugin, exe: str, dir: str) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+    std.sys.Threads, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Clock,
+} fails { WireError, std.sys.IoError, git.Error, Usage } {
+    let cwd = child_path(dir, "work")
+    let session = child_path(dir, "session")
+    std.sys.Fs.make_dir_all(cwd)?
+    std.sys.Fs.make_dir_all(session)?
+    let mode = case_mode(dir, cwd)?
+    let store = open_capture(dir, .Sha1)?
+    let _ = record_tree(mut store, "before", 0)?
+    let jobs = job_pool(.None, std.sys.Env.vars())
+    defer close_jobs(move jobs)
+    let live: Option<Interpreter> = .None
+    defer discard_worker(move live)
+    let files = RowFiles {}
+    errdefer release_rows(move files)
+    let cells = archive_cells(p.name)?
+    let retained = ""
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        let claims = freehands.peer.paths(cwd, mode, cell.editing, .Declaration)?
+        let path = child_path(session, "output-$i.txt")
+        // The executable under test supervises the real worker, not the test binary.
+        let keep = cell.action != .Inspect && p.capabilities.persistent
+        let fresh = !keep || live is .None
+        let worker = if fresh { open_interpreter(p, cwd, session, jobs.env, exe)? } else { live.take() ?? fail WireError.Invalid }
+        let cache: Option<str> = if p.table_cache && keep { row_file(mut files, jobs.env) } else { .None }
+        let result = {
+            errdefer stop_interpreter(move worker)
+            if fresh { start_interpreter(p, mut worker, 0, { => false })? }
+            submit(mut jobs, mut worker, p, cwd, session, cell, path, 0, fresh, cache)?
+        }
+        if keep { discard_worker(std.mem.replace(mut live, .Some(move worker))) } else { stop_interpreter(move worker) }
+        let done = result.completed
+        assert done.status == 0
+        if p.name == "javascript" {
+            assert done.depth == .Some([1u64, 0, 2, 2, 1][i])
+            if i == 1 { assert result.output.contains("undefined") }
+            if i == 2 { assert result.output.contains("42") }
+        } else if p.name == "blood" {
+            if i == 1 { assert done.bindings.contains(["Values", "words", "std.Vec<str>"]) }
+            if i == 2 { assert result.output.trim() == "blue" }
+            if i == 3 {
+                assert result.output.contains("marker")
+                assert done.launches.len() == 1
+                let expected = if std.os.target() is .Windows {
+                    r#"powershell.exe -NoProfile -NonInteractive -Command "echo marker""#
+                } else { r#"bash -c "echo marker""# }
+                assert done.launches[0].command == expected
+            }
+        } else if p.name == "sql" && i != 0 {
+            let table = done.table ?? fail Usage {}
+            let path = cache ?? fail Usage {}
+            if i == 1 { assert table.rows == [[.Some("42"), .None]] }
+            if i == 2 {
+                assert table.rows.len() == 50 && table.total_rows == 10003 && table.cached_rows == 10003
+                assert cached_page(path, 1, 10002, 1)? == [[.Some("10002")]]
+                retained = path.clone()
+            }
+            if i == 3 { assert table.rows.len() == PAGE_ROWS && table.cached_rows == 9 }
+        } else { assert result.output.contains("42") }
+        if p.name == "bash" {
+            let changes = record_tree(mut store, "cell $i", 1)?
+            mark_declared(mut changes, cwd, mode, claims)
+            assert changes.len() == 1 && changes[0].path == "result.txt" && changes[0].declared == (i == 0)
+            assert changes[0].status == (if i == 0 { "A" } else { "M" })
+        }
+    }
+    if p.name == "sql" { assert std.sys.Fs.exists(retained)? }
+    release_rows(std.mem.replace(mut files, RowFiles {}))
+    if p.name == "sql" { assert !std.sys.Fs.exists(retained)? }
+}
+
+priv fn archive_case(id: str) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads,
+    std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, Usage, WireError, git.Error } {
+    let bin = std.sys.Env.var_non_empty("FH_TEST_BUNDLE") ?? fail Usage {}
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "provider") ?? fail Usage {}
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let exe = bundle_host(bin)
+    let cmd = std.sys.command(exe)
+    cmd.cwd = dir.clone()
+    let ids = (std.sys.Env.var_non_empty("FH_TEST_MODES") ?? fail Usage {}).split(",")
+    if id.is_empty() {
+        let assets = child_path(bin,"desktop_assets")
+        assert desk_icon(assets) is .Some(icon) && icon.w == 128 && icon.h == 128
+        for name in ["Geist-400","Geist-600","JetBrainsMono-Regular","JetBrainsMono-Bold","IBMPlexMono-Regular","IBMPlexMono-Bold"] {
+            assert std.sys.Fs.exists(child_path(assets,"$name.ttf"))?
+        }
+        cmd.args = ["--home", dir.clone(), "code_mode", "list"]
+        let listing = std.sys.Process.run(cmd)?
+        let expected = ids.clone()
+        for name in ["babashka", "nbb", "python"] { expected.push("$name (pending: code_mode install $name)") }
+        assert listing.stdout.replace("\r\n", "\n") == "${std.text.join(expected, "\n")}\n"
+        return
+    }
+    assert ids.contains(id)
+    for e in discover(dir, .Some(bin))? {
+        if e.mode.name != id { continue }
+        assert e.bundled && !e.pending
+        cmd.args = ["--home", dir.clone(), "code_mode", "check", id.clone()]
+        let _ = std.sys.Process.run(cmd)?
+        return archive_worker(e.mode, exe, dir)?
+    }
+    fail Usage {}
+}
+
+test "archive catalog includes all registrations and pending providers" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("")? }
+}
+test "archive Bash declared and incidental writes" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("bash")? }
+}
+test "archive Blood imports and typed bindings" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("blood")? }
+}
+test "archive C++ inspect and eval" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("cpp")? }
+}
+test "archive JavaScript isolated inspect, stack and pop" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("javascript")? }
+}
+test "archive OCaml inspect and eval" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("ocaml")? }
+}
+test "archive SQL typed null results" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("sql")? }
+}
+test "archive Starlark inspect and eval" {
+    provide { rustls.Native, std.sys.Dns.Live, CensusSys, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live,
+        std.sys.SystemProcess, std.os.Libc, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } { archive_case("starlark")? }
+}
+
+/// Like the integration model, require full SELF input when opted out of
+/// socket continuations. The server sees public Responses requests, not a test-only RPC.
+priv fn archive_exchange(listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails {
+    std.sys.IoError, std.io.TooLong, std.Malformed, tls.Error, Usage,
+} {
+    let s = http.Socket.from_fd(std.sys.Net.accept(listener)?)?
+    defer s.close()
+    assert s.read_line_str(4096, std.u64.MAX)? == .Some("GET /v1/responses HTTP/1.1")
+    let key = ""
+    let auth = false
+    let session = ""
+    loop {
+        let line = s.read_line_str(4096, std.u64.MAX)? ?? fail Usage {}
+        if line.is_empty() { break }
+        if line.lower().starts_with("sec-websocket-key:") { key = line[18..line.len()].trim() }
+        if line == "authorization: Bearer fixture-only" { auth = true }
+        if line.starts_with("session_id:") { session = line[11..line.len()].trim() }
+    }
+    assert auth && !session.is_empty() && !key.is_empty()
+    let accept = http.websocket_accept_key(key)
+    s.write_all("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\n\r\n", std.u64.MAX)?
+    let wire = std.bytes.Bytes.new()
+    for round in 0..3 {
+        let req = loop {
+            match http.ws_decode_frame(wire.view_of(), 1 << 20) {
+                .Incomplete => { if s.read(mut wire, 8192, std.u64.MAX)? == 0 { fail Usage {} } }
+                .Frame { frame, consumed } => {
+                    wire.consume(consumed)
+                    assert frame.masked
+                    if frame.opcode == 9 {
+                        let pong = http.ws_encode_frame(true, 10, frame.payload.view_of(), .None)
+                        s.write_all(pong.view_of(), std.u64.MAX)?
+                        continue
+                    }
+                    assert frame.opcode == 1
+                    break std.json.decode_bytes<std.json.Value>(frame.payload.view_of()) ?? fail Usage {}
+                }
+                _ => fail Usage {}
+            }
+        }
+        assert field(req, "type") == "response.create" && field(req, "prompt_cache_key") == session
+        assert std.json.encode(req.get_view("store") ?? fail Usage {}) == "false" && req.get_view("previous_response_id") is .None
+        let items = req.get_view("input") ?? fail Usage {}
+        assert items.len() == 3 + 3 * round && !std.json.encode(items).contains("server-only-id")
+        if round > 0 {
+            let last = items.at_view(items.len() - 2) ?? fail Usage {}
+            assert field(last, "call_id") == "call-${round - 1}"
+            let output = field(last, "output")
+            if round == 1 { assert output.ends_with("[new notebook 0]") }
+            else { assert output.contains("42") && output.ends_with("[cell 0]") }
+        }
+        let events: Vec<str> = ["{\"type\":\"response.created\",\"response\":{\"id\":\"r$round\"}}"]
+        let output = if round == 2 {
+            events.push(r#"{"type":"response.output_text.delta","delta":"done"}"#)
+            r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}"#
+        } else {
+            let code = if round == 0 { "const answer = 21" } else { "answer * 2" }
+            let args = std.json.encode("{\"action\":\"eval\",\"code\":\"$code\"}")
+            """
+            {"type":"function_call","name":"javascript","id":"server-only-id","call_id":"call-$round","arguments":$args}
+            """
+        }
+        events.push("{\"type\":\"response.completed\",\"response\":{\"id\":\"r$round\",\"output\":[$output]}}")
+        for event in events {
+            let bytes = http.ws_encode_frame(true, 1, event, .None)
+            s.write_all(bytes.view_of(), std.u64.MAX)?
+        }
+    }
+}
+
+test "archive exec records and replays two JavaScript cells and one streamed answer" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        let bin = std.sys.Env.var_non_empty("FH_TEST_BUNDLE") ?? fail Usage {}
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "answers") ?? fail Usage {}
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let profile = child_path(dir, "home")
+        let cmd = std.sys.command(bundle_host(bin))
+        cmd.cwd = dir.clone()
+        let env: Vec<str> = ["FREEHANDS_HOME=$profile", "HOME=$dir", "USERPROFILE=$dir", "OPENAI_API_KEY=fixture-only"]
+        for key in ["PATH", "PATHEXT", "SystemRoot", "ComSpec", "TEMP", "TMP", "TMPDIR"] {
+            if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+        }
+        cmd.env = .Some(move env)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        cmd.args = ["--base-url", "http://127.0.0.1:$port/v1", "--auth", "api", "--model", "fixture", "--self-continuation=false", "--tool", "javascript", "exec", "--json", "--sync"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        {
+            errdefer std.sys.IoChild.abort(move child)
+            let ready = std.bytes.Bytes.new()
+            while ready.len() < 15 { if child.read_stdout_some(mut ready)? == 0 { fail Usage {} } }
+            assert (ready.into_str() ?? fail Usage {}).trim() == r#"{"ready":true}"#
+            child.write_all("\"Compute the answer\"\n")?
+            child.close_stdin()
+            archive_exchange(listener)?
+        }
+        let result = std.sys.IoChild.close(move child)?
+        assert result.status == (.Code { code: 0 })
+        let summary = std.json.Value.parse(result.stdout.trim())?
+        assert field(summary, "answer") == "done" && count(summary, "tool_calls") == .Some(2)
+        assert count(summary.get_view("usage") ?? fail Usage {}, "calls") == .Some(3)
+        let id = field(summary, "session_id")
+        cmd.args = ["sessions", "list", "--all"]
+        assert std.sys.Process.run(cmd)?.stdout.starts_with("$id ")
+        let history = load_history(child_path(child_path(profile, "sessions"), id))?
+        assert history.repaired == 0 && history.rollback is .None && history.items.len() == 10
+        assert paired(history.items) && field(history.items[2], "id") == "server-only-id"
+        cmd.args = ["sessions", "export", id.clone()]
+        let text = std.sys.Process.run(cmd)?.stdout
+        assert text.contains("Compute the answer") && text.contains("42") && text.contains("done") && !text.contains("server-only-id")
+        cmd.args = ["sessions", "rename", id.clone(), "saved test"]
+        let _ = std.sys.Process.run(cmd)?
+        cmd.args = ["sessions", "export", id.clone(), "-o", "answer.html"]
+        let _ = std.sys.Process.run(cmd)?
+        assert std.sys.Fs.read_text(child_path(dir, "answer.html"))?.contains("saved test")
+        cmd.args = ["sessions", "rm", id, "--yes"]
+        let _ = std.sys.Process.run(cmd)?
+        cmd.args = ["sessions", "list", "--all"]
+        assert std.sys.Process.run(cmd)?.stdout.trim() == "No sessions yet."
+    }
+}

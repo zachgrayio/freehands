@@ -1,0 +1,107 @@
+namespace freehands
+
+test "viewer links reject escaping paths and only web schemes reach the browser" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        for name in ["../outside.md", "%2e%2e/outside.md", "//host/net.png", "\\\\host\\file", "file:///tmp/a.md", "javascript:alert(1)", "data:text/plain,test", "bad%2fname", "%00", "x%5cfile", "x%3astream", "bad%2", "bad%FF", "#here"] {
+            assert !web_link(name)
+            assert local_link("/project", "", name) is .None
+        }
+        assert web_link("http://localhost:8000") && web_link("HTTPS://example.org/a?b=c#d")
+        assert !web_link("http://") && !web_link("ftp://localhost")
+        assert local_link("/project", "docs", "../src/name%20with%20spaces.rs?x#L1") == .Some("src/name with spaces.rs")
+        assert strip_checkout("\\\\?\\C:\\work tree", "c:/WORK TREE/src/main.rs", true) == .Some("src/main.rs")
+        assert strip_checkout("/repo", "/repo2/not-ours", false) is .None
+    }
+}
+
+test "viewer reads a bounded regular document in its checkout and highlights source" {
+    provide { std.sys.SystemEnv, std.os.Libc, std.sys.SystemFs } {
+        let path = std.os.temp_dir(std.sys.temp_dir(), "viewer")?
+        defer { let _ = try std.sys.Fs.remove_tree(path) }
+        let root = std.os.physical_path(path)?
+        let src = child_path(root, "src")
+        std.sys.Fs.make_dir_all(src)?
+        let name = child_path(src, "my file.rs")
+        std.sys.write_text(name, "pub fn answer() -> u32 {\n\t42\n}\n")?
+        assert local_link(root, "", name.replace(" ", "%20")) == .Some("src/my file.rs")
+        let body = load_document(root, "src/my file.rs") ?? fail std.NotFound {}
+        assert body.text.starts_with("1  pub fn answer() -> u32 {\n2      42")
+        let keyword = false
+        for span in body.spans { if span.ink.tone == .Keyword { keyword = true } }
+        assert keyword
+        assert (try read_local(root, "src/my file.rs", 5)) is .Err
+        assert load_document(root, "../my file.rs") is .None && load_document(root, "src") is .None
+        if !(std.os.target() is .Windows) {
+            let alias = child_path(root, "alias")
+            std.os.symlink(src, alias)?
+            assert load_document(root, "alias/my file.rs") is .None
+            assert local_link(alias, "", name) == .Some("my file.rs")
+            std.os.symlink(name, child_path(root, "leaf"))?
+            assert load_document(root, "leaf") is .None
+        }
+        std.sys.write_text(name, "left\0right")?
+        assert load_document(root, "src/my file.rs") is .None
+    }
+}
+
+test "viewer hits account for wide wrapping and late pages cannot overwrite a new document" {
+    let s = Chat { cwd: "/work", folder: Project { trusted: .Some(true), root: "/work", git: false } }
+    feed_push(mut s.feed, "first")
+    feed_answer(mut s.feed, "猫 [**Guide** `alias`](docs/guide.md)")
+    let rows: Vec<str> = []
+    feed_layout(mut s.feed, true, 9, mut rows)
+    let _ = feed_viewport(mut s.feed, rows.len(), 12)
+    assert link_at(s, 1, 1) is .None
+    assert link_at(s, 3, 1) == .Some("docs/guide.md")
+    assert link_at(s, 0, 2) == .Some("docs/guide.md")
+    s.viewer = .Some(DocumentView { id: 2, name: "docs/page.md" })
+    show_document(mut s, 1, .Some(markdown_body("**obsolete**")))
+    assert s.viewer is .Some(waiting) && waiting.loading
+    show_document(mut s, 2, .Some(markdown_body("[Next](next.md)")))
+    let doc = s.viewer.take() ?? fail std.NotFound {}
+    document_layout(mut doc, 50, 10)
+    assert doc.rows == ["Next (next.md)"]
+    s.viewer = .Some(doc)
+    assert link_at(s, 0, 0) is .None && link_at(s, 0, 1) is .None && link_at(s, 1, 1) is .None
+    assert link_at(s, 2, 1) == .Some("next.md") && link_at(s, 10, 1) == .Some("next.md")
+    s.viewer = .None
+    show_document(mut s, 2, .None)
+    assert s.viewer is .None
+}
+
+test "project links arrive after replay without changing text or guessing an ambiguous basename" {
+    let s = Chat { cwd: "/work tree", folder: Project { trusted: .Some(true), root: "/work tree", git: false } }
+    feed_push(mut s.feed, "lib.rs (a/lib.rs), ./b/lib.rs:10:3 missing.rs")
+    feed_push(mut s.feed, "See '/work tree/a/lib.rs' now")
+    feed_push(mut s.feed, "outside/main.rs ../main.rs /tmp/main.rs")
+    feed_prompt(mut s.feed, "@src\\main.rs:10")
+    feed_answer(mut s.feed, "`src/with spaces.rs` [main.rs](guide.md)")
+    let rows: Vec<str> = []
+    feed_layout(mut s.feed, true, 120, mut rows)
+    let before = rows.clone()
+    let _ = feed_viewport(mut s.feed, rows.len(), 20)
+    assert link_at(s, 13, 0) is .None
+    let files: Vec<Candidate> = [candidate("a/lib.rs"), candidate("b/lib.rs"), candidate("src/main.rs"), candidate("src/with spaces.rs")]
+    index_links(mut s.feed, s.cwd, files.clone(), true)
+    rows.clear()
+    feed_layout(mut s.feed, true, 120, mut rows)
+    assert rows == before
+    assert link_at(s, 4, 0) is .None && link_at(s, 40, 0) is .None
+    assert link_at(s, 13, 0) == .Some("a/lib.rs") && link_at(s, 26, 0) == .Some("b/lib.rs")
+    assert link_at(s, 4, 1) is .None && link_at(s, 10, 1) == .Some("a/lib.rs")
+    for x in [8u64, 21, 34] { assert link_at(s, x, 2) is .None }
+    assert link_at(s, 7, 4) == .Some("src/main.rs")
+    assert link_at(s, 16, 6) == .Some("src/with spaces.rs") && link_at(s, 25, 6) == .Some("guide.md")
+    index_links(mut s.feed, s.cwd, move files, false)
+    rows.clear()
+    feed_layout(mut s.feed, true, 120, mut rows)
+    assert link_at(s, 13, 0) is .None
+}
+
+test "project links skip extensionless prose and fenced snippets" {
+    let f = ChatFeed {}
+    index_links(mut f, "/work", [candidate("LICENSE"), candidate("src/unique.rs")], true)
+    let body = markdown_body("Under the MIT license, don't assume it's a file; see @LICENSE and ./LICENSE\n\nInline `LICENSE`.\n\n```rust\nlet file = \"unique.rs\";\n```")
+    mark_files(mut body, f.project)
+    assert body.links == ["LICENSE", "LICENSE", "LICENSE"]
+}

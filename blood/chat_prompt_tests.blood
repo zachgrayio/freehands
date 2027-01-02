@@ -1,0 +1,63 @@
+namespace freehands
+
+test "prompt: exact name wins over longer prefix; built-ins precede sorted user commands" {
+    let commands = Map.new<str,str>()
+    commands.put("model", "override")
+    commands.put("modest", "custom")
+    commands.put("moda", "custom")
+    commands.put("subprocesses", "override")
+    let menu = slash_names("/mode", commands)
+    assert menu.choices == ["/mode", "/model", "/modest"]
+    assert menu.descriptions == ["Memory · self or api", "Choose a model", "Skill or custom prompt"]
+    assert slash_names("/mod", commands).choices == ["/model", "/mode", "/moda", "/modest"]
+    assert slash_names("/sub", commands).choices.is_empty()
+    assert slash_names("/code", commands).choices == ["/code"]
+    assert slash_names("/notebook", commands).choices == ["/notebook"]
+}
+
+test "prompt: rank exact basename, prefix, substring then folder; bound output" {
+    let names: Vec<Candidate> = []
+    for p in ["A/ReadMe.md", "README/other", "a/newReadMe", "b/readme", "c/README"] { names.push(candidate(p.clone())) }
+    assert top_mentions(names, "Readme") == ["@b/readme", "@c/README", "@A/ReadMe.md", "@a/newReadMe", "@README/other"]
+    for i in 0..30 { names.push(candidate("more/$i")) }
+    assert top_mentions(names, "").len() == 20
+}
+
+test "prompt: refresh keeps selection and Unicode suffix, closed menus stay closed" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .Some(false) } }
+    s.draft.set_text("λ @ma end")
+    for _ in 0..4 { let _ = s.draft.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT }) }
+    s.menu.at = mention_start(s.draft.text(), s.draft.caret())
+    assert s.menu.at == .Some(3)
+    s.feed.project.files = [candidate("src/main.rs")]
+    refresh_mentions(mut s)
+    assert s.menu.choices == ["@src/main.rs"]
+    s.feed.project.files = [candidate("main.c"), candidate("src/main.rs")]
+    refresh_mentions(mut s)
+    assert s.menu.selected == 1
+    assert s.draft.replace_range(3, s.draft.caret(), "${s.menu.choices[s.menu.selected]} ")
+    assert s.draft.text() == "λ @src/main.rs  end"
+    s.menu = PromptMenu {}
+    refresh_mentions(mut s)
+    assert s.menu.choices.is_empty()
+    assert mention_start("mail@domain", 11) is .None
+    assert mention_start("hi @ok ", 7) is .None
+    assert mention_start("hi\u{3000}@a", 7) == .Some(5)
+}
+
+test "prompt: scan hidden files but skip symlinks, caches and ignored files in exported folders" {
+    provide { std.sys.MemFs } {
+        let done = std.sync.Channel.new<()>(1)
+        defer std.sync.Channel.release(move done)
+        for dir in ["target", "src/node_modules", ".git", "src/.cache", "lib", "generated"] {
+            std.sys.Fs.make_dir_all("/work/$dir")?
+            std.sys.write_text("/work/$dir/mod", "")?
+        }
+        std.sys.write_text("/work/.gitignore", "generated/\n")?
+        std.sys.write_text("/work/src/.hidden", "")?
+        std.sys.Fs.symlink("/work/lib", "/work/link")?
+        assert scan_names("/work", done, .None) == [".gitignore", "lib/mod", "src/.hidden"]
+        done.close()
+        assert scan_names("/work", done, .None).is_empty()
+    }
+}

@@ -1,0 +1,65 @@
+/// A single HTTP/1.1 response on a Transport. Framing is independent of
+/// TLS record boundaries. The caller closes the socket on every path;
+/// neither redirects nor interrupted requests are followed automatically.
+namespace freehands
+
+priv struct HttpReply {
+    priv decoder: http.ReplyDecoder = http.ReplyDecoder.new()
+    priv raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv headers: http.Reply = http.Reply { status: 0, headers: "", body: [] }
+    priv persistent: bool = false
+    priv done: bool = false
+}
+
+priv fn HttpReply.receive(mut r: HttpReply, mut io: Transport, end: u64, stop: || -> bool) -> bool needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail .Transport }
+        if stop() { fail .Interrupted }
+        let until = std.num.min(end, now.saturating_add(INTERRUPT_SLICE))
+        match try read_transport(mut io, mut r.raw, until) {
+            .Err(.Timeout) => continue
+            .Err(.Broken) => fail .Transport
+            .Ok(n) => return n != 0
+        }
+    }
+}
+
+priv fn read_head(mut io: Transport, end: u64, stop: || -> bool) -> HttpReply needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    let r = HttpReply {}
+    while r.receive(mut io, end, stop)? {
+        let parsed = r.decoder.take_head(mut r.raw) ?? fail ModelError.Transport
+        if parsed is .Some(head) {
+            r.persistent = head.minor == 1 && !(head.framing is .UntilClose)
+            for line in head.headers.split("\n") {
+                if line.lower().starts_with("connection:") && line.lower().contains("close") { r.persistent = false }
+            }
+            r.headers.status = head.status
+            r.headers.headers = head.headers
+            return r
+        }
+    }
+    fail .Transport
+}
+
+/// Clear out between reads for a streaming response; retain it for JSON.
+priv fn read_reply_body(mut r: HttpReply, mut io: Transport, mut out: std.bytes.Bytes, limit: u64, end: u64, stop: || -> bool) -> bool needs {
+    rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { ModelError } {
+    if r.done { return false }
+    let before = out.len()
+    loop {
+        r.done = r.decoder.read_body(mut r.raw, mut out, limit.saturating_sub(before)) ?? fail ModelError.Transport
+        if out.len() > before { return true }
+        if r.done { return false }
+        if !r.receive(mut io, end, stop)? {
+            r.decoder.finish() ?? fail ModelError.Transport
+            r.done = true
+            return false
+        }
+    }
+}

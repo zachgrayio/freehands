@@ -1,0 +1,246 @@
+/// ui/install.rs. The verifier runs the same `code_mode add --mise` path
+/// as the CLI, but can publish only into its private, disposable profile.
+/// Only the UI can commit the result, while the same approval is active.
+namespace freehands
+
+priv struct InstallDialog {
+    priv name: str
+    priv label: str
+    priv directory: str
+    priv python: bool = false
+    priv progress: str = ""
+    priv approved: bool = false
+    priv shown: bool = false
+    priv buttons: u64 = 0
+    priv running: Option<u64> = .None
+    priv problem: str = ""
+}
+
+priv fn pending_dialog(entries: Vec<Registration>, name: str) -> Option<InstallDialog> {
+    for entry in entries {
+        if entry.mode.name == name && entry.pending {
+            return .Some(InstallDialog { python: entry.mode.python_requirements, name: name.clone(), label: single(provider_label(entry.mode)), directory: entry.directory.clone() })
+        }
+    }
+    .None
+}
+
+priv enum Verification {
+    Install { name: str, directory: str, runtime: Option<str> },
+    Prepare { modes: Route, env: Vec<(str,str)>, changing: bool },
+}
+
+priv linear struct ProviderCheck {
+    priv runtime: Option<str>
+    priv stage: str
+    priv cancel: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+priv linear struct ProviderTask {
+    priv stage: str
+    priv step: Verification
+    priv cancel: std.sync.Channel<()>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn stop_check(move job: ProviderCheck) needs { std.sys.Fs } {
+    let ProviderCheck { stage, runtime, cancel, thread } = move job
+    cancel.close()
+    std.sync.Sink.release(move cancel)
+    std.sys.Thread.join(move thread)
+    if runtime is .Some(dir) { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    let _ = (try std.sys.Fs.remove_tree(stage)).ok()
+}
+
+priv fn release_verifier(move t: ProviderTask) {
+    let ProviderTask { cancel, output, .. } = move t
+    std.sync.Channel.release(move cancel)
+    std.sync.Sink.release(move output)
+}
+
+priv fn verify_provider(t: ProviderTask, name: str, directory: str, runtime: Option<str>) -> str needs { std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let cmd = std.sys.command(host_reexec() ?? fail provider_error("Host unavailable"))
+    cmd.args = ["__verify_mise",t.stage.clone(),name.clone(),directory.clone(),runtime.clone() ?? ""]
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    defer std.sys.IoChild.abort(move child)
+    child.close_stdin()
+    let data = std.bytes.Bytes.new()
+    let progress = 0u64
+    let phases = [INSTALL_TOOLS,INSTALL_PYTHON,INSTALL_CHECK]
+    while !t.cancel.is_closed() {
+        let n = child.read_stderr_within(mut data, 25_000_000) ?? 0
+        if data.len() > 8192 { data.consume(data.len() - 8192) }
+        if n != 0 {
+            // Never forward subprocess stderr to a live terminal. Only the
+            // known phase labels from the verifier can become progress UI.
+            let tail = diagnostic_tail(data.view_of())
+            for i in progress..phases.len() {
+                if tail.contains("$name: ${phases[i]}") {
+                    let _ = t.output.try_send(.Installing { stage: t.stage.clone(),progress: phases[i].clone() })
+                    progress = i+1
+                }
+            }
+            continue
+        }
+        if child.wait_within(25_000_000)? is .Some(status) {
+            if status == (.Code { code: 0 }) { return "" }
+            while (child.read_stderr_within(mut data, 0) ?? 0) > 0 {
+                if data.len() > 8192 { data.consume(data.len() - 8192) }
+            }
+            let reason = diagnostic_tail(data.view_of())
+            return if reason.is_empty() { "Verification failed ($status)" } else { reason }
+        }
+    }
+    "Installation canceled"
+}
+
+priv fn run_provider_task(move t: ProviderTask) needs { std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Threads, std.sys.Fs } {
+    defer release_verifier(move t)
+    // The last Receiver closes the channel. Keep one through publication.
+    let receiver = t.cancel.with_receiver(|r| r.share())
+    defer std.sync.Receiver.release(move receiver)
+    let result: Option<Route> = .None
+    let error = match t.step {
+        .Install { name, directory, runtime } => verify_provider(t, name, directory,runtime) catch { std.sys.IoError { kind, path } => "${single(path)}: $kind" }
+        .Prepare { modes, env, changing } => {
+            try {
+                result = .Some(prepare_route(modes.clone(), t.stage, env, changing, receiver)?)
+                ""
+            } catch { std.sys.IoError { path, .. } => single(path) }
+        }
+    }
+    let msg = TurnEvent.Verified { stage: t.stage.clone(), error, result }
+    while !t.cancel.is_closed() {
+        match t.output.try_send(move msg) {
+            .Ok | .Err(.Closed { .. }) => return
+            .Err(.Full { item }) => { msg = move item; let _ = t.cancel.recv_timeout(10_000_000) }
+        }
+    }
+}
+
+priv fn start_check(mut e: Dispatcher, move step: Verification) needs { std.os.Libc, std.sys.Threads, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let runtime: Option<str> = if step is .Install { runtime: path,.. } { path.clone() } else { .None }
+    errdefer { if runtime is .Some(env) { let _ = (try std.sys.Fs.remove_tree(env)).ok() } }
+    let stage = std.os.temp_dir(std.sys.temp_dir(), "provider") ?? fail provider_error("Cannot create verification profile")
+    errdefer { let _ = (try std.sys.Fs.remove_tree(stage)).ok() }
+    let channel = std.sync.Channel.new<()>(1)
+    let cancel = channel.sink()
+    let task = ProviderTask { stage: stage.clone(), step, cancel: move channel, output: e.output.share() }
+    let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_provider_task) {
+        .Ok(worker) => move worker
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            release_verifier(move arg)
+            std.sync.Sink.release(move cancel)
+            fail provider_error("Installation unavailable")
+        }
+    }
+    let job = ProviderCheck { stage, runtime, cancel: move cancel, thread: move thread }
+    if move std.mem.replace(mut e.checking, .Some(move job)) is .Some(old) { stop_check(move old) }
+}
+
+priv fn publish_provider(home: str, stage: str, d: InstallDialog, runtime: Option<str>) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let now = pending_dialog(registry(home)?, d.name) ?? fail provider_error("Provider changed during installation")
+    if now.directory != d.directory || now.python != d.python { fail provider_error("Provider source changed during installation") }
+    let root = child_path(home, "code_modes")
+    let file = "${d.name}.toml"
+    let source = child_path(child_path(stage, "code_modes"), file)
+    let entry = registration(source, d.name, false, false) ?? fail provider_error("Invalid verified registration")
+    if entry.pending { fail provider_error("Provider still requires installation") }
+    if d.python && (runtime is .None || managed_runtime(home,d.name,entry.mode.command) != runtime) {
+        fail provider_error("Invalid verified environment")
+    }
+    std.sys.Fs.make_dir_all(root)?
+    let _ = std.sys.Fs.copy_file_with(source, child_path(root, file), std.sys.CopyOptions { overwrite: .FailIfExists })?
+}
+
+priv fn finish_install(mut e: Dispatcher, mut s: Chat, mut job: ProviderCheck, error: str) needs {
+    std.sys.Threads, std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, rustls.Native,
+} {
+    let d = s.install.take() ?? return
+    d.running = .None
+    d.problem = if error.is_empty() {
+        try { publish_provider(e.defaults.home, job.stage, d,job.runtime)?; job.runtime = .None; "" } catch { std.sys.IoError { path, .. } => path }
+    } else { error.clone() }
+    if !d.problem.is_empty() { s.install = .Some(d); return }
+    if s.preferences.take() is .Some(page) {
+        let p = page
+        apply_preferences(mut e, mut s, p) catch { std.sys.IoError { path, .. } => { p.message = path; s.preferences = .Some(p) } }
+    } else {
+        s.notice = change_code_mode(mut e, mut s, d.name) catch { std.sys.IoError { path, .. } => path }
+    }
+}
+
+priv fn install_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event) -> tui.Action needs {
+    std.os.Libc, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process,
+} {
+    let d = s.install.take() ?? return .None
+    let dismiss = false
+    let start = false
+    if ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        if (mods & terminal.MOD_CTRL) != 0 && code == 100 { dismiss = true }
+        else if (mods & ~terminal.MOD_SHIFT) == 0 {
+            if code == terminal.KEY_ESCAPE { dismiss = true }
+            else if d.running is .None {
+                if code == 110 || code == 78 || code == terminal.KEY_ENTER && (!d.approved || !d.problem.is_empty()) { dismiss = true }
+                else if d.shown {
+                    if code == terminal.KEY_TAB { d.approved = !d.approved }
+                    if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT { d.approved = code == terminal.KEY_RIGHT }
+                    if code == 121 || code == 89 || code == terminal.KEY_ENTER { start = true }
+                }
+            }
+        }
+    }
+    if ev is .Mouse { kind, button, col, row, .. } && kind == terminal.MOUSE_PRESS && button == 0 && d.shown && row.to_u64() == d.buttons {
+        dismiss = col < 10
+        start = col >= 13 && col < 23
+    }
+    if dismiss {
+        if move e.checking.take() is .Some(job) { stop_check(move job) }
+        if s.preferences.take() is .Some(page) {
+            let p = page
+            p.message = "Installation canceled. Settings not applied."
+            s.preferences = .Some(p)
+        }
+        return .Redraw
+    }
+    if start && d.running is .None && d.problem.is_empty() {
+        match try {
+            let runtime: Option<str> = if d.python { .Some(new_runtime(e.defaults.home,d.name)?) } else { .None }
+            start_check(mut e, .Install { name: d.name.clone(), directory: d.directory.clone(),runtime })?
+        } {
+            .Ok => d.running = .Some(std.sys.Clock.now())
+            .Err(err) => d.problem = err.path
+        }
+        d.shown = false
+    }
+    s.install = .Some(d)
+    .Redraw
+}
+
+priv fn draw_install(mut d: InstallDialog, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    d.shown = false
+    let width = std.num.max(1u64, v.width().to_u64().saturating_sub(1))
+    if d.running is .Some(start) {
+        let age = v.now().saturating_sub(start)
+        v.request_redraw_at(v.now().saturating_add(80_000_000 - age % 80_000_000))
+        v.text_untrusted("${spinner(age, false)} Installing ${d.label}…  Esc cancel", foreground: t.accent.foreground)
+        if !d.progress.is_empty() { v.text_untrusted(d.progress,foreground: t.text.foreground) }
+        return
+    }
+    let lines: Vec<str> = []
+    if !d.problem.is_empty() {
+        chat_tail("Could not install ${d.label}\n${single(d.problem)}\nEnter back", width, mut lines)
+    } else {
+        chat_tail("Install ${d.label} via mise?\nDownloads locked tools and runs the worker as your user.\n${single(d.directory)}", width, mut lines)
+        if width < 28 || lines.len() + 2 > v.height().to_u64() { v.text("Resize to view · Esc back"); return }
+        d.shown = true
+        d.buttons = lines.len()
+        lines.push(if d.approved { "  No · N     › Yes · Y" } else { "› No · N       Yes · Y" })
+    }
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        for line in lines { v.text_untrusted(line, foreground: t.warn.foreground) }
+    }
+}

@@ -1,0 +1,18 @@
+namespace freehands
+
+test "login probe is independent of the checkout and honors active environments" {
+    for key in ["VIRTUAL_ENV", "CONDA_PREFIX", "FREEHANDS_NOTEBOOK_LOGIN"] {
+        assert login_probe([("HOME","/home/user"),(key.clone(),"0")]) is .None
+    }
+    assert login_probe([("HOME","relative")]) is .None
+    let probe = login_probe([("HOME","/home/user"),("BASH_ENV","injected")]) ?? fail std.sys.io(.Invalid,"probe")
+    assert probe.program == "/bin/bash" && probe.cwd == "/home/user" && probe.timeout_ns == 3_000_000_000
+    assert probe.env is .Some(vars) && vars == ["HOME=/home/user"]
+}
+
+test "ignore greetings and reject partial profile output without importing other variables" {
+    assert login_values("noise\0path\0\0\0py\0java\0go").is_empty()
+    assert login_values("path\0\0\0py\0java\0go\0").is_empty()
+    let vars = login_values("banner\nSECRET=unused\0path\0\0\0py\0java\0go\0")
+    assert vars == [("PATH","path"),("PYTHONPATH","py"),("JAVA_HOME","java"),("GOPATH","go")]
+}

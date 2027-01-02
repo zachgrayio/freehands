@@ -1,0 +1,163 @@
+/// Read-only projection of session.json. Do not reserialize this over the original:
+/// provider extensions not modeled here must survive saves on resume.
+namespace freehands
+
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "lowercase")
+priv enum Mode { @std.Json(rename: "self") Local, Api }
+
+@derive(std.Json)
+priv struct Meta {
+    priv id: str
+    @std.Json(omit_empty: true)
+    priv forked_from: Option<str> = .None
+    priv cwd: str
+    @std.Json(omit_empty: true)
+    priv title: str = ""
+    priv mode: Mode
+    priv model: str
+    priv effort: str
+    priv updated: u64
+    priv started: u64 = 0
+    priv calls: u64
+    priv input: u64
+    priv cached: u64
+    priv output: u64
+    priv context: u64
+    priv cost: f64
+    priv cost_unknown: bool = false
+    priv clean: Option<str> = .None
+    priv clean_context: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    priv clean_tool: Option<str> = .None
+    @std.Json(omit_empty: true)
+    priv code_mode: Option<str> = .None
+    priv compaction: Compaction = Compaction {}
+    @std.Json(omit_empty: true)
+    priv compaction_usage: Option<MeasuredInput> = .None
+}
+
+@derive(std.Json)
+priv struct Entry {
+    priv role: str
+    priv text: str = ""
+    priv command: str = ""
+    priv tool: Option<str> = .None
+    priv output: str = ""
+    priv images: Vec<str> = []
+    priv exit: i32 = 0
+    priv edits: Option<CommandEdits> = .None
+}
+
+/// An unfinished row can be observed during a live append. Ignore malformed rows,
+/// and stop at the first user entry when only the title is needed.
+priv fn replay(dir: str, emit: |Entry, Offset| -> bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    session_lines(dir, "journal.jsonl", |line, offset| {
+        if (try std.json.decode_bytes<Entry>(line)).ok() is .Some(row) { emit(row, offset) } else { true }
+    })?
+}
+
+/// Shared by typed replay and the raw trace/edits inspectors. Callers choose
+/// the catalog filename, never a path from a telemetry record.
+priv fn session_lines(dir: str, name: str, emit: |[u8], Offset| -> bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, name)
+    if !std.sys.Fs.exists(path)? { return }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.IoError { kind: .Invalid, path } }
+    let bytes = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    let base: u64 = 0
+    loop {
+        let eof = std.sys.Fs.read_some(fd, mut bytes)? == 0
+        let start: u64 = 0
+        while start < bytes.len() {
+            let end = std.bytes.find_byte(bytes.view_of(), scanned, bytes.len(), 10)
+            let next = if end < bytes.len() { end + 1 } else { end }
+            if next - start > 32 << 20 { fail std.sys.IoError { kind: .Invalid, path } }
+            if end == bytes.len() && !eof { break }
+            if !emit(bytes.view_of()[start..end], Offset { start: base + start, size: end - start }) { return }
+            start = next
+            scanned = next
+        }
+        if eof { return }
+        base += start
+        bytes.consume(start)
+        scanned = bytes.len()
+    }
+}
+
+priv fn short_title(text: str) -> str {
+    let clean = text.trim_view()
+    let end = clean.find("\n") ?? clean.len()
+    if end == 0 { return "(untitled)" }
+    let pos: u64 = 0
+    for i in 0..80 {
+        if pos == end { break }
+        let next = pos + (std.bytes.utf8_step(clean, pos) ?? 1)
+        if i == 79 && next < end { return "${clean[0..pos]}…" }
+        pos = next
+    }
+    clean[0..pos].trim_end()
+}
+
+priv fn metadata(root: str, name: str) -> Option<Meta> needs { std.sys.Fs } {
+    let id = std.Uuid.parse(name) ?? return .None
+    if id.text() != name { return .None }
+    let dir = std.path.join(root, name)
+    let info = std.sys.Fs.lstat(dir) ?? return .None
+    if info.kind != .Dir { return .None }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, "session.json"), 1 << 20) ?? return .None
+    let row = std.json.decode_bytes<Meta>(data.view_of()) ?? return .None
+    if row.id != name { return .None }
+    .Some(row)
+}
+
+priv fn fill_title(mut m: Meta, root: str) needs { std.sys.Fs } {
+    if m.title != "" { return }
+    let _ = (try replay(std.path.join(root, m.id), |entry, _| {
+        if entry.role != "user" { return true }
+        m.title = short_title(entry.text)
+        false
+    })).ok()
+    if m.title == "" && m.calls == 0 { m.title = badge(m.cwd) ?? "" }
+}
+
+/// Folder filtering and UUID verification happen before reading any journal.
+priv fn matching_sessions(home: str, cwd: Option<str>) -> Vec<Meta> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.path.join(home, "sessions")
+    let rows: Vec<Meta> = []
+    if !std.sys.Fs.exists(root)? { return rows }
+    for child in std.sys.Fs.list(root)? {
+        if metadata(root, child.name) is .Some(m) {
+            if cwd is .Some(folder) && folder != m.cwd { continue }
+            rows.push(m)
+        }
+    }
+    rows
+}
+
+priv fn inventory(home: str, cwd: Option<str>) -> Vec<Meta> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rows = matching_sessions(home, cwd)?
+    rows.sort_by(|a, b| {
+        if a.updated != b.updated { return std.Ord.cmp(b.updated, a.updated) }
+        std.Ord.cmp(a.id, b.id)
+    })
+    rows
+}
+
+
+@derive(Eq, Copy, Show)
+priv enum Lookup { Empty, Missing, Ambiguous }
+
+priv fn resolve(rows: Vec<Meta>, prefix: str) -> u64 fails { Lookup } {
+    if prefix == "" { fail Lookup.Empty }
+    let index: Option<u64> = .None
+    for i in 0..rows.len() {
+        if rows[i].id.starts_with(prefix) {
+            if index is .Some(_) { fail Lookup.Ambiguous }
+            index = .Some(i)
+        }
+    }
+    index ?? fail Lookup.Missing
+}

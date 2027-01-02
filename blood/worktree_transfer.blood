@@ -1,0 +1,163 @@
+/// src/session/undo/migration.rs. A transfer is a comparison of immutable
+/// objects. Declarations, the visible peer list and patch text are not proof.
+namespace freehands
+
+@derive(Eq, Copy)
+priv enum TransferPolicy { Auto, Keep, Clean, MoveAll }
+
+priv struct Transfer {
+    priv head: str
+    priv base: str
+    priv now: str
+    priv copy: Vec<str> = []
+    priv clean: Vec<str> = []
+    priv skipped: Vec<str> = []
+}
+
+priv fn session_history(dir: str) -> Vec<PeerCheckpoint> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = child_path(dir, "snapshots.json")
+    if !std.sys.Fs.exists(path)? { return [] }
+    peer_entries(path)?
+}
+
+priv fn eligible(e: Evidence, name: str) -> bool {
+    e.version == 1 && e.ownership.get_view_str(name) is .Some(value) && (value.as_str() ?? "") == "Local"
+}
+
+priv fn index_version(index: git.index.Index, path: str) -> Option<(git.Oid, u32)> fails { std.sys.IoError } {
+    let i = index.find(path) ?? return .None
+    let entry = index.entry(i) ?? fail provider_error("Missing Git index entry at $path")
+    if !entry.stage0() || entry.skip_worktree() || entry.intent_to_add() { fail provider_error("Resolve conflicts before moving $path") }
+    .Some((index.entry_oid(i) ?? fail provider_error("Missing Git index version of $path"), entry.mode))
+}
+
+priv fn transfer_paths(mut p: Transfer, mut db: git.object.Store, index: git.index.Index, root: str, sid: str,
+    history: Vec<PeerCheckpoint>, others: Competition, peered: bool, policy: TransferPolicy) needs {
+    std.sys.Fs, std.os.Libc,
+} fails { git.Error, std.sys.IoError } {
+    let alone = !peered && !others.uncertain && others.peers.is_empty()
+    for row in history { if row.end is .None || row.evidence is .None { alone = false } }
+    let first = if history.is_empty() { p.now.clone() } else { history[0].commit.clone() }
+    let base = db.read_commit(git.Oid.parse(p.base)?)?.tree
+    let now = db.read_commit(git.Oid.parse(p.now)?)?.tree
+    for delta in git.diff.diff_trees(mut db, .Some(base), .Some(now), git.diff.TreeDiffOptions {})? {
+        let name = delta.path
+        let _ = restore_path(root, name, false)?
+        let original = version_at(mut db, p.base, name)?
+        let staged = index_version(index, name)? != original
+        let last = version_at(mut db, first, name)?
+        let initial = last != original
+        let gap = false
+        let local = false
+        let ambiguous = false
+        for peer in others.peers {
+            if peer.end is .None || peer.evidence is .None || peer.evidence is .Some(ev) && claimed_path(ev, name) { ambiguous = true }
+        }
+        for row in history {
+            let before = version_at(mut db, row.commit, name)?
+            gap = gap || before != last
+            let end = row.end ?? { ambiguous = true; break }
+            last = version_at(mut db, end, name)?
+            let ev = row.evidence ?? { ambiguous = true; continue }
+            if before != last {
+                if row.time < others.horizon { ambiguous = true }
+                if row.owner == sid && eligible(ev, name) && claimed_path(ev, name) { local = true }
+                else { ambiguous = true }
+            }
+            if ev.version != 1 || ev.ownership.contains_str(name) && !eligible(ev, name) { ambiguous = true }
+        }
+        gap = gap || last != version_at(mut db, p.now, name)?
+        if initial && alone && !gap && !ambiguous && policy == .Auto {
+            fail provider_error("Pre-session changes. Choose --move-all, --keep-main or --clean")
+        }
+        let explicit = policy == .MoveAll || policy == .Keep
+        let safe = !gap && !ambiguous && (if initial { alone && explicit } else { local })
+        if safe || explicit && ambiguous && local && !gap { p.copy.push(name.clone()) }
+        if !safe || staged { p.skipped.push(name.clone()) }
+        else if policy != .Keep { p.clean.push(name.clone()) }
+    }
+}
+
+priv fn transfer(repo: Snapshots, r: Recording, policy: TransferPolicy, peered: bool) -> Transfer needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let project = git_checkout(repo.root)?
+    let head = checkout_head(project)?
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    snapshot_init(repo)?
+    refresh_ignores(repo)?
+    let now = snapshot_commit(repo, "before command")?
+    let p = Transfer { head: head.clone(), base: head.clone(), now }
+    if policy == .Clean { return p }
+    let id = git.Oid.try_from_hex(head) ?? fail provider_error("Invalid HEAD")
+    let db = git.object.Store.open_dir(child_path(repo.dir, "objects"), id.format()) ?? fail provider_error("Invalid snapshot store")
+    let source = git.object.Store.open(project) ?? fail provider_error("Invalid project store")
+    let tree = source.read_commit(id) ?? fail provider_error("Missing HEAD")
+    db.import_graph(mut source, [tree.tree]) ?? fail provider_error("Cannot load project tree")
+    let who = git.object.Signature { name: "Freehands", email: "snapshot@localhost", timestamp: std.sys.Clock.wall().ns / 1_000_000_000, tz_offset_min: 0 }
+    let base = db.write_commit(tree.tree, [], who, who, "worktree base") ?? fail provider_error("Cannot create migration baseline")
+    p.base = base.to_hex()
+    let history = session_history(r.dir)?
+    let _ = scan_peers(repo, r.meta.id, .None)?
+    let peers = scan_peers(repo, r.meta.id, .Some(0.0))?
+    let index = git.index.read_with(project.git_dir, git.index.Options.all_with_oids()) ?? fail provider_error("Cannot read project index")
+    try { transfer_paths(mut p, mut db, index, repo.root, r.meta.id, history, peers, peered, policy)? } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path)
+        _ => fail provider_error("Missing migration evidence")
+    }
+    p
+}
+
+priv fn transfer_db(repo: Snapshots, commit: str) -> git.object.Store needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = git.Oid.try_from_hex(commit) ?? fail provider_error("Invalid snapshot ID")
+    git.object.Store.open_dir(child_path(repo.dir, "objects"), id.format()) ?? fail provider_error("Missing snapshot store")
+}
+
+priv fn transfer_steps(p: Transfer, dest: NewCheckout, mut db: git.object.Store) -> Vec<FileStep> needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let project = git_checkout(dest.root)?
+    if checkout_head(project)? != dest.tip || checkout_branch(project)? != dest.branch { fail provider_error("Checkout changed") }
+    let tip = git.object.Store.open(project) ?? fail provider_error("Missing target repository")
+    let steps: Vec<FileStep> = []
+    for path in p.copy {
+        let before = version_at(mut db, p.base, path) ?? fail provider_error("Missing migration baseline")
+        let at = version_at(mut tip, dest.tip, path) ?? fail provider_error("Missing destination tree")
+        if before != at { fail provider_error("Base revision differs at $path; use --clean") }
+        let after = version_at(mut db, p.now, path) ?? fail provider_error("Missing migration source")
+        steps.push(FileStep { path: path.clone(), before, after })
+    }
+    steps
+}
+
+/// Recheck both working copies and the project index after publication.
+/// Staged paths are never restored, even when their bytes were also copied.
+priv fn cleanup_transfer(p: Transfer, from: Snapshots, to: Snapshots) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    if p.clean.is_empty() { return }
+    let lock = snapshot_lock(from)?
+    defer release(move lock)
+    let fresh = snapshot_commit(from, "verify worktree source")?
+    let target = snapshot_lock(to)?
+    defer release(move target)
+    let materialized = snapshot_commit(to, "before command")?
+    let db = transfer_db(from, p.now)?
+    let copy = transfer_db(to, materialized)?
+    let repo = git_checkout(from.root)?
+    if checkout_head(repo)? != p.head { fail provider_error("Source HEAD changed") }
+    let index = git.index.read_with(repo.git_dir, git.index.Options.all_with_oids()) ?? fail provider_error("Cannot verify source index")
+    let steps: Vec<FileStep> = []
+    for path in p.clean {
+        let before = version_at(mut db, p.now, path) ?? fail provider_error("Missing migration source")
+        let after = version_at(mut db, p.base, path) ?? fail provider_error("Missing migration baseline")
+        let current = version_at(mut db, fresh, path) ?? fail provider_error("Missing source verification")
+        let written = version_at(mut copy, materialized, path) ?? fail provider_error("Missing copy verification")
+        if current != before || written != before { fail provider_error("File changed during migration: $path") }
+        if index_version(index, path)? != after { fail provider_error("Index changed during migration: $path") }
+        require_file(to.root, path, before)?
+        steps.push(FileStep { path: path.clone(), before, after })
+    }
+    install_steps(from.root, steps, mut db, fresh)?
+}

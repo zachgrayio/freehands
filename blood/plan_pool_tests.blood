@@ -1,0 +1,94 @@
+/// src/agent/transport/tests/mod.rs: a warmup, then two simultaneous
+/// requests. The listener accepts once. Neither concurrent request may
+/// finish before the other is submitted, and replies run in reverse order.
+namespace freehands
+
+priv fn exchange_concurrent(mut socket: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        let buf = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.new()
+        let server = http.H2Conn.open(.Server, http.H2Config { mode: .Streaming }, mut out)
+        let waiting: Vec<(u32, str)> = []
+        let count = 0u64
+        loop {
+            if !out.is_empty() { socket.write_all(out.view_of(), std.u64.MAX)?; out.clear() }
+            buf.clear()
+            if (socket.read(mut buf, 16384, std.u64.MAX) ?? return count == 3) == 0 { return count == 3 }
+            let at = 0u64
+            while server.receive_stream(buf.view_of(), mut at, mut out)? is .Some(event) {
+                if event is .Headers { .. } { continue }
+                let .Data { stream, bytes, end_stream: true } = move event else { return false }
+                let body = std.json.Value.parse(std.text.from_utf8_slice(bytes.view_of())?)?
+                let label = field(body, "prompt_cache_key")
+                if label.is_empty() || count == 0 && label != "warmup" { return false }
+                count += 1
+                waiting.push((stream, label))
+                if count == 2 { continue }
+                while !waiting.is_empty() {
+                    let (id, session) = waiting.pop() ?? return false
+                    server.send_headers(id, [http.H2Field.new(":status", "200")], false, mut out)?
+                    let text = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"$session\",\"output\":[]}}\n\n"
+                    server.send_data(id, text, true, mut out)?
+                }
+            }
+        }
+    } catch { _ => false }
+}
+
+priv linear struct TestPost { priv pool: PlanPool, priv url: str, priv id: str }
+
+priv fn send_concurrent(move task: TestPost) -> bool needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process,
+} {
+    let TestPost { pool, url, id } = move task
+    defer close_plan_pool(move pool)
+    let jobs = job_pool(.None, [])
+    defer close_jobs(move jobs)
+    let state = SocketState {}
+    let body = "{\"prompt_cache_key\":\"$id\",\"stream\":true}"
+    let target = http.parse_url(url) ?? return false
+    let parts = post_response(pool, target, id, "test-only", body, jobs, mut state, false) ?? return false
+    parts.len() == 1 && field(parts[0].response, "id") == id
+}
+
+priv fn concurrent_posts(endpoint: ApiEndpoint, roots: Option<[u8]>) -> bool needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Process, std.sys.Threads,
+} {
+    let url = "${endpoint.base}/responses"
+    let target = http.parse_url(url) ?? return false
+    let jobs = job_pool(.None, [])
+    defer close_jobs(move jobs)
+    let pool = plan_pool()
+    defer close_plan_pool(move pool)
+    let state = SocketState {}
+    let body = r#"{"prompt_cache_key":"warmup","stream":true}"#
+    let parts = post_response(pool, target, "warmup", "test-only", body, jobs, mut state, false, roots) ?? return false
+    if parts.len() != 1 || field(parts[0].response, "id") != "warmup" { return false }
+    // Simulate the tool deadline explicitly. The next two requests and the
+    // ping acknowledgement have to share this connection: only one accept.
+    let sent = with_plan(pool) { mux =>
+        ping_plan(mut mux)
+        mux.link is .Some(link) && link.h2.ping_pending()
+    }
+    if !sent { return false }
+    let task = TestPost { pool: share_plan_pool(pool), url: url.clone(), id: "first" }
+    let worker = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, send_concurrent) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let TestPost { pool: unused, .. } = move arg
+            close_plan_pool(move unused)
+            return false
+        }
+    }
+    let second = send_concurrent(TestPost { pool: share_plan_pool(pool), url, id: "second" })
+    let both = std.sys.Thread.join(move worker) && second
+    let ack = with_plan(pool) { mux => mux.link is .Some(link) && !link.h2.ping_pending() }
+    both && ack
+}
+
+test "plan HTTP/2 multiplexes sequential and concurrent responses on one verified connection" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(.Multiplex)?
+    }
+}

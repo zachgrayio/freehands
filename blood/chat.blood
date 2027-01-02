@@ -1,0 +1,892 @@
+/// src/bin/freehands/ui/chat/{startup,live}.rs. The UI thread owns the
+/// dispatcher. Rendering and output delivery never borrow a busy lane.
+namespace freehands
+
+priv linear struct ChatTask {
+    priv stop: std.sync.Sink<()>
+    priv wake: Option<std.sys.Waker> = .None
+    priv thread: std.sys.Thread<()>
+}
+
+priv fn stop_task(move w: ChatTask) {
+    let ChatTask { stop, wake, thread } = move w
+    stop.close()
+    if move wake is .Some(signal) { signal.wake(); std.sys.Waker.release(move signal) }
+    std.sync.Sink.release(move stop)
+    std.sys.Thread.join(move thread)
+}
+
+priv struct Chat {
+    priv git_store: Option<Snapshots> = .None
+    priv desktop: bool = false
+    priv images: bool = true
+    priv theme: str = DEFAULT_THEME
+    priv frame: ChatFrame = ChatFrame {}
+    priv meter: FooterMeter = FooterMeter {}
+    priv pending_root: str = ""
+    priv percent: u64 = 0
+    priv used: u64 = 0
+    priv limits: Option<LimitsEditor> = .None
+    priv http: bool = false
+    priv latency: Option<u64> = .None
+    priv timing: Option<ResponseTiming> = .None
+    priv paints: std.VecDeque<u64> = std.VecDeque.new()
+    priv show_connection: u64 = 0
+    priv api: bool = false
+    priv width: u64 = 80
+    priv height: u64 = 24
+    priv branch: str = ""
+    priv cwd: str
+    priv folder: Project
+    priv resume: Option<str> = .None
+    priv picker: Option<SessionPicker> = .None
+    priv pending: Option<Meta> = .None
+    priv comparing: Option<u64> = .None
+    priv preparing: Option<Activation> = .None
+    priv startup_error: str = ""
+    priv install: Option<InstallDialog> = .None
+    priv preferences: Option<Preferences> = .None
+    priv pending_auto: Option<Route> = .None
+    priv warnings: bool = false
+    priv diagnostics: WarningView = WarningView {}
+    priv thinking: bool = false
+    priv summary: str = ""
+    priv choices: Option<SettingPicker> = .None
+    priv relocate_failed: bool = false
+    priv worktree: Option<CheckoutPicker> = .None
+    priv undo: Option<UndoDialog> = .None
+    priv recovery: Option<UndoRecovery> = .None
+    priv sid: str = ""
+    priv model: str = ""
+    priv models: Vec<str> = []
+    priv sheets: Vec<Sheet> = []
+    priv transcript: Option<ContextView> = .None
+    priv processes: ProcessPage = ProcessPage {}
+    priv selected_sheet: Option<u64> = .None
+    priv tabs: Vec<LanguageTab> = []
+    priv worksheet: Option<u64> = .None
+    priv direct: Option<PendingCell> = .None
+    priv composer: CellComposer = CellComposer {}
+    priv photos: Vec<Photo> = []
+    priv photo_id: u64 = 0
+    priv draft: tui.TextInputState = tui.TextInputState.multiline()
+    priv menu: PromptMenu = PromptMenu {}
+    priv commands: Map<str, str> = Map.new()
+    priv queue_hits: Vec<QueueHit> = []
+    priv followups: std.VecDeque<str> = std.VecDeque.new()
+    priv copy: Option<str> = .None
+    priv cutting: bool = false
+    priv modified_enter: bool = false
+    priv notice: str = ""
+    priv deferred: Vec<PeerPatch> = []
+    priv viewer: Option<DocumentView> = .None
+    priv drag: Option<TextDrag> = .None
+    priv press: Option<(u32,u32,str)> = .None
+    priv feed: ChatFeed = ChatFeed {}
+    priv notebook: bool = true
+    priv drawer: Drawer = Drawer {}
+    priv dock: ChatDock = ChatDock {}
+    priv armed: u64 = 0
+    priv outcome: terminal.ProgramStatus.State = .Idle
+    priv started: Option<u64> = .None
+    priv stopping: bool = false
+    priv live: bool = false
+    priv waiting: Option<u64> = .None
+    priv activity: str = ""
+    priv output_bytes: u64 = 0
+}
+
+priv fn decide(home: str, root: str, trusted: bool) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_home(home)?
+    let lock = acquire(child_path(home, "config.lock"), .ExclusiveNonBlocking)?
+    defer release(move lock)
+    let cfg = config(home)?
+    let projects = cfg.get("projects") ?? std.json.object().finish()
+    if !projects.is_object() && !projects.is_null() { fail provider_error("Invalid projects setting") }
+    let value = if trusted { "trusted" } else { "untrusted" }
+    let decisions = replace_key(projects, root, .Some(.Str { value }))
+    let next = replace_key(cfg, "projects", .Some(decisions))
+    std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(next))?
+    next
+}
+
+/// --continue searches the exact cwd only, not sibling checkouts. Unlike a
+/// prefix lookup it falls back to a new session when no history exists.
+priv fn chat_selection(options: Options, home: str) -> Option<Meta> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if options.latest {
+        let cwd = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
+        let rows = inventory(home, .Some(cwd))?
+        for i in 0..rows.len() {
+            fill_title(mut rows[i], child_path(home, "sessions"))
+            if rows[i].calls > 0 || !rows[i].title.is_empty() { return .Some(rows[i].clone()) }
+        }
+    }
+    if options.prefix.is_empty() { return .None }
+    let rows = matching_sessions(home, .None)?
+    let index = resolve(rows, options.prefix) ?? fail provider_error("Missing or ambiguous session prefix")
+    let row = rows[index]
+    if !absolute_dir(row.cwd) || std.sys.Fs.stat(row.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
+    .Some(row.clone())
+}
+
+priv fn open_chat(mut e: Dispatcher, mut s: Chat, trusted: bool) needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let d = e.defaults
+    if project(s.cwd, d.cfg).root != s.folder.root { fail provider_error("Workspace root changed") }
+    let settings = if s.folder.trusted is .None { decide(d.home, s.folder.root, trusted)? } else { d.cfg.clone() }
+    let ctx = workspace_guidance(d.modes, d.home, s.cwd, settings, d.login)?
+    let context = ctx.block
+    let lane = if s.resume is .Some(sid) {
+        let saved = reopen(d.home, sid, s.cwd, context, settings) ?? fail provider_error("Session unavailable or already open")
+        errdefer release_lane(move saved)
+        resume_notebooks(mut saved, d.modes)
+        let feed = ChatFeed {}
+        let archive: Vec<SavedSheet> = []
+        let commands: Vec<[u8; 32]> = []
+        for _ in d.modes.modes { archive.push(SavedSheet {}) }
+        replay(saved.record.dir, |entry, _| {
+            match entry.role {
+                "user" => feed_prompt(mut feed, entry.text)
+                "assistant" => feed_answer(mut feed, entry.text)
+                "git_update" => {
+                    if (try std.json.decode<GitUpdate>(entry.text)).ok() is .Some(update) { feed_git(mut feed, update) }
+                }
+                "peer_diff" | "inline_diff" | "diff" => {
+                    let peer = entry.role == "peer_diff"
+                    if saved_patch(saved.record.dir, entry.text, !peer) is .Some((summary, diff)) {
+                        feed_diff(mut feed, summary, diff.text, peer, entry.role == "inline_diff", diff.actions)
+                    } else { feed_push(mut feed, "Saved diff unavailable") }
+                }
+                "rejected" => {
+                    if (try std.json.decode<Rejection>(entry.text)).ok() is .Some(event) { feed_rejection(mut feed, event, InlineDiff {}) }
+                }
+                "revised_diff" => {
+                    if saved_patch(saved.record.dir, entry.text, true) is .Some((json, diff)) && (try std.json.decode<Rejection>(json)).ok() is .Some(event) {
+                        feed_rejection(mut feed, event, diff)
+                    } else { feed_push(mut feed, "Saved diff revision unavailable") }
+                }
+                "tool" => {
+                    let tool = historical_tool(entry)
+                    let label = tool.clone()
+                    for i in 0..d.modes.modes.len() {
+                        if d.modes.modes[i].name != tool { continue }
+                        label = provider_label(d.modes.modes[i])
+                        archive_sheet(mut archive[i], entry)
+                        break
+                    }
+                    commands.push(std.crypto.sha256(entry.command))
+                    feed_start(mut feed, "", label, entry.text, entry.command)
+                    feed_complete(mut feed, "", entry.text, entry.output, .None)
+                }
+                _ => ()
+            }
+            true
+        })?
+        replay_samples(mut feed, saved.record.dir, commands)
+        ensure_sheets(mut s, d.modes)
+        for i in 0..archive.len() { s.sheets[i].saved = archive[i].clone() }
+        if saved.record.meta.forked_from is .Some(parent) && (try std.Uuid.parse(parent)) is .Ok(_) {
+            feed_push(mut feed, "Forked from ${parent[0..8]} → ${sid[0..8]} · started in the same workspace")
+        }
+        let window = editor_budget(saved.record.meta, d.options.window, settings).size
+        let percent = saved.record.meta.context.saturating_mul(100) / std.num.max(1u64, window)
+        let model = model_badge("${saved.record.meta.model} ${saved.record.meta.effort}")
+        feed.lines.push(.Resume { caption: "${saved.usage.calls} calls · $model · $percent%" })
+        s.feed = feed
+        move saved
+    } else { fresh_lane(d.home, s.cwd, d.options, context, settings) ?? fail provider_error("Cannot open session") }
+    let watch = std.sync.Channel.new<freehands.peer.PeerView>(1)
+    let warning = try { join_workspace(mut lane.peering, d.home, lane.record, lane.prefix, d.options, .Some(watch.sink()), true)? } catch {
+        e => { std.sync.Channel.release(move watch); release_lane(move lane); fail e }
+    }
+    if lane.peering.client is .Some(_) { attach_notices(mut lane, e.output, move watch, true) }
+    else { std.sync.Channel.release(move watch) }
+    if !warning.is_empty() { chat_diagnostic(mut s, warning) }
+    // The context inspector and every turn use the same registered prompt.
+    // A route is scoped to one console session; refresh paths on resume.
+    let prompt = solo_prompt(d.modes, lane.record.dir, notebook_env(d.login), lane.record.meta.mode, lane.peering.client is .None) ?? {
+        release_lane(move lane)
+        fail provider_error("Code mode prompt unavailable")
+    }
+    if d.options.tool.is_empty() && std.sys.Env.var_non_empty("FREEHANDS_TOOL") is .None {
+        lane.record.meta.code_mode = .Some(route_name(d.modes))
+    }
+    if d.modes.auto {
+        let pending: Vec<str> = []
+        let user = child_path(d.home, "code_modes")
+        for p in registry(d.home) ?? [] {
+            if p.pending && p.directory != child_path(user, p.mode.name) { pending.push(p.mode.name.clone()) }
+        }
+        if !pending.is_empty() {
+            let names = std.text.join(pending, ", ")
+            s.feed.lines.push(.Notice { text: "Optional code modes: $names · Install via mise in /settings → auto_providers or use /code NAME" })
+        }
+    }
+    s.commands = ctx.commands
+    s.folder.trusted = .Some(trusted)
+    s.model = "${lane.record.meta.model} ${lane.record.meta.effort}"
+    s.meter.plan = plan(d.home, d.endpoint, d.options.auth, lane.record.meta.mode) ?? false
+    s.http = !d.endpoint.chatgpt_websocket && s.meter.plan
+    s.api = lane.record.meta.mode == .Api
+    s.meter.cost = if lane.record.meta.cost_unknown || lane.record.meta.calls == 0 { .None } else { .Some(lane.record.meta.cost) }
+    update_meter(mut s,lane.record.meta.context,editor_budget(lane.record.meta,d.options.window,settings))
+    cancel_discovery(mut e)
+    s.models.clear()
+    s.sid = lane.record.meta.id.clone()
+    s.git_store = snapshots(lane.record, std.sys.Env.vars())
+    s.outcome = .Idle
+    follow_branch(mut e, mut s)
+    index_checkout(mut e, mut s)
+    // Only retire the old session after the new one is ready.
+    if move (try e.ready.swap_remove(0)) is .Ok(previous) { release_lane(move previous) }
+    e.ready.push_linear(move lane)
+    e.defaults.modes.chat_prompt = .Some(prompt)
+    e.defaults.cfg = settings
+    let initial = std.mem.replace(mut e.defaults.options.prompt, "")
+    if !initial.is_empty() { let _ = start_chat_turn(mut e, mut s, initial) }
+}
+
+priv fn change_code_mode(mut e: Dispatcher, mut s: Chat, mode: str) -> str needs { std.sys.Threads,
+    std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let old = route_name(e.defaults.modes)
+    let home = e.defaults.home
+    let options = e.defaults.options.clone()
+    options.tool = mode.clone()
+    if mode != "auto" { options.providers = .None }
+    if mode == "auto" && old == mode && pinned_auto(options) { return "Auto providers are pinned by the launch override" }
+    let modes = route(options, config(home)?, registry(home)?, mode == "auto" && old == mode)?
+    if old == mode && !modes.auto { return "Already using ${provider_label(modes.modes[0])}" }
+    prepare_chat(mut e, mut s, move modes, .Change)?
+    ""
+}
+
+priv fn commit_mode(mut e: Dispatcher, mut s: Chat, move modes: Route) -> str needs { rustls.Native,
+    std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Poll, std.os.Libc,
+} fails { std.sys.IoError } {
+    let old = route_name(e.defaults.modes)
+    let mode = route_name(modes)
+    let home = e.defaults.home
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    let context = solo_context(modes, home, lane.record.meta.cwd, e.defaults.cfg, e.defaults.login)?
+    if old == mode && modes.auto { return reload_auto(e.defaults.login, mut s, mut lane, mut e.defaults.modes, modes)? }
+    modes.chat_prompt = .Some(solo_prompt(modes, lane.record.dir, notebook_env(e.defaults.login), lane.record.meta.mode, lane.peering.client is .None) ?? fail provider_error("Code mode prompt unavailable"))
+    update_property(lane.record.dir, "code_mode", mode)?
+    lane.record.meta.code_mode = .Some(mode.clone())
+    let books = notebooks()
+    books.notes = lane.books.notes.clone()
+    books.notes.push("[harness] Code mode changed from $old to $mode. Use the new tool and its current instructions. Previous bindings are gone. File changes remain. Do not replay previous cells.")
+    close_books(std.mem.replace(mut lane.books, move books))
+    if lane.socket.take() is .Some(conn) { abort_socket(move conn) }
+    lane.socket_state = SocketState {}
+    lane.context = context
+    e.defaults.modes = modes
+    s.composer = CellComposer {}
+    s.sheets.clear(); s.dock.folded.clear(); s.selected_sheet = .None; s.tabs.clear()
+    "Code mode · $mode · live bindings reset"
+}
+
+/// Use the same registry as completion. Aliases are accepted but hidden.
+priv fn builtin(name: str) -> bool {
+    if name == "subprocesses" { return true }
+    for (key, _) in slash_catalog() { if key == name { return true } }
+    false
+}
+
+/// Expand once, at submission, never when a queued prompt is delivered.
+priv fn expand_prompt(commands: Map<str, str>, text: str) -> Option<str> {
+    if !text.starts_with("/") { return .Some(text.clone()) }
+    let end = text.find(" ") ?? text.len()
+    let name = text[1..end]
+    if builtin(name) { return .None }
+    let template = commands.get_cloned_str(name) ?? return .None
+    let args = if end == text.len() { "" } else { text[end+1..text.len()].clone() }
+    .Some(template.replace("$$ARGUMENTS", args))
+}
+
+priv fn restore_followups(mut s: Chat) {
+    let text = ""
+    while s.followups.pop_front() is .Some(item) { text.push(item); text.push("\n") }
+    text.push(s.draft.text())
+    s.draft.set_text(text.trim_end())
+}
+
+priv fn start_chat_turn(mut e: Dispatcher, mut s: Chat, text: str, draft: bool = false) -> bool needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let prompt = if draft { photo_prompt(s,text) } else { EditorPrompt { text: text.clone(), images: [] } }
+    launch_turn(mut e, 0, "null", prompt) ?? { s.notice = "Cannot start turn"; return false }
+    if draft { s.photos.clear() }
+    feed_prompt(mut s.feed, text)
+    s.started = .Some(std.sys.Clock.now())
+    s.activity = "Thinking"
+    s.output_bytes = 0
+    s.notice = ""
+    true
+}
+
+priv fn submit_chat(mut e: Dispatcher, mut s: Chat, priority: bool = false) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    close_menu(e, mut s)
+    let text = s.draft.text().trim()
+    sync_photos(mut s)
+    if text.is_empty() { s.draft.clear(); return .Redraw }
+    if !s.photos.is_empty() {
+        if s.started is .Some(_) { s.notice = "Send images when the current turn finishes"; return .Redraw }
+        if text.starts_with("/") { s.notice = "Images belong in a chat message, not a command"; return .Redraw }
+        for photo in s.photos {
+            if std.text.count(text, photo.label) != 1 { s.notice = "Use each attached image label exactly once"; return .Redraw }
+        }
+    }
+    if s.relocate_failed && text != "/quit" { s.notice = "Reopen this session before editing"; return .Redraw }
+    // Idle commands are logged before dispatch: /resume, /reset and /fork
+    // still belong to the source session. Live views and custom prompts are
+    // not command telemetry (ui/chat/commands/mod.rs).
+    if s.started is .None && text.starts_with("/") && !e.ready.is_empty_linear() {
+        let end = text.find(" ") ?? text.len()
+        let name = text[1..end]
+        if builtin(name) && text != "/copy" && text != "/notebook" && !(text == "/model" && s.models.is_empty()) {
+            s.feed.lines.push(.Command { text: text.clone() })
+            s.feed.scroll = 0
+        }
+        if text == "/model" && s.models.is_empty() {
+            discover_for_chat(mut e, mut s)
+        } else if builtin(name) {
+            let args = text[end..text.len].trim()
+            let row = "{\"name\":${std.json.encode(name)},\"args\":${std.json.encode(args)}}"
+            event_row(e.ready.view_linear()[0].record.dir, "slash_command", row) catch {
+                std.sys.IoError { path, .. } => { s.notice = path; return .Redraw }
+            }
+        }
+        if text == "/model" || text == "/theme" || text == "/effort" || text == "/mode" {
+            s.draft.set_text("$text ")
+            suggest_prompt(e, mut s)
+            if s.menu.choices.is_empty() { feed_push(mut s.feed, "No choices available") }
+            return .Redraw
+        }
+    }
+    if page_for_command(text) is .Some(page) {
+        show_inspector(mut e, mut s, page) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
+    } else if text == "/help" {
+        s.notice = ""
+        end_stream(mut s.feed)
+        s.feed.lines.push(.Help)
+        s.feed.scroll = 0
+    } else if text == "/usage" && s.started is .Some(_) {
+        let m = metadata(child_path(e.defaults.home, "sessions"), s.sid) ?? { s.notice = "Session unavailable"; return .Redraw }
+        let window = editor_budget(m, e.defaults.options.window, e.defaults.cfg).size
+        let pct = m.context.saturating_mul(100) / std.num.max(1u64, window)
+        s.notice = "Context: ${m.context} / $window tokens · $pct%  ${chat_usage(m, window, s.meter.plan)}"
+    } else if text == "/copy" {
+        if !select_message(mut s.feed, false) { s.notice = "No messages to copy" }
+    } else if text == "/notebook" {
+        s.composer = CellComposer {}
+        s.notebook = !s.notebook
+        s.dock.filtering = false
+        s.dock.drag = .None
+        s.feed.scroll = 0
+        s.notice = ""
+    } else if text.starts_with("/code view ") || text.starts_with("/notebook view ") {
+        let view = if text.starts_with("/code ") { text[11..text.len()].trim() } else { text[15..text.len()].trim() }
+        show_inspector(mut e, mut s, .Notebook, view) catch { std.sys.IoError { path, .. } => { s.notice = path; return .Redraw } }
+    } else if expand_prompt(s.commands, text) is .Some(expanded) {
+        if priority && s.started is .Some(_) {
+            e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(expanded.clone()) })
+        } else if s.started is .Some(_) { s.followups.push_back(expanded) }
+        else if !start_chat_turn(mut e, mut s, expanded, true) { return .Redraw }
+    } else if s.started is .Some(_) {
+        s.notice = "Command unavailable during a turn"
+        return .Redraw
+    } else if text == "/quit" { return .Quit }
+    else if text.starts_with("/code ") || text.starts_with("/notebook ") {
+        let offset = if text.starts_with("/code ") { 6u64 } else { 10u64 }
+        let name = text[offset..text.len()].trim()
+        if pending_dialog(registry(e.defaults.home) ?? [], name) is .Some(dialog) { s.install = .Some(dialog) }
+        else { s.notice = change_code_mode(mut e, mut s, name) catch { std.sys.IoError { path, .. } => path } }
+    } else {
+        session_command(mut e, mut s, text) catch {
+            std.sys.IoError { path, .. } => { s.notice = " ! Error: $path"; s.draft.clear(); return .Redraw }
+        }
+    }
+    s.draft.clear()
+    .Redraw
+}
+
+/// Modified Enter and the send buttons accept completions exactly like
+/// Enter. In particular, completing a file mention must not send the draft.
+priv fn send_prompt(mut e: Dispatcher, mut s: Chat, priority: bool) -> tui.Action needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if menu_key(e,mut s,tui.KeyEvent { code: terminal.KEY_ENTER }) { return .Redraw }
+    submit_chat(mut e,mut s,priority && s.started is .Some(_))
+}
+
+priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) -> tui.Action needs { ui.desktop.Host, WarningLog, std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    defer sync_photos(mut s)
+    if s.show_connection != 0 && ev is .Key { code, kind: terminal.KEY_PRESS, .. } && code == terminal.KEY_ESCAPE {
+        let showing = std.sys.Clock.now() < s.show_connection
+        s.show_connection = 0
+        if showing { return .Redraw }
+    }
+    if s.limits is .Some(_) { limits_key(mut e,mut s,ev); return .Redraw }
+    let click = s.drag is .Some(_) && ev is .Mouse { kind: terminal.MOUSE_RELEASE, button: 0, .. }
+    let pressed: Option<ComposerAction> = if s.drag is .Some(drag) { drag.control } else { .None }
+    if drag_event(mut s, ev) { return .Redraw }
+    if s.viewer is .Some(doc) && doc.picture is .None { let _ = drag_start(mut s, ev, s.width) }
+    if s.viewer is .Some(_) && viewer_input(mut e, mut s, ev) { return .Redraw }
+    cancel_pending(mut s.composer, ev)
+    if s.direct is .Some(request) && request.in_chat {
+        if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            if code == terminal.KEY_ESCAPE || ctrl && (code == 99 || code == 67 || code == 3 || code == 113) {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+                if ctrl && code == 113 { return .Quit }
+            }
+        } else if ev is .Mouse { kind, .. } && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
+            let _ = feed_input(mut s.feed, below_drawer(s.drawer, body_event(s.frame, ev)))
+        }
+        return .Redraw
+    }
+    if s.comparing is .Some(_) && ev is .Key { code, mods, kind } && kind == terminal.KEY_PRESS {
+        if (mods & terminal.MOD_CTRL) != 0 && code == 113 { return .Quit }
+        if code == terminal.KEY_ESCAPE || (mods & terminal.MOD_CTRL) != 0 && code == 99 {
+            s.comparing = .None
+            s.notice = "Interrupted"
+            return .Redraw
+        }
+        if code == terminal.KEY_ENTER { return .None }
+    }
+    if s.preparing is .Some(_) { return preparation_input(mut e, mut s, ev) }
+    if s.install is .Some(_) { return install_keys(mut e, mut s, ev) }
+    if s.preferences is .Some(_) { return preferences_keys(mut e, mut s, ev, rx) }
+    if s.warnings {
+        if warning_input(mut s, e.defaults.modes.warnings, ev) {
+            let cmd = browser_command(NEW_ISSUE) ?? { s.notice = "Cannot open browser"; return .Redraw }
+            s.notice = if (try request_page(mut e, .Browser { cmd })) is .Ok { "Opening GitHub. No warnings included." } else { "Cannot open browser" }
+        }
+        return .Redraw
+    }
+    if s.worksheet is .Some(index) { return worksheet_keys(mut e, mut s, index, ev, rx) }
+    if s.undo.take() is .Some(dialog) {
+        let page = dialog
+        if confirmation_input(mut page.choice, ev) is .Some(yes) {
+            let file = page.request is .File { .. }
+            undo_choice(mut e, mut s, move page, yes) catch { std.sys.IoError { path, .. } => { s.notice = if file { "Undo refused: $path" } else { path } } }
+        } else { s.undo = .Some(move page) }
+        return .Redraw
+    }
+    if s.worktree is .Some(_) { return checkout_keys(mut e, mut s, ev, rx) }
+    if s.picker is .Some(_) { return picker_keys(mut e, mut s, ev, rx) }
+    if s.choices is .Some(_) { return setting_keys(mut e, mut s, ev) }
+    if s.processes.open {
+        if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            if ctrl && code == 113 { return .Quit }
+            if ctrl && (code == 99 || code == 67) && s.started is .Some(_) { s.processes.open = false }
+            else if inspector_copy(code,mods) {
+                if s.processes.scroll < s.processes.visible.len() { s.copy = .Some(s.processes.visible[s.processes.scroll].detail.clone()) }
+            } else if code == terminal.KEY_F1+4 {
+                refresh_processes(mut e,mut s) catch { std.sys.IoError { path,.. } => s.processes.notice = path }
+            } else { process_key(mut s.processes,code) }
+        } else { let _ = process_mouse(mut s.processes,ev) }
+        if s.processes.follow.take() is .Some(id) {
+            if id == s.sid { s.processes.open = false }
+            else if s.started is .Some(_) || s.direct is .Some(_) { s.processes.notice = "Finish the current turn before switching sessions" }
+            else if metadata(child_path(e.defaults.home,"sessions"),id) is .Some(m) {
+                match try switch_chat(mut e,mut s,m) {
+                    .Ok => s.processes.open = false
+                    .Err(error) => s.processes.notice = single(error.path)
+                }
+            } else { s.processes.notice = "Session unavailable" }
+        }
+        if s.processes.open { return .Redraw }
+        if !(ev is .Key { code, mods, .. } && (code == 99 || code == 67) && (mods & terminal.MOD_CTRL) != 0) { return .Redraw }
+    }
+    if s.transcript is .Some(_) {
+        if s.transcript is .Some(page) && page.back is .Some(i) {
+            if tab_event(s.tabs,i,s.sheets.len(),ev) is .Some(next) && next < s.sheets.len() {
+                if next != i { code_history(mut e,mut s,next,true) catch { std.sys.IoError { path,.. } => s.notice = path } }
+                return .Redraw
+            }
+            if ev is .Mouse { kind: terminal.MOUSE_PRESS,button: 0,col,row,.. } && col < 16 && row == (if page.history_tabs { 2 } else { 1 }) {
+                context_key(mut e,mut s,terminal.KEY_ESCAPE)
+                return .Redraw
+            }
+        }
+        if s.transcript is .Some(view) && inspector_button(view,ev) is .Some(key) {
+            context_key(mut e,mut s,key)
+            return .Redraw
+        }
+        if s.transcript.take() is .Some(doc) {
+            let pane = doc
+            let handled = audit_input(mut pane,ev,rx) || inspector_mouse(mut pane,ev)
+            s.transcript = .Some(move pane)
+            if handled { return .Redraw }
+        }
+        if drag_start(mut s, ev, s.width) { return .Redraw }
+        if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            if ctrl && code == 113 { return .Quit }
+            if ctrl && (code == 99 || code == 67) && s.started is .Some(_) { s.transcript = .None; s.processes.open = false }
+            else if s.transcript is .Some(view) && !view.confirm && view.loading is .None && code == terminal.KEY_F1 + 4 {
+                let page = view.tab
+                let back = view.back
+                if page == .Context { inspect_context(e,mut s) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                else if page == .Notebook { code_history(mut e,mut s,back ?? (s.selected_sheet ?? 0),back is .Some(_)) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                else { open_page(mut e,mut s,if page == .Trace { .Trace } else if page == .Audit { .Audit } else { .Edits },back) catch { std.sys.IoError { path, .. } => s.notice = path } }
+                return .Redraw
+            } else if inspector_copy(code,mods) && s.transcript.take() is .Some(doc) {
+                let pane = doc
+                if visible_rows(pane) > 0 && !pane.confirm {
+                    let row = pane.rows[visible_row(pane,pane.selected)]
+                    let value = if pane.raw && row.raw is .Some(text) { text } else { row.body }
+                    s.copy = .Some(value.clone())
+                }
+                s.transcript = .Some(move pane)
+                return .Redraw
+            }
+            else { context_key(mut e, mut s, code); return .Redraw }
+        } else { return .None }
+    }
+    if !s.sid.is_empty() && s.pending is .None {
+        if !s.drawer.open && ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_ESCAPE && s.notice == MODE_HINT {
+            s.notice = ""
+            return .Redraw
+        }
+        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.notebook {
+            if pick_input(mut e, mut s, ev) || cell_input(mut e, mut s, ev, rx) { return .Redraw }
+        }
+        if !s.drawer.open && s.feed.search is .None && s.feed.selected is .None && !s.dock.filtering && s.composer.active is .None &&
+            ev is .Key { code, mods, kind } && menu_key(e, mut s, tui.KeyEvent { code, mods, kind }) { return .Redraw }
+        if !s.drawer.open && message_input(mut s, ev, rx) { return .Redraw }
+        if s.drawer.open && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE &&
+            (code == 99 || code == 67) && (mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER) {
+            let feeds = s.drawer.feeds
+            if feeds.focus == 0 { s.copy = .Some(std.text.join(member_details(s.drawer, member_index(s.drawer)), "\n")) }
+            else {
+                let line = if feeds.focus == 1 { feeds.plans } else { feeds.changes }
+                if line.index < line.items.len() { s.copy = .Some(line.items[line.index].text.clone()) }
+            }
+            return .Redraw
+        }
+        let physical = if s.drawer.open { ev.clone() } else { body_event(s.frame, ev) }
+        let shortcut = ev is .Key { code,kind: terminal.KEY_PRESS,.. } && code == terminal.KEY_F1 + 5
+        let meter = ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0,col,row,.. } && meter_hit(s.frame,col.to_u64(),row.to_u64())
+        if !s.drawer.open && (shortcut || meter) {
+            if e.ready.len() > 0 { s.limits = .Some(edit_limits(e.ready.view_linear()[0].record.meta,e.defaults.cfg,e.defaults.options.window)) }
+            return .Redraw
+        }
+        if !s.drawer.open && ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
+            let f = s.frame
+            let x = col.to_u64()
+            let y = row.to_u64()
+            if y == f.input && f.badge > 0 && x >= f.badge && x+2 < f.x+f.width {
+                s.show_connection = std.sys.Clock.now().saturating_add(6_000_000_000)
+                return .Redraw
+            }
+        }
+        if !s.drawer.open && click && pressed is .Some(control) && ev is .Mouse { row,col,.. } {
+            if composer_hit(s,col.to_u64(),row.to_u64()) != pressed { return .Redraw }
+            match control {
+                .Mode => {
+                    if !s.draft.is_empty() { s.notice = MODE_HINT; return .Redraw }
+                    s.draft.set_text("/code ")
+                    suggest_prompt(e,mut s)
+                }
+                .Stop => {
+                    for task in e.busy.view_linear() { task.cancel.close() }
+                    s.stopping = true
+                }
+                .Promote(index) | .Remove(index) => {
+                    s.queue_hits.clear()
+                    if take_followup(mut s.followups,index) is .Some(text) && control is .Promote(_) {
+                        e.priority.with_mutex(|mut q: Priority| { q.queue.push_back(text.clone()) })
+                    }
+                }
+                .Send | .Queue | .Priority => return send_prompt(mut e,mut s,control == .Priority)
+            }
+            return .Redraw
+        }
+        if drawer_input(mut s.drawer, physical) { return .Redraw }
+        let local = below_drawer(s.drawer, physical)
+        if s.notebook && dock_input(mut s.dock, mut s.feed, local, rx) { return .Redraw }
+        let right = if s.notebook && s.dock.pane != 0 && ev is .Mouse { row, .. } && row.to_u64() < s.dock.height + s.drawer.grip + s.frame.y { s.width.saturating_sub(s.dock.pane + 1) } else { s.width }
+        let down = drag_start(mut s, ev, right)
+        if down && s.drag.take() is .Some(d) {
+            let origin = d
+            origin.control = composer_hit(s,origin.x,origin.y)
+            s.drag = .Some(origin)
+        }
+        if link_input(mut e, mut s, local) || down { return .Redraw }
+        let action = local
+        if click && local is .Mouse { button, row, col, mods, sub_x, sub_y, .. } {
+            // Feed widgets receive a single activation, never a drag origin.
+            action = .Mouse { kind: terminal.MOUSE_PRESS, button, row, col, mods, sub_x, sub_y }
+        }
+        if select_undo(mut s, action) { return .Redraw }
+        if feed_input(mut s.feed, action) {
+            return .Redraw
+        }
+    }
+    if ev is .Paste { span } && !s.sid.is_empty() && s.pending is .None {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            let text = std.text.from_utf8_lossy(rx[at..at+size])
+            let _ = s.draft.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
+            suggest_prompt(e, mut s)
+        }
+        return .Redraw
+    }
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 113 { return .Quit }
+        if kind == terminal.KEY_PRESS && code == terminal.KEY_F1 + 4 && !s.sid.is_empty() && s.pending is .None {
+            s.diagnostics.log = WarningLog.text()
+            s.warnings = true
+            return .Redraw
+        }
+        if ctrl && (code == 99 || code == 67 || code == 3) {
+            if kind != terminal.KEY_PRESS { return .Redraw }
+            let now = std.sys.Clock.now()
+            close_menu(e, mut s)
+            if s.started is .None { cancel_discovery(mut e) }
+            if now < s.armed { return .Quit }
+            if s.started is .Some(_) && !s.stopping {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+                s.notice = "Ctrl+C twice to quit · Stopping ${s.activity}"
+            } else {
+                s.armed = now.saturating_add(3_000_000_000)
+                s.notice = "Press Ctrl+C again to quit"
+            }
+            return .Redraw
+        }
+        if s.sid.is_empty() || s.pending is .Some(_) {
+            if code == terminal.KEY_ESCAPE {
+                if s.sid.is_empty() { return .Quit }
+                s.pending = .None
+                s.notice = ""
+                return .Redraw
+            }
+            let yes = code == 121 || code == 89
+            if yes || code == 110 || code == 78 {
+                s.notice = ""
+                if s.pending.take() is .Some(row) {
+                    switch_chat(mut e, mut s, row, .Some(yes)) ?? { s.notice = "Cannot open session" }
+                } else { open_chat(mut e, mut s, yes) ?? { s.notice = "Cannot save folder trust or open session" } }
+                return .Redraw
+            }
+            return .None
+        }
+        let primary = mods == terminal.MOD_CTRL || std.os.target() is .MacOs && mods == terminal.MOD_SUPER
+        if primary && (code == 118 || code == 86 || code == 22) {
+            if kind == terminal.KEY_PRESS {
+                close_menu(e,mut s)
+                s.notice = paste_photo(mut s)
+            }
+            return .Redraw
+        }
+        if mods == 0 && photo_key(mut s, code) { suggest_prompt(e, mut s); return .Redraw }
+        if code == terminal.KEY_UP && mods == terminal.MOD_ALT && s.draft.is_empty() {
+            if e.priority.with_mutex(|mut q: Priority| -> Option<str> { recall_priority(mut q) }) is .Some(item) {
+                s.draft.set_text(item)
+                return .Redraw
+            }
+            if s.followups.pop_back() is .Some(text) { s.draft.set_text(text) }
+            return .Redraw
+        }
+        if primary && (code == 97 || code == 65 || code == 1) {
+            close_menu(e,mut s)
+            s.draft.select_all()
+            return .Redraw
+        }
+        if primary && (code == 120 || code == 88 || code == 24) {
+            if s.draft.selected_text() is .Some(text) {
+                close_menu(e,mut s)
+                s.copy = .Some(text)
+                s.cutting = true
+            }
+            return .Redraw
+        }
+        if primary && code == terminal.KEY_ENTER {
+            s.modified_enter = true
+            return send_prompt(mut e,mut s,true)
+        }
+        if primary && ctrl && (code == 103 || code == 71 || code == 7) { return send_prompt(mut e,mut s,true) }
+        match s.draft.handle_editor_key(tui.KeyEvent { code, mods, kind }) {
+            .Submit => return submit_chat(mut e, mut s)
+            .Cancel if s.started is .Some(_) => {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+            }
+            .Cancel => cancel_discovery(mut e)
+            _ => suggest_prompt(e, mut s)
+        }
+        return .Redraw
+    }
+    .None
+}
+
+/// Same boundary as the ACP stdout writer. Closing the inbox before joining
+/// the turn releases a producer even when its bounded queue is full.
+@derive(Copy)
+priv enum ChatWake { Terminal(terminal.Waker), Desktop(ui.WindowWaker) }
+
+priv linear struct ChatPump {
+    priv input: std.sync.Channel<TurnEvent>
+    priv output: std.sync.Sink<TurnEvent>
+    priv waker: ChatWake
+}
+
+priv fn pump_chat(move pump: ChatPump) needs { terminal.TermWakeSys, ui.WindowWakeSys } {
+    let ChatPump { input, output, waker } = move pump
+    defer std.sync.Sink.release(move output)
+    defer std.sync.Channel.release(move input)
+    defer input.close()
+    loop {
+        let event = input.recv() ?? break
+        if output.send(move event) is .Err(_) { break }
+        match waker { .Desktop(view) => { let _ = view.wake() }, .Terminal(term) => { let _ = term.wake() } }
+    }
+}
+
+priv fn saved_hint(home: str, sid: str, here: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    if sid.len() < 8 { return }
+    let rows = matching_sessions(home, .None) ?? return
+    let index = resolve(rows, sid) ?? return
+    fill_title(mut rows[index], child_path(home, "sessions"))
+    if rows[index].calls == 0 && rows[index].title.is_empty() { return }
+    let short = sid[0..8]
+    let key = if (try resolve(rows, short)) is .Ok(_) { short.clone() } else { sid.clone() }
+    let suffix = if here { " (or freehands -c for the latest here)" } else { "" }
+    std.sys.Stdio.eprintln("Session saved · freehands --resume $key$suffix")
+}
+
+priv linear struct Console {
+    priv graphics: Graphics = Graphics {}
+    priv last_status: str = ""
+    priv editor: Dispatcher
+    priv chat: Chat
+}
+
+/// Each panel owns its wake pump, workers, session lock and pending input.
+/// The window and terminal are longer-lived than all their pumps.
+priv linear struct ChatPanel {
+    priv app: Console
+    priv inbox: std.sync.Channel<TurnEvent>
+    priv pump: std.sys.Thread<()>
+}
+
+priv fn close_panel(move panel: ChatPanel) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let ChatPanel { app, inbox, pump } = move panel
+    inbox.close()
+    let Console { editor, .. } = move app
+    shutdown_editor(move editor)
+    std.sys.Thread.join(move pump)
+    std.sync.Channel.release(move inbox)
+}
+
+priv fn start_panel(move defaults: EditorDefaults, cwd: str, resume: Option<Meta>, picker: bool, fork: bool,
+    waker: ChatWake) -> ChatPanel needs { ui.WindowWakeSys, terminal.TermWakeSys,
+    std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Poll, std.sys.Net, std.os.Libc, rustls.Native,
+} fails { std.sys.IoError } {
+    let folder = project(cwd, defaults.cfg)
+    let home = defaults.home.clone()
+    let chat = Chat { notebook: defaults.options.notebook ?? true, cwd: cwd.clone(), folder, theme: configured_theme(defaults.cfg) }
+    chat.desktop = waker is .Desktop(_)
+    chat.modified_enter = chat.desktop || std.os.target() is .Windows
+    chat.images = if waker is .Terminal(_) { console_images() } else { std.sys.Env.var("FREEHANDS_IMAGES") != .Some("off") }
+    if resume is .Some(row) { chat.resume = .Some(row.id.clone()) }
+    if picker { chat.picker = new_picker(home, chat, fork)? }
+    let inbox = std.sync.Channel.new<TurnEvent>(32)
+    errdefer std.sync.Channel.release(move inbox)
+    let lines = std.sync.Channel.new<TurnEvent>(4)
+    let output = lines.sink()
+    let pump = ChatPump { input: move lines, output: inbox.sink(), waker }
+    let handle = match std.sys.Thread.spawn(move pump, std.sys.Thread.Options {}, pump_chat) {
+        .Ok(thread) => thread
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let ChatPump { input, output: sender, .. } = move arg
+            std.sync.Channel.release(move input)
+            std.sync.Sink.release(move sender)
+            std.sync.Sink.release(move output)
+            fail provider_error("Terminal event thread")
+        }
+    }
+    defaults.modes.interactive = true
+    let editor = Dispatcher { defaults, console: true, output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
+    let app = Console { editor: move editor, chat }
+    ChatPanel { app: move app, inbox: move inbox, pump: move handle }
+}
+
+priv fn prepare_panel(mut p: ChatPanel) needs { std.sys.Threads, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    if p.app.chat.picker is .None { prepare_chat(mut p.app.editor, mut p.app.chat, p.app.editor.defaults.modes.clone(), .Startup)? }
+}
+
+priv fn run_chat(move defaults: EditorDefaults, resume: Option<Meta>, picker: bool, fork: bool) -> u8 needs { OutputSys, WarningLog, ui.WindowHost, ui.desktop.Host, ui.WindowWakeSys, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Poll, std.sys.Net,
+    std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup,
+} fails { std.sys.IoError } {
+    let here = std.os.physical_path(std.sys.Fs.resolve(".")?) ?? fail provider_error("Workspace root unavailable")
+    let cwd = if resume is .Some(row) { row.cwd.clone() } else { defaults.options.checkout.clone() ?? here.clone() }
+    let home = defaults.home.clone()
+    let (status, sid, final_cwd) = {
+        let capture = start_capture()?
+        defer stop_capture(move capture)
+        let output = capture.out
+        let handle = if std.os.target() is .Windows { OutputSys.handle(output) } else { 0u64 }
+        let config = tui.RunConfig { title: "Freehands", output_fd: output, windows_output: handle, redraw_on_wake: true }
+        let term = std.sys.Env.var("TERM") ?? ""
+        let screen = std.sys.Env.var("STY") is .Some(_) || std.sys.Env.var("TMUX") is .None && term.starts_with("screen")
+        let report = !screen && term != "linux" && term != "dumb"
+        let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_from_env(), config)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        WarningLog.watch(.Some(.Terminal(wake.waker())))
+        defer WarningLog.watch(.None)
+        let panel = start_panel(move defaults, cwd, resume, picker, fork, .Terminal(wake.waker()))?
+        defer close_panel(move panel)
+        rt.set_theme(appearance(panel.app.chat.theme, rt.theme().depth))
+        prepare_panel(mut panel)?
+        let depth = rt.theme().depth
+        if allow_graphics() && (try std.Uuid.v4()) is .Ok(id) {
+            panel.app.graphics.enabled = true
+            panel.app.graphics.counter = (id.lo & 0xffff_ffff).to_u32()
+        }
+        let result = tui.run_layered(mut rt, mut panel.app, config, wake, panel.inbox,
+            { mut state, mut v => draw_chat(mut state.editor, mut state.chat, mut v, screen, graphics_metrics(state.graphics)) },
+            { mut state, move msg => chat_update(mut state.editor, mut state.chat, move msg) },
+            { mut state, ev, rx =>
+                let action = chat_keys(mut state.editor, mut state.chat, ev, rx)
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text,output)) }
+                action
+            },
+            { mut state, mut grid =>
+                completed_draw(mut state.chat.paints, std.sys.Clock.now())
+                paint_drag(mut state.chat, mut grid, depth)
+                if state.chat.copy.take() is .Some(text) { clipboard_done(mut state.chat,clipboard_error(text,output)); true } else { false }
+            },
+            { mut state, mut grid, caps, form, mut out, closing =>
+                if caps.kitty_keyboard_queried && caps.kitty_keyboard { state.chat.modified_enter = true }
+                if report { report_status(mut state.last_status, state.chat, mut out, closing) }
+                image_layer(mut state.graphics, state.chat, mut grid, caps, form, mut out, closing)
+            })
+        if !panel.app.chat.startup_error.is_empty() { fail provider_error(panel.app.chat.startup_error.clone()) }
+        (result, panel.app.chat.sid.clone(), panel.app.chat.cwd.clone())
+    }
+    provide { std.sys.SystemStdio } { saved_hint(home, sid, here == final_cwd) }
+    if status != 0 { fail provider_error("Terminal I/O failed (status $status)") }
+    0
+}
+
+priv fn inspector_copy(code: u32, mods: u8) -> bool {
+    (code == 99 || code == 67) && (mods & terminal.MOD_CTRL != 0 || std.os.target() is .MacOs && mods & terminal.MOD_SUPER != 0)
+}

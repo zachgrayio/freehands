@@ -316,9 +316,11 @@ impl Worker {
             }
         };
         #[cfg(windows)]
-        {
+        let pins = {
+            let pins = monitor::pin_members(&*self.child);
             self.stopped = self.child.start_kill().is_ok();
-        }
+            pins
+        };
         let (status, jobs) = tokio::time::timeout(Duration::from_secs(5), async {
             #[cfg(target_os = "macos")]
             let wait = async {
@@ -332,7 +334,13 @@ impl Worker {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             };
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
+            let wait = async {
+                let status = self.child.wait().await?;
+                monitor::join_members(pins).await?;
+                std::io::Result::Ok(status)
+            };
+            #[cfg(not(any(target_os = "macos", windows)))]
             let wait = self.child.wait();
             tokio::join!(wait, self.jobs.shutdown())
         })
@@ -460,6 +468,7 @@ impl Worker {
                     self.send(&Host::JobResult { result }).await?;
                 }
                 Response::Completed {
+                    writes,
                     launches,
                     status,
                     depth,
@@ -483,6 +492,9 @@ impl Worker {
                             && detail.len() <= 4096),
                         "Invalid notebook binding"
                     );
+                    if !writes.empty() {
+                        monitor::history::writes(path, writes);
+                    }
                     if !launches.is_empty() {
                         #[cfg(unix)]
                         let pid = Some(self.leader);

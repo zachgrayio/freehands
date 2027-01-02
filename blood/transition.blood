@@ -1,0 +1,181 @@
+/// src/session/undo/transition.rs. A branch label describes an immutable
+/// transition; it is never resolved again to display or undo a saved edit.
+namespace freehands
+
+@derive(std.Json)
+priv struct GitUpdate { priv title: str, priv before: str, priv after: str }
+
+priv struct ProjectHead {
+    priv id: git.Oid
+    priv branch: str
+    priv merge: Option<git.Oid> = .None
+}
+
+priv fn project_head(root: str) -> Option<ProjectHead> needs { std.sys.Fs } {
+    let repo = git.discover(root) ?? return .None
+    let id = (git.refs.resolve_head(repo) ?? .None) ?? return .None
+    let head = ProjectHead { id, branch: (git.refs.head_branch(repo) ?? .None) ?? "" }
+    let path = child_path(repo.git_dir, "MERGE_HEAD")
+    if (try std.sys.Fs.read_regular_bounded_nofollow(path, 68)).ok() is .Some(bytes) {
+        let text = bytes.into_str_lossy().trim()
+        if text.len() == id.format().hex_len() { head.merge = git.Oid.try_from_hex(text) }
+    }
+    .Some(head)
+}
+
+priv fn ProjectHead.label(h: ProjectHead) -> str {
+    let short = h.id.to_hex()[0..7].clone()
+    if h.branch.is_empty() { short } else { "${h.branch} · $short" }
+}
+
+priv struct PendingMerge {
+    priv staged: git.Oid
+    priv paths: Vec<str> = []
+    priv external: bool
+}
+
+priv struct GitTracker {
+    priv head: Option<ProjectHead>
+    priv last: str
+    priv base: str
+    priv pending: Option<PendingMerge> = .None
+    priv updates: Vec<GitUpdate> = []
+}
+
+priv struct Movement {
+    priv affected: std.Set<str> = std.Set.new()
+    priv mixed: std.Set<str> = std.Set.new()
+    priv reported: bool = false
+    priv git_only: bool = false
+}
+
+/// A checkout can expose an untracked file by removing an ignore rule. Move
+/// it past the review base *without* adding its bytes to the Git disclosure.
+priv fn previously_ignored(mut db: git.object.Store, mut cache: TreeCache, old: git.Oid, next: git.Oid, path: str,
+    mut rules: Map<str, walk.Ignore>) -> bool needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let end = path.len()
+    loop {
+        let prefix = if (try path[0..end].rfind("/")).ok() is .Some(pos) { pos + 1 } else { 0u64 }
+        let dir = path[0..prefix]
+        if !rules.contains_str(dir) {
+            let file = "$dir.gitignore"
+            let ig = walk.Ignore.empty()
+            let prior = tree_item(mut cache, mut db, old, file)?
+            if prior is .Some((id, _)) && prior != tree_item(mut cache, mut db, next, file)? {
+                let raw = db.read_blob(id)?; ig.add("", std.text.from_utf8_lossy(raw.view_of()))
+            }
+            rules.put(dir.clone(), ig)
+        }
+        if rules.get_view_str(dir) is .Some(ig) && ig.has_any_rules() {
+            let sub = path[prefix..path.len()]
+            if ig.verdict(sub, .File) is .Some(value) { return value }
+            for i in 0..sub.len() {
+                if sub.byte(i) == '/' && ig.verdict(sub[0..i], .Dir) == .Some(true) { return true }
+            }
+        }
+        if prefix == 0 { return false }
+        end = prefix-1
+    }
+}
+
+priv fn delta_old(d: git.diff.FileDiff) -> Option<(git.Oid, u32)> {
+    if d.old_oid is .Some(id) { .Some((id, d.old_mode)) } else { .None }
+}
+
+priv fn delta_new(d: git.diff.FileDiff) -> Option<(git.Oid, u32)> {
+    if d.new_oid is .Some(id) { .Some((id, d.new_mode)) } else { .None }
+}
+
+/// Called under the private repository lock, immediately before and after
+/// each command (or inspection batch), and again at the end of the turn.
+priv fn advance_git(mut t: GitTracker, repo: Snapshots, end: str, external: bool) -> Movement needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError, git.Error } {
+    let pending = t.pending.take()
+    let from = std.mem.replace(mut t.last, end.clone())
+    let prior = std.mem.replace(mut t.head, project_head(repo.root))
+    let change = Movement {}
+    let old = prior ?? return change
+    let next = t.head ?? return change
+    if old.id == next.id {
+        if old.merge == next.merge { t.pending = pending; return change }
+        if old.merge is .None && next.merge is .Some(other) {
+            // An ambiguous base or unreadable index rules out this hypothesis,
+            // not the command checkpoint. Never retain a partial movement.
+            let candidate = Movement {}
+            if (try capture_merge(mut candidate, repo, old.id, other, from, end, external)).ok() is .Some(merge) {
+                change = candidate
+                t.pending = .Some(merge)
+            }
+        } else if pending is .Some(merge) {
+            // An abort can reverse the incoming paths without moving HEAD.
+            for path in merge.paths { let _ = change.affected.insert(path.clone()) }
+        }
+        return change
+    }
+    let project = git.discover(repo.root)?
+    let gitdb = git.object.Store.open(project)?
+    let db = transfer_db(repo, from)?
+    let before = db.read_commit(git.Oid.parse(from)?)?.tree
+    let after = db.read_commit(git.Oid.parse(end)?)?.tree
+    if before == after && pending is .None { return change }
+    let base = db.read_commit(git.Oid.parse(t.base)?)?.tree
+    let ours = gitdb.read_commit(old.id)?.tree
+    let commit = gitdb.read_commit(next.id)?
+    let completing = pending is .Some(_) && next.merge is .None && commit.parents.len() == 2 &&
+        commit.parents[0] == old.id && old.merge == .Some(commit.parents[1])
+    let cache = TreeCache {}
+    let rules = Map.new<str, walk.Ignore>()
+    let delta = git.diff.diff_trees(mut db, .Some(before), .Some(after), git.diff.TreeDiffOptions {})?
+    let clean: Vec<str> = []
+    let exposed: Vec<str> = []
+    for d in delta {
+        let path = d.path
+        let full = "${project.prefix}$path"
+        let a = tree_item(mut cache, mut gitdb, ours, full)?
+        let b = tree_item(mut cache, mut gitdb, commit.tree, full)?
+        if a != b {
+            let _ = change.affected.insert(path.clone())
+            if delta_new(d) != b { let _ = change.mixed.insert(path.clone()) }
+            if !completing && delta_old(d) == a && delta_new(d) == b && tree_item(mut cache, mut db, base, path)? == a {
+                clean.push(path.clone())
+            }
+        } else if a is .None && d.old_oid is .None && tree_item(mut cache, mut db, base, path)? is .None &&
+            previously_ignored(mut gitdb, mut cache, ours, commit.tree, full, mut rules)? {
+            let _ = change.affected.insert(path.clone())
+            exposed.push(path.clone())
+        }
+    }
+    change.git_only = !change.affected.is_empty() && clean.len()+exposed.len() == delta.len()
+    change.reported = !completing && !change.mixed.is_empty()
+    let source = after
+    let outside = external
+    if completing && pending is .Some(merge) {
+        source = merge.staged
+        outside = merge.external
+        for name in merge.paths {
+            let full = "${project.prefix}$name"
+            if tree_item(mut cache, mut db, base, name)? == tree_item(mut cache, mut gitdb, ours, full)? &&
+                tree_item(mut cache, mut db, source, name)? == tree_item(mut cache, mut gitdb, commit.tree, full)? {
+                clean.push(name.clone())
+            }
+        }
+    }
+    if !clean.is_empty() || change.reported {
+        let advanced = git_overlay(repo, mut db, t.base, source, clean)?
+        let label = if outside { "External Git update" } else { "Git" }
+        let to = if old.branch == next.branch { next.id.to_hex()[0..7].clone() } else { next.label() }
+        let title = "$label · ${old.label()} → $to"
+        let update = GitUpdate { title, before: t.base.clone(), after: advanced.clone() }
+        if change.reported {
+            // Show the compound command, not earlier or unrelated changes.
+            for path in change.mixed.items() { clean.push(path.clone()) }
+            update.before = from.clone()
+            update.after = git_overlay(repo, mut db, from, source, clean)?
+        }
+        t.updates.push(update)
+        t.base = advanced
+    }
+    if !exposed.is_empty() { t.base = git_overlay(repo, mut db, t.base, after, exposed)? }
+    change
+}

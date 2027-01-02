@@ -10,9 +10,9 @@
 
 ### Build from source
 
-Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches its own Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build fetches the prebuilt [OCaml SDK](../code_modes/ocaml/README.md#build-once) and V8 library.
+Install [Bazelisk](https://github.com/bazelbuild/bazelisk#installation) as `bazel`, plus Git, Bash, curl and a native C/C++ toolchain. Run Bazel from the checkout root. It reads `.bazelversion` and fetches the pinned Blood compiler sources and bootstrap binary, Rust tools and Python. You do not need to install Cargo, OCaml, opam, Node.js or DuckDB separately. The first build fetches the prebuilt [OCaml SDK](../code_modes/ocaml/README.md#build-once) and V8 library.
 
-- **Linux x86-64:** See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies. *(For a [full-source OCaml SDK build](../bazel/README.md#full-source-build-ocaml-sdk), also install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`.)*
+- **Linux x86-64:** The executable links Wayland client, XCB, xkbcommon, Fontconfig, HarfBuzz and FreeType. Install those runtime libraries even on headless machines. See the [CI package list](../tools/ci/Dockerfile) for Clang, CMake, pkg-config, font and windowing dependencies. *(For a [full-source OCaml SDK build](../bazel/README.md#full-source-build-ocaml-sdk), also install `make`, `patch`, `unzip`, `rsync` and `bubblewrap`.)*
 - **macOS:** Install the Xcode command line tools.
 - **Windows x64:** Use Git for Windows, Visual Studio C++ tools and the Windows SDK. Review the [SDK and runtime license settings](../bazel/README.md) before building. Close installed copies of Freehands before reinstalling.
 
@@ -50,7 +50,7 @@ Set `FREEHANDS_IMAGES=off` to disable previews in both UIs and skip the terminal
 
 Copy a screenshot or bitmap, then paste in **Ask** (Ctrl+V, or ⌘V in the macOS desktop app). Each paste inserts a numbered marker at the cursor. Keep typing, move across a marker with ← or →, or remove it with Backspace or Delete. On send, the model receives the images between the corresponding text segments. Typing a label or pasting a file path does **not** attach a file.
 
-The desktop app and compatible graphics terminals show a small preview strip above the draft. In a local terminal, use **Ctrl+V** directly, not the terminal’s paste-text action. If the terminal intercepts that shortcut, configure it to pass Ctrl+V through. Narrow panes, unsupported terminals and `FREEHANDS_IMAGES=off` keep the inline `[Image 1]` labels. Clipboard image reads are disabled over SSH.
+The desktop app and compatible graphics terminals show a small preview strip above the draft. In a local terminal, use **Ctrl+V** directly, not the terminal’s paste-text action. If the terminal intercepts that shortcut, configure it to pass Ctrl+V through. Narrow panes, unsupported terminals and `FREEHANDS_IMAGES=off` keep the inline `[Image 1]` labels. Clipboard image reads are disabled over SSH. On Linux, install `wl-paste` (Wayland) or `xclip` (X11) to read clipboard PNGs.
 
 ![Two chart previews and their markers in the desktop composer](images/paste-desktop.png)
 
@@ -77,7 +77,7 @@ Interactive sessions in the same directory [coordinate edits](peering.md#try-it)
 
 The terminal interface reports whether it is working, finished, failed or waiting for folder trust with the [program status protocol](https://www.superlogical.com/rex/docs/build/program-status) (OSC 7501). Terminals that support it, such as Rex, can show this on background tabs.
 
-With `freehands --tool bash exec`, each command runs in a fresh shell. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
+With `freehands --tool bash exec`, each command runs in a fresh shell. On Unix, if your environment is already set up, `FREEHANDS_NOTEBOOK_LOGIN=0` skips the startup profile probe and avoids sourcing login profiles for each Bash command. Leave it unset if your commands rely on those profiles. The agent can run a build in the background and read its log in a later call. Background work stops when the task ends, is cancelled or times out. With `--peer`, commands must finish before releasing the workspace.
 
 ## Fork a conversation
 
@@ -126,7 +126,7 @@ Use `/settings` or merge fields into `$FREEHANDS_HOME/config.json` (normally `~/
 
 ```json
 {
-  "theme": "midnight",
+  "theme": "phosphor-red",
   "tool": "auto",
   "auto_providers": ["ocaml", "javascript", "sql", "bash"],
   "parallel_reads": 4,
@@ -142,12 +142,15 @@ In `/settings`, open `auto_providers` and click a checkbox or use ↑/↓ and Sp
 - **Apply** (Ctrl+S) checks the draft, writes `config.json` and closes settings. **Cancel** (Ctrl+D) closes without writing.
 - Provider changes update the current Auto session when it becomes idle. Enabled notebooks keep their bindings and drafts. Disabling a provider closes its notebook. Other open sessions keep their own provider lists; use `/code auto` to reload yours.
 - **Estimated cost** is hidden in the chat footer by default. Set `"show_cost": true` to display it beside the context meter. `/usage` still reports usage on request.
-- **Ignored file previews** are off by default because ignored files can contain secrets. Set `"preview_ignored_edits": true` to [expand local text changes](peering.md#checkpoints-undo-and-lifecycle) in chat. Resumed sessions show metadata only.
-- **Theme** defaults to Midnight unless you select a different theme. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
+- **[Filesystem activity](filesystem-activity.md)** (experimental): launch with `FREEHANDS_FS_ACTIVITY=1` to log helper write paths and watch nearby directories during model turns. Search with `/audit` or the desktop **Audit** tab. Off by default; paths can be sensitive and nearby changes may be unrelated.
+- **Ignored files:** In live chat, [declared text edits](peering.md#checkpoints-undo-and-lifecycle) made with notebook write helpers automatically show a read-only diff marked `Ignored`. Shell and build changes get no inline text. Resumed sessions show metadata only.
+- **Theme** defaults to Phosphor Red in Blood and Midnight in the Rust reference. A saved theme overrides the default. Changes apply immediately. The default `tool` and `parallel_reads` apply on session open. Restart to load other defaults. A resumed session can have its own [code mode](code-modes.md).
 
 For a single run, use `--auto-providers sql,bash` or set `FREEHANDS_AUTO_PROVIDERS=sql,bash`. This selects Auto without changing your file. While the override is active, editing `auto_providers` changes only the saved default. See [peering](peering.md) before changing edit declarations.
 
 ## Steering and request reuse
+
+In the **Ask** draft, press **Ctrl+A** to select all lines. Type or paste to replace the selection; **Esc** keeps the text. **Shift+arrows** extend the selection. **Ctrl+X** cuts it, **Ctrl+U** undoes, **Ctrl+R** redoes, and **Ctrl+Y** inserts the editor’s last cut (not the system clipboard). **Ctrl+W** deletes the previous word. **Ctrl+C** is reserved for interrupting the agent. In the terminal, use your emulator’s paste shortcut. In `/resume`, Ctrl+A switches folder scope instead.
 
 Press **Enter** to send. While the agent works, choose when it should receive your message:
 
@@ -181,5 +184,7 @@ Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. T
 bazel test //...
 bazel run //tools/distribution:package -- --check
 ```
+
+For just the archive, `bazel build -c opt //tools/distribution:archive` writes the platform ZIP or tarball under `bazel-bin/tools/distribution/` using `rules_pkg`.
 
 `--check` extracts the Bazel-built archive and verifies each provider with and without its siblings, without copying the archive to the workspace root. To keep a release archive, use `bazel run -c opt //tools/distribution:package`.

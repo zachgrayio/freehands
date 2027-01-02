@@ -1,0 +1,173 @@
+/// Build-only Bazel adapter. Each invocation uses a private, offline Blood workspace.
+namespace driver
+
+priv fn input(name: str, manifest: Map<str, str>) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if manifest.get_cloned_str(name) is .Some(path) { return path }
+    let root = std.sys.Env.var_non_empty("TEST_SRCDIR") ?? std.sys.Fs.resolve(".")?
+    std.path.join(root, name)
+}
+
+priv fn execute(program: str, args: Vec<str>, cwd: str, env: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd.env = .Some(env.clone())
+    let _ = std.sys.Process.run(cmd)?
+}
+
+priv fn invoke(dir: str, args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let manifest = Map.new<str, str>()
+    if std.sys.Env.var_non_empty("RUNFILES_MANIFEST_FILE") is .Some(path) {
+        let contents = std.sys.Fs.read_text(path) ?? fail std.sys.IoError { kind: .Invalid, path }
+        for line in contents.split("\n") {
+            if (try line.find(" ")).ok() is .Some(i) {
+                manifest.put(line[0..i].clone(), line[i+1..line.len()].trim_end())
+            }
+        }
+    }
+    let operation = args[0].clone()
+    let archive = input(args[1], manifest)?
+    // Git Bash tar treats C: and D: as remote hosts. Use Windows bsdtar for ZIP too.
+    let tar = if std.os.target() is .Windows {
+        std.path.join(std.sys.Env.var_non_empty("SYSTEMROOT") ?? "C:\\Windows", "System32/tar.exe")
+    } else { "tar" }
+    let compiler = input(args[2], manifest)?
+    // Apple's driver locates libclang_rt.osx.a for @available checks in the Metal host.
+    let clang = if std.os.target() is .MacOs { "/usr/bin/clang" } else { input(args[3], manifest)? }
+    let env: Vec<str> = ["BLOOD_CC=$clang", "BLOOD_DAEMON=0",
+        "BLOOD_OFFLINE=1", "BLOOD_TOOLCHAIN=local", "BLOOD_TOOLCHAIN_AUTO=0", "BLOOD_NO_VERDICT_CACHE=1",
+        "BLOOD_CACHE_DIR=$dir/cache"]
+    // Let Blood size LLVM parallelism for the host's CPU and memory.
+    if operation != "--release" && operation != "compiler" && operation != "worker-release" {
+        env.push("BLOOD_JOBS=4")
+    }
+    let sources: u64 = 5
+    if std.os.target() is .Windows {
+        if args.len() < 9 { fail std.sys.IoError { kind: .Invalid, path: "Windows CRT" } }
+        let support = input(args[5], manifest)?
+        let dynamic = input(args[6], manifest)?
+        let headers = input(args[7], manifest)?
+        let sdk = input(args[8], manifest)?
+        env.push("LIB=$support;$dynamic;$sdk/ucrt/x64;$sdk/um/x64")
+        env.push("INCLUDE=$headers;$sdk/ucrt;$sdk/shared;$sdk/um")
+        env.push("BLOOD_WIN_DIRECT_LLD=off")
+        sources = 9
+    }
+    if std.os.target() is .MacOs { env.push("BLOOD_DIRECT_LD=off") }
+    for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR"] { env.push("$key=$dir") }
+    for key in ["PATH", "PATHEXT", "SystemRoot", "ComSpec", "WINDIR", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    let cwd = std.path.join(dir, "src")
+    std.sys.Fs.make_dir_all(cwd)?
+    // Standalone std-only tools need just the release seed, not a source
+    // checkout, the application compiler bootstrap or its native libraries.
+    if operation == "tool" || operation == "tool-test" {
+        execute(tar, ["-xf", compiler], dir, env)?
+        for i in sources..args.len() {
+            let src = input(args[i], manifest)?
+            let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+            let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, std.path.join(cwd, name))?
+        }
+        let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
+        let task: Vec<str> = if operation == "tool-test" { ["test", "."] } else { ["build", "--dev", args[1].clone(), "-o", input(args[4], manifest)?] }
+        execute(seed, task, cwd, env)?
+        return
+    }
+    env.push("BLOOD_STD_STORE=0")
+    execute(tar, ["-xf", archive, "--strip-components=1"], cwd, env)?
+    if operation == "compiler" {
+        execute(tar, ["-xf", compiler], dir, env)?
+        let seed = std.path.join(dir, if std.os.target() is .Windows { "bin/blood.exe" } else { "blood" })
+        execute(seed, ["load", "--stage-only", "."], cwd, env)?
+        // Optimize the cached build tool even for development. This does not
+        // set the optimization level of the host, worker or tests it builds.
+        execute(seed, ["build", "--release", "--opt", "1", "blood.drive.main", "-o", input(args[4], manifest)?], cwd, env)?
+        return
+    }
+    if operation == "worker" || operation == "worker-release" {
+        stage_worker(cwd, args, sources, manifest)?
+        execute(compiler, ["load", "--stage-only", "."], cwd, env)?
+        let mode = if operation == "worker-release" { "--release" } else { "--dev" }
+        execute(compiler, ["build", mode, "blood.repl.main", "-o", input(args[4], manifest)?], cwd, env)?
+        return
+    }
+    let lib = std.path.join(cwd, "pkg/rustls/lib")
+    std.sys.Fs.make_dir_all(lib)?
+    let name = if std.os.target() is .Windows { "rustls.lib" } else { "librustls.a" }
+    let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources], manifest)?)?, std.path.join(lib, name))?
+    let ipc = std.path.join(cwd, "pkg/iceoryx2/lib")
+    std.sys.Fs.make_dir_all(ipc)?
+    let archive_name = if std.os.target() is .Windows { "iceoryx2_ffi_c.lib" } else { "libiceoryx2_ffi_c.a" }
+    let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(input(args[sources + 1], manifest)?)?, std.path.join(ipc, archive_name))?
+    sources += 2
+    if std.os.target() is .Linux {
+        execute(tar, ["-xf", input(args[sources], manifest)?], cwd, env)?
+        sources += 1
+    }
+    if operation == "test" {
+        // The native runner otherwise sets an independent 30 s limit per
+        // case. Bazel owns the watchdog for the whole target, including setup.
+        if std.sys.Env.var_non_empty("TEST_TIMEOUT") is .Some(seconds) {
+            env.push("BLOOD_TEST_TIMEOUT_MS=${seconds}000")
+        }
+        let bundle = std.path.join(dir, "bundle")
+        std.sys.Fs.make_dir_all(bundle)?
+        execute(tar, ["-xf", input(args[4], manifest)?], bundle, env)?
+        let suffix = if std.os.target() is .Windows { ".exe" } else { "" }
+        env.push("FH_TEST_BUNDLE=$bundle")
+        env.push("FH_TEST_HOST=${std.path.join(bundle, "freehands$suffix")}")
+        env.push("FH_TEST_TREE=${input(args[sources], manifest)?}")
+        env.push("FH_TEST_JS=${std.path.join(bundle, "freehands_javascript$suffix")}")
+        env.push("FH_TEST_MODES=${args[sources + 1]}")
+        env.push("FH_TEST_ARCHIVE=${input(args[sources + 2], manifest)?}")
+        env.push("FH_TEST_CORE=${input(args[sources + 3], manifest)?}")
+        env.push("FH_TEST_REFERENCE=${input(args[sources + 4], manifest)?}")
+        sources += 5
+    }
+    let root = std.path.join(cwd, "freehands")
+    std.sys.Fs.make_dir_all(root)?
+    for i in sources..args.len() {
+        let src = input(args[i], manifest)?
+        let name = std.path.file_name(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+        // Embed the same prompt assets as the Rust include_str! calls, without
+        // interpreting provider instructions or paths as template source.
+        if name.ends_with(".txt") || name == "models.json" || name == "settings.json" {
+            let text = std.sys.Fs.read_text(src) ?? fail std.sys.IoError { kind: .Invalid, path: src }
+            let key = name.split(".")[0].clone()
+            let literal = std.json.encode(text).replace("$$", "$$$$")
+            let code = "namespace freehands\npriv const ${key}_template: str = ${literal}\n"
+            std.sys.Fs.write_atomic(std.path.join(root, "${key}_template.blood"), code)?
+            continue
+        }
+        let dest = match name {
+            "host.blood" => std.path.join(cwd, "package.blood")
+            "workspace.blood" => std.path.join(cwd, name)
+            _ => std.path.join(root, name)
+        }
+        if std.sys.Fs.exists(dest)? { std.sys.Fs.remove(dest)? }
+        let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(src)?, dest)?
+    }
+    execute(compiler, ["load", "--stage-only", "."], cwd, env)?
+    if operation == "test" {
+        execute(compiler, ["test", "freehands/", "pkg/latex/", "pkg/rustls/", "pkg/rkyv/", "pkg/iceoryx2/", "pkg/tui/gpu/", "pkg/git/worktrees_tests.blood", "pkg/git/fanout_tests.blood", "std/sys/win_process/pipes_tests.blood", "std/sys/process/control_tests.blood"], cwd, env)?
+    } else {
+        execute(compiler, ["build", operation.clone(), "freehands.main", "-o", input(args[4], manifest)?], cwd, env)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 5 { return 2 }
+        let tmp = std.sys.Env.var_non_empty("TEST_TMPDIR") ?? std.sys.temp_dir()
+        let dir = std.os.temp_dir(tmp, "blood") ?? { std.sys.Stdio.eprintln("cannot create workspace under $tmp"); return 1 }
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        try { invoke(dir, args)?; 0u8 } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind: $path"); 1 }
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("${args[0]} failed: ${output.status} ${output.stderr}"); 1 }
+        }
+    }
+}

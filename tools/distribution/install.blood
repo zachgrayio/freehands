@@ -1,0 +1,70 @@
+/// Install already-verified rules_pkg outputs. No archive or layout assembly.
+namespace distribution
+
+priv fn host() -> str { if std.os.target() is .Windows { "freehands.exe" } else { "freehands" } }
+priv fn invalid(path: str) -> std.sys.IoError { std.sys.IoError { kind: .Invalid, path: path.clone() } }
+
+priv fn paths(root: str, windows: bool) -> (str, str) {
+    if windows { (root.clone(), root.clone()) }
+    else { (std.path.join(root, "lib/freehands"), std.path.join(root, "bin")) }
+}
+
+priv fn default_root() -> str needs { std.sys.Env } fails { std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let dir = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? std.path.join(std.sys.Env.var_non_empty("USERPROFILE") ?? fail invalid("Specify --root"), "AppData/Local")
+        return std.path.join(dir, "Programs/Freehands")
+    }
+    std.path.join(std.sys.Env.var_non_empty("HOME") ?? fail invalid("Specify --root"), ".local")
+}
+
+priv fn writable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let meta = std.sys.Fs.lstat(path)?
+    if meta.kind != .File { fail invalid(path) }
+    if (meta.mode & 128) != 0 { return }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, (meta.mode.to_u32() & 511) | 128)?
+}
+
+/// Fs.copy_file uses a fresh sibling and rename, never in-place truncation.
+priv fn copy(src: str, dst: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows && std.sys.Fs.exists(dst)? { writable(dst)? }
+    let _ = std.sys.Fs.copy_file(src, dst)?
+    writable(dst)?
+}
+
+priv fn copy_tree(src: str, dst: str, last: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dst)?
+    if std.sys.Fs.lstat(dst)?.kind != .Dir { fail invalid(dst) }
+    for item in std.sys.Fs.list(src)? {
+        if item.name == last { continue }
+        let from = std.path.join(src, item.name)
+        let to = std.path.join(dst, item.name)
+        if std.sys.Fs.lstat(from)?.kind == .Dir { copy_tree(from, to)? } else { copy(from, to)? }
+    }
+    // Do not publish a new host when updating a worker or its resources failed.
+    if !last.is_empty() { copy(std.path.join(src, last), std.path.join(dst, last))? }
+}
+
+priv fn entrypoint(bin: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(bin)?
+    let staging = std.os.temp_dir(bin, "link") ?? fail invalid(bin)
+    defer { let _ = (try std.sys.Fs.remove_tree(staging)).ok() }
+    let link = std.path.join(staging, host())
+    std.sys.Fs.symlink("../lib/freehands/freehands", link)?
+    std.sys.Fs.rename(link, std.path.join(bin, host()))?
+}
+
+priv fn install(src: str, root: str) needs { std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let (bundle, bin) = paths(root, std.os.target() is .Windows)
+    copy_tree(src, bundle, host())?
+    if !(std.os.target() is .Windows) { entrypoint(bin)? }
+    let exe = std.path.join(bin, host())
+    let label = if bin == bundle { exe } else { "$exe -> ${std.path.join(bundle, host())}" }
+    std.sys.Stdio.write_out("Installed $label\n")?
+    let actual = std.sys.Fs.resolve(bin)?
+    for dir in std.path.split_paths(std.sys.Env.var("PATH") ?? "") {
+        if (try std.sys.Fs.resolve(dir)).ok() is .Some(path) && path == actual { return }
+    }
+    std.sys.Stdio.write_out("Add $bin to PATH to run freehands from any directory.\n")?
+}

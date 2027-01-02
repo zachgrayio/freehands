@@ -1,0 +1,54 @@
+/// ui/chat/history.rs::samples. Only typed telemetry members are decoded;
+/// neither argv nor a running flag can be recovered from a saved session.
+namespace freehands
+
+@derive(std.Json)
+priv struct ResourceEvent { priv ts: u64 = 0, priv kind: str, priv data: ResourceData }
+
+@derive(std.Json)
+priv struct ResourceData {
+    priv output_file: str = ""
+    priv exit_code: Option<i32> = .None
+    priv reason: str = ""
+    priv duration_s: Option<f64> = .None
+    priv command: Option<str> = .None
+    priv cpu: Option<f64> = .None
+    priv ram: Option<f64> = .None
+    priv members: Vec<ProcessMember> = []
+}
+
+priv fn saved_report(data: ResourceData) -> ProcessReport {
+    let r = ProcessReport { cpu: data.cpu, ram: data.ram }
+    for m in data.members {
+        if r.members.len() == MEMBER_LIMIT { break }
+        let image = if m.image is .Some(name) { member_name(name) } else { "process" }
+        r.members.push(ProcessInfo { pid: m.pid, parent: m.parent, created: m.created, image,
+            cpu: m.cpu, bytes: .Some(m.bytes), duration_s: m.duration_s })
+    }
+    r
+}
+
+/// The file name is an opaque key. Never open or resolve a path from a log.
+/// The journal and tool_call rows use submission order, resources do not.
+priv fn replay_samples(mut f: ChatFeed, dir: str, commands: Vec<[u8; 32]>) needs { std.sys.Fs } {
+    if commands.is_empty() { return }
+    let pending = Map.new<str, ProcessReport>()
+    let next = 0u64
+    let _ = try session_lines(dir, "events.jsonl", |line, _| {
+        let event = std.json.decode_bytes<ResourceEvent>(line) ?? return true
+        let data = event.data
+        if event.kind == "resources" {
+            pending.put(data.output_file.clone(), saved_report(data))
+        } else if event.kind == "tool_call" {
+            let sample = pending.remove(data.output_file)
+            if data.command is .Some(text) {
+                let command = std.crypto.sha256(text)
+                while next < commands.len() && commands[next] != command { next += 1 }
+                if next == commands.len() { return false }
+                f.cells[next].resources = sample
+                next += 1
+            }
+        }
+        next < commands.len()
+    })
+}

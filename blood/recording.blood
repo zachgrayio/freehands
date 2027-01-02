@@ -1,0 +1,323 @@
+/// SELF and API sessions. Preserve extension fields when updating existing metadata. The writer owns the same session.lock as the reference host, and
+/// the display journal is append-only and independent of model history.
+namespace freehands
+
+priv linear struct Recording {
+    priv lock: std.os.Fd
+    priv journal: std.os.Fd
+    priv dir: str
+    priv meta: Meta
+    priv resumed: bool = false
+    priv snapshot_timeouts: u64 = 0
+}
+
+priv fn close_recording(move r: Recording) needs { std.sys.Fs } {
+    let Recording { journal, lock, .. } = move r
+    std.sys.Fs.close_quiet(move journal)
+    std.sys.Fs.lock(lock, .Unlock) ?? ()
+    std.sys.Fs.close_quiet(move lock)
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.num.max(0i64, std.sys.Clock.wall().ns / 1_000_000).to_u64()
+}
+
+@derive(std.Json)
+priv struct DisplayRow {
+    priv ts: u64
+    priv role: str
+    priv text: str
+    priv command: str = ""
+    priv output: str = ""
+    priv exit: i32 = 0
+    priv tool: str = ""
+    @std.Json(omit_empty: true)
+    priv edits: Option<CommandEdits> = .None
+}
+
+priv fn append_row(r: Recording, row: DisplayRow, images: Vec<str> = [], steer: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = if row.role == "user" && !steer {
+        "{\"ts\":${row.ts},\"role\":\"user\",\"text\":${std.json.encode(row.text)},\"images\":${std.json.encode(images)}}"
+    } else if steer || row.role == "assistant" || row.role == "inline_diff" || row.role == "peer_diff" || row.role == "git_update" || row.role == "diff" || row.role == "revised_diff" || row.role == "rejected" {
+        "{\"ts\":${row.ts},\"role\":\"${row.role}\",\"text\":${std.json.encode(row.text)}}"
+    } else { std.json.encode(row) }
+    if data.len() >= 32 << 20 { fail std.sys.io(.Invalid, "journal row exceeds 32 MiB") }
+    data.push("\n")
+    if !r.resumed { std.sys.Fs.write_all(r.journal, data)?; return }
+    // The resumed journal is opened NOFOLLOW; append on the verified
+    // descriptor, not by reopening the name with a different set of flags.
+    append_locked(r.journal, data)?
+}
+
+priv fn accounted(r: Recording, u: UsageTotals) -> Meta {
+    let meta = r.meta.clone()
+    meta.calls = u.calls
+    meta.input = u.input
+    meta.cached = u.cached
+    meta.output = u.output
+    meta.context = u.context
+    meta.cost = u.cost
+    meta.cost_unknown = u.calls != u.priced
+    meta
+}
+
+priv fn save_meta(r: Recording, u: UsageTotals, previous_cwd: Option<str> = .None) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let meta = accounted(r, u)
+    meta.updated = now_ms()
+    let path = std.path.join(r.dir, "session.json")
+    if !r.resumed && previous_cwd is .None { std.sys.Fs.write_atomic(path, std.json.encode(meta))?; return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20)?
+    let original = std.json.Value.parse_bytes(bytes.view_of()) ?? fail std.sys.io(.Invalid, path)
+    if field(original, "id") != meta.id || field(original, "cwd") != (previous_cwd ?? meta.cwd.clone()) { fail std.sys.io(.Invalid, path) }
+    let update = std.json.Value.parse(std.json.encode(meta)) ?? fail std.sys.io(.Invalid, path)
+    let merged = std.json.object()
+    if original is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "compaction_usage" && update.get_view(keys[i]) is .None { merged.push(keys[i], values[i]) }
+        }
+    }
+    if update is .Object { keys, values } {
+        for i in 0..keys.len() { merged.push(keys[i], values[i]) }
+    }
+    let data = std.json.encode(merged.finish())
+    if data.len() > 1 << 20 { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.write_atomic(path, data)?
+}
+
+priv struct NewSession {
+    priv id: str
+    priv cwd: str
+    priv model: str
+}
+
+/// The directory is never reused, and it isn't discoverable until the initial
+/// mirror, journal and exclusive lock are ready and session.json is published.
+priv fn create_recording(home: str, source: NewSession, question: str) -> Recording needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let id = source.id
+    let uuid = std.Uuid.parse(id) ?? fail std.sys.io(.Invalid, "session id")
+    if uuid.text() != id { fail std.sys.io(.Invalid, "session id") }
+    let root = child_path(home, "sessions")
+    std.sys.Fs.make_dir_all(root)?
+    if std.sys.Fs.lstat(root)?.kind != .Dir { fail std.sys.io(.Invalid, root) }
+    let dir = child_path(root, id)
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    errdefer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+    std.sys.Fs.create_dir(std.path.join(dir, "outputs"))?
+    let lock = std.sys.Fs.open(std.path.join(dir, "session.lock"), .ReadWriteCreateNew)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .CreateNew)?
+    let m = Meta { id: id.clone(), title: short_title(question), cwd: source.cwd.clone(), mode: .Local,
+        model: source.model.clone(), effort: "medium", started: now_ms() / 1000, updated: now_ms(),
+        calls: 0, input: 0, cached: 0, output: 0, context: 0, cost: 0.0 }
+    Recording { lock: move lock, journal: move journal, meta: m, dir }
+}
+
+priv fn doc_bytes(items: Vec<std.json.Value>) -> str fails { std.sys.IoError } {
+    if !paired(items) { fail std.sys.io(.Invalid, "unpaired transcript") }
+    let doc = std.json.Writer.new()
+    doc.begin_object()
+    doc.field("items", items)
+    doc.end_object()
+    let bytes = std.json.format_pretty(doc.finish()) ?? fail std.sys.io(.Invalid, "invalid transcript")
+    if bytes.len() > 32 << 20 { fail std.sys.io(.Invalid, "transcript exceeds 32 MiB") }
+    bytes
+}
+
+/// Only the public file can be edited. An unvalidated edit and its rollback
+/// image share the suffix after 'tail' (new messages, calls and results).
+priv struct Fallback {
+    priv items: Vec<std.json.Value>
+    priv tail: u64
+}
+
+/// Hash stops just before the closing array. A snapshot of this state plus
+/// the closing bytes always yields the exact on-disk digest used by pending.json.
+priv struct Mirror {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv hash: std.crypto.Sha256 = std.crypto.Sha256.new()
+}
+
+priv struct SavedPrefix {
+    priv items: Vec<std.json.Value> = []
+    priv saved: u64 = 0
+    priv live: Option<[u8; 32]> = .None
+    priv good: Option<[u8; 32]> = .None
+    priv fallback: Option<Fallback> = .None
+    priv edits: u64 = 0
+    // Canonical, mirrored bytes only while run_model is appending to this
+    // prefix. Never hold a second transcript in an idle lane.
+    priv mirror: Mirror = Mirror {}
+}
+
+priv fn fingerprint(dir: str, name: str, mirror: [u8] = "", digest: Option<[u8; 32]> = .None) -> Option<[u8; 32]> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The unchanged path runs several times per tool. Hash a bounded window
+    // from one verified descriptor, including an EOF probe for growing files.
+    let path = std.path.join(dir, name)
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch {
+        e => {
+            if e.kind == .NotFound { return .None }
+            fail std.sys.io(.Invalid, name)
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != .File || st.len > 32 << 20 { fail std.sys.io(.Invalid, name) }
+    let hash = std.crypto.Sha256.new()
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(65536u64, st.len + 1))
+    let at = 0u64
+    loop {
+        bytes.clear()
+        let n = std.sys.Fs.read_at(fd, at, std.num.min(65536u64, st.len + 1 - at), mut bytes)?
+        if n == 0 { break }
+        at += n
+        if at > st.len { fail std.sys.io(.Invalid, name) }
+        // Compare every byte, not just inode, size or timestamps. A mismatch
+        // on the cached path cannot be mistaken for a matching absent file:
+        // this path is only used with a known, nonempty published document.
+        if mirror.len != 0 && digest is .Some(_) {
+            if st.len != mirror.len || !std.bytes.eq(bytes.view_of(), mirror[at-n..at]) { return .None }
+        } else { hash.update(bytes.view_of()) }
+    }
+    if at != st.len { fail std.sys.io(.Invalid, name) }
+    if mirror.len != 0 && digest is .Some(_) { return if at == mirror.len { digest } else { .None } }
+    .Some(hash.finish())
+}
+
+priv fn verify_checkpoint(dir: str, name: str, expected: Option<[u8; 32]>, mirror: [u8] = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+    if fingerprint(dir, name, mirror, expected)? != expected { fail std.sys.io(.Invalid, "checkpoint changed: $name") }
+}
+
+priv const ARRAY_END: str = "\n  ]\n}"
+
+/// Keep exactly the same pretty JSON as doc_bytes, including indentation.
+/// Only whole, paired batches may follow a published prefix. Revalidate the
+/// combined history as well (duplicate call IDs can cross the boundary).
+priv fn append_document(mut bytes: std.bytes.Bytes, items: Vec<std.json.Value>, saved: u64) fails { std.sys.IoError } {
+    let open = "{\n  \"items\": ["
+    let close: [u8] = ARRAY_END
+    if saved == 0 || saved >= items.len() || !paired(items) || bytes.len() <= close.len ||
+        bytes.view_range(bytes.len() - close.len, bytes.len()) != close { fail std.sys.io(.Invalid, "invalid append base") }
+    let tail: Vec<std.json.Value> = []
+    append_from(mut tail, items, saved)
+    let more = doc_bytes(tail)?
+    if !more.starts_with(open) || bytes.len() - close.len + 1 + more.len() - open.len() > 32 << 20 {
+        fail std.sys.io(.Invalid, "invalid transcript append")
+    }
+    bytes.truncate(bytes.len() - close.len)
+    bytes.push_byte(44)
+    bytes.push_str_range(more, open.len(), more.len() - open.len())
+}
+
+/// Publish last_good first. Never clear a pending batch before both renames.
+priv fn publish_history(dir: str, mut prefix: SavedPrefix, appending: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mirror = std.mem.replace(mut prefix.mirror, Mirror {})
+    let extend = appending && !mirror.bytes.is_empty() && prefix.fallback is .None && prefix.saved < prefix.items.len()
+    let live = if extend { "" } else { doc_bytes(prefix.items)? }
+    let rollback: Option<str> = if prefix.fallback is .Some(old) {
+        let recovery = old.items.clone()
+        append_from(mut recovery, prefix.items, old.tail)
+        .Some(doc_bytes(recovery)?)
+    } else { .None }
+    verify_checkpoint(dir, "last_good.json", prefix.good, mirror.bytes.view_of())?
+    verify_checkpoint(dir, "transcript.json", prefix.live, mirror.bytes.view_of())?
+    let hashed = if extend { mirror.bytes.len() - ARRAY_END.len() } else { 0u64 }
+    if extend { append_document(mut mirror.bytes, prefix.items, prefix.saved)? }
+    else { mirror = Mirror { bytes: std.text.into_bytes(move live) } }
+    let data = mirror.bytes.view_of()
+    let good = std.path.join(dir, "last_good.json")
+    if rollback is .Some(bytes) { std.sys.Fs.write_atomic(good, bytes)? }
+    else { std.sys.Fs.write_atomic(good, data)? }
+    std.sys.Fs.write_atomic(std.path.join(dir, "transcript.json"), data)?
+    if appending && rollback is .None && !prefix.items.is_empty() && data.len <= 12 << 20 && std.bytes.ends_with(data, ARRAY_END) {
+        mirror.hash.update(data[hashed..data.len - ARRAY_END.len()])
+        let final = mirror.hash
+        final.update(ARRAY_END)
+        prefix.live = .Some(final.finish())
+        prefix.mirror = move mirror
+    } else { prefix.live = .Some(std.crypto.sha256(data)) }
+    prefix.good = if rollback is .Some(bytes) { .Some(std.crypto.sha256(bytes)) } else { prefix.live }
+    prefix.saved = prefix.items.len()
+    let pending = std.path.join(dir, "pending.json")
+    if std.sys.Fs.exists(pending)? { std.sys.Fs.remove(pending)? }
+}
+
+/// A successful full request validates the edit, but the recovery file still
+/// describes the old input. In that case pending.json must carry a full base.
+priv fn stage_calls(dir: str, prefix: SavedPrefix, batch: Vec<std.json.Value>, results_only: bool = false) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let base = prefix.good ?? fail std.sys.io(.Invalid, "missing session base")
+    let rollback_through: Option<u64> = if results_only && prefix.fallback is .Some(old) {
+        if old.tail > prefix.saved { fail std.sys.io(.Invalid, "rollback checkpoint boundary") }
+        .Some(old.items.len() + (prefix.saved - old.tail))
+    } else { .None }
+    let full = rollback_through is .Some(_) || prefix.live != prefix.good
+    let items = if full { prefix.items.clone() } else { [] }
+    // A notebook reset or another local note may not yet be on disk.
+    // The delta starts at the durable prefix, not at this response.
+    if !full { append_from(mut items, prefix.items, prefix.saved) }
+    append_from(mut items, batch, 0)
+    let pending = Pending { version: if rollback_through is .Some(_) { 2 } else { 1 }, rollback_through, through: prefix.saved, base: .Some(base[0..32].to_vec()), full, items }
+    let encoded = std.json.encode(pending)
+    if encoded.len() > 32 << 20 { fail std.sys.io(.Invalid, "pending batch exceeds 32 MiB") }
+    verify_checkpoint(dir, "last_good.json", prefix.good, prefix.mirror.bytes.view_of())?
+    std.sys.Fs.write_atomic(std.path.join(dir, "pending.json"), encoded)?
+}
+
+priv fn begin_save(r: Recording, question: str, context: str = "") -> SavedPrefix needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let items: Vec<std.json.Value> = []
+    if !context.is_empty() { items.push(message("developer", context)) }
+    items.push(message("user", question))
+    append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: question.clone() })?
+    let prefix = SavedPrefix { items }
+    if r.meta.mode == .Local { publish_history(r.dir, mut prefix)? }
+    save_meta(r, UsageTotals {})?
+    prefix
+}
+
+/// Preserve original output IDs in the private history, but never the
+/// generated developer prefix. Only public text appears in journal.jsonl.
+priv fn begin_response(r: Recording, mut prefix: SavedPrefix, response: std.json.Value, accepted: Reply, editable: bool = false) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    if !accepted.text.is_empty() {
+        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: accepted.text.clone() })?
+    }
+    if r.meta.mode == .Api {
+        prefix.items.clear()
+        return
+    }
+    let output = response.get_view("output") ?? fail std.sys.io(.Invalid, "missing model output")
+    let items: Vec<std.json.Value> = []
+    for i in 0..output.len() { items.push(output.at(i) ?? fail std.sys.io(.Invalid, "response item")) }
+    if !accepted.calls.is_empty() {
+        if !editable { verify_checkpoint(r.dir, "transcript.json", prefix.live, prefix.mirror.bytes.view_of())? }
+        stage_calls(r.dir, prefix, items)?
+    }
+    prefix.fallback = .None
+    append_from(mut prefix.items, items, 0)
+}
+
+/// Both CLI and editor turns must close open calls before publishing a
+/// recoverable prefix. Never use a failed API turn as a continuation.
+priv fn save_interrupted(r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, reason: str) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    if r.meta.mode == .Api {
+        prefix = SavedPrefix {}
+        usage.context = r.meta.clean_context ?? 0
+    } else {
+        if !paired(prefix.items) { let _ = repair(mut prefix.items) }
+        prefix.items.push(message("developer", "[harness] Previous turn interrupted."))
+    }
+    let _ = try event_row(r.dir, "turn_interrupted", "{\"error\":${std.json.encode(reason)}}")
+    finish_response(r, mut prefix, usage)?
+}
+
+priv fn finish_response(r: Recording, mut prefix: SavedPrefix, usage: UsageTotals, appending: bool = false) needs {
+    std.sys.Fs, std.sys.Clock,
+} fails { std.sys.IoError } {
+    if r.meta.mode == .Local { publish_history(r.dir, mut prefix, appending)? }
+    save_meta(r, usage)?
+}

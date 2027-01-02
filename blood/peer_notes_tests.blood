@@ -1,0 +1,113 @@
+namespace freehands
+
+priv fn peer_example() -> freehands.peer.PeerView {
+    freehands.peer.PeerView { peers: [freehands.peer.Peer { id: "01234567", instance: "first", generation: 1, edited: ["lib.rs"] }] }
+}
+
+test "collaboration instructions are present once and only for live participants" {
+    let solo = freehands.peer.PeerView {}
+    let live = peer_example()
+    let note = peer_digest(solo, live, false, true)
+    assert !peer_digest(solo, live, false, false).contains("editing")
+    assert note.split("Declare writes in editing").len() == 2 && note.contains("never the outbox")
+    assert note.contains("Optional plan: $$FREEHANDS_SESSION/outbox.md") && note.contains("reservations and recent edits")
+    assert note.contains("freehands peer context <id>") && note.contains("freehands peer say --to <id>")
+    assert !peer_digest(live, solo, false, true).contains("Declare writes in editing")
+    assert peer_digest(solo, solo, false, true).is_empty()
+    let gone = freehands.peer.PeerView { departures: [("first", "01234567")] }
+    assert peer_digest(live, gone, false, true).split("exited").len() == 2
+    assert peer_digest(gone, gone, false, true).is_empty()
+}
+
+test "late paths and another edit of the same file are new reports" {
+    let previous = peer_example()
+    let current = previous.clone()
+    current.peers[0].phase = "running"
+    assert peer_digest(previous, current, false, true).contains("prior edit: lib.rs")
+    assert peer_digest(previous, current, true, true).is_empty()
+    current.peers[0].generation += 1
+    for stored in [true, false] { assert peer_digest(previous, current, stored, true).contains("edited: lib.rs") }
+    previous = current.clone()
+    current.peers[0].edited = ["other.rs"]
+    assert peer_digest(previous, current, false, true).contains("edited: other.rs")
+    current.peers[0].edited.clear()
+    assert peer_digest(previous, current, false, true).contains("recheck workspace")
+    assert !peer_digest(current, current, false, true).contains("recheck workspace")
+}
+
+test "stored context skips activity and delivers the full unread suffix of a rolling inbox" {
+    let previous = peer_example()
+    previous.peers[0].notes = ["old", "seen"]
+    let current = previous.clone()
+    current.peers[0].phase = "migrating"
+    current.peers[0].paths.push("legacy_codec")
+    assert peer_digest(previous, current, true, true).is_empty()
+    assert peer_digest(previous, current, false, true).contains("migrating")
+    current.peers[0].notes = ["seen", "new question", "second question"]
+    for stored in [true, false] {
+        let tail = peer_digest(previous, current, stored, true)
+        assert tail.contains("new question") && tail.contains("second question") && !tail.contains("seen")
+        assert !peer_digest(current, current, stored, true).contains("question")
+    }
+    current.peers[0].notes = ["🌱".repeat(2000)]
+    current.peers[0].markdown = "big plan".repeat(100)
+    let limited = peer_digest(previous, current, false, true)
+    assert limited.char_count() == 2000 && limited.ends_with("Peer 01234567: freehands peer context 01234567\n")
+}
+
+test "outbox attachment and manual notebook changes are not agent publications" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test")?
+        let path = "/test/outbox.md"
+        std.sys.write_text(path, "prior")?
+        let box = outbox("/test")
+        assert check_outbox(mut box)? is .None
+        std.sys.write_text(path, "manual change")?
+        skip_user_changes(mut box)
+        assert check_outbox(mut box)? is .None
+        std.sys.write_text(path, "agent plan")?
+        assert check_outbox(mut box)? == .Some("agent plan")
+    }
+}
+
+test "outbox compares content even for equal sized replacements" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test")?
+        std.sys.write_text("/test/outbox.md", "plan-v1")?
+        let box = outbox("/test")
+        std.sys.write_text("/test/outbox.md", "plan-v2")?
+        assert check_outbox(mut box)? == .Some("plan-v2") && check_outbox(mut box)? is .None
+    }
+}
+
+test "invalid outbox revisions warn once without reading through a symlink" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/test")?
+        let path = "/test/outbox.md"
+        let box = outbox("/test")
+        std.sys.write_text(path, "α".repeat(512))?
+        assert check_outbox(mut box)? == .Some("α".repeat(512))
+        std.sys.write_text(path, "a".repeat(1025))?
+        assert (try check_outbox(mut box)) is .Err && check_outbox(mut box)? is .None
+        std.sys.Fs.write_atomic(path, [255u8])?
+        assert (try check_outbox(mut box)) is .Err && check_outbox(mut box)? is .None
+        std.sys.write_text(path, "")?
+        assert check_outbox(mut box)? == .Some("")
+        std.sys.Fs.remove(path)?
+        assert check_outbox(mut box)? == .Some("")
+        std.sys.write_text("/test/private", "never publish")?
+        std.sys.Fs.symlink("private", path)?
+        assert (try check_outbox(mut box)) is .Err && check_outbox(mut box)? is .None
+    }
+}
+
+test "peer excerpts are limited to six recent user or assistant items and 8192 UTF-8 bytes" {
+    let items: Vec<std.json.Value> = []
+    for i in 0..7 { items.push(message("user", "$i")) }
+    items.push(message("developer", "not exported"))
+    items.push(std.json.Value.parse(r#"{"role":"assistant","content":[{"text":"first"},{"text":"other"}]}"#)?)
+    assert peer_excerpts(items) == ["2", "3", "4", "5", "6", "first"]
+    items.push(message("assistant", "${"a".repeat(8191)}🌱"))
+    let parts = peer_excerpts(items)
+    assert parts.len() == 2 && parts[0] == "f" && parts[1].len() == 8191
+}

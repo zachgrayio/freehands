@@ -1,0 +1,126 @@
+/// src/peer/cli.rs. The short-lived CLI observer cannot acknowledge epochs,
+/// acquire reservations, or be mistaken for an editor by a roster scan.
+namespace freehands.peer
+
+pub enum Command { List, Context(str), Diff(str), Say { to: Option<str>, message: str } }
+
+priv fn discover(node: iceoryx2.Node, scope: str, strict: bool = false) -> Vec<Member> needs { Iox } fails { Invalid, iceoryx2.Error } {
+    let scan = Scan { inventory: true, discover: true, strict }
+    expect_owner(mut scan, scope, std.Uuid.nil(), node.id)?
+    scan_nodes(node, mut scan)?
+    if scan.uncertain { fail iceoryx2.Error.Unavailable }
+    let members: Vec<Member> = []
+    for i in 1..scan.count {
+        let probe = scan.probes[i]
+        let text = std.text.from_utf8_slice(probe.name[20..56]) ?? ""
+        let session = std.Uuid.parse(text) ?? {
+            if strict { fail Invalid.Membership }
+            continue
+        }
+        let instance = std.Uuid { hi: probe.high, lo: probe.low }
+        members.push(Member { session, instance, membership: .Active })
+    }
+    members.sort_by(|a,b| a.session.text().cmp(b.session.text()))
+    members
+}
+
+priv fn select_member(members: Vec<Member>, prefix: str) -> Member fails { std.sys.IoError } {
+    let found: Option<Member> = .None
+    for m in members {
+        if !m.session.text().starts_with(prefix) { continue }
+        if found is .Some(_) || prefix.is_empty() { fail std.sys.io(.Invalid, "Ambiguous session prefix") }
+        found = .Some(m)
+    }
+    found ?? fail std.sys.io(.Invalid, "Peer not found")
+}
+
+// Sorted as in serde_json::Value, including the legacy shared_md key.
+@derive(std.Json)
+priv struct PublicRow {
+    priv edited: Vec<str>
+    priv editing: Vec<str>
+    priv excerpts: Vec<str>
+    priv generation: u64
+    priv id: str
+    priv outbox_md: Option<str>
+    priv phase: str
+    priv shared_md: Option<str>
+    priv task: str
+    priv title: str
+}
+
+priv fn query(home: str, root: str, command: Command) -> str needs {
+    Iox, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Clock,
+} fails { iceoryx2.Error, WireError, Invalid, std.sys.IoError } {
+    let digest = std.crypto.sha256(root)
+    let scope = "fh/${std.enc.hex_32(digest)[0..16]}"
+    let workspace = get_id(digest, 0)
+    let ipc = ipc_root(home)
+    std.sys.Fs.make_dir_all(ipc)?
+    let hash = std.enc.hex_32(std.crypto.sha256(ipc))
+    let node = open_node(state_root(ipc, hash)?, "fh${hash[0..12]}_", "fh-cli/${std.sys.Process.pid()}")?
+    defer iceoryx2.close_node(move node)
+    clean_observers(node)
+    let members = discover(node, scope)?
+    let recipient: Option<std.Uuid> = .None
+    let targets: Vec<Member> = match command {
+        .List => members.clone()
+        .Context(id) | .Diff(id) => [select_member(members, id)?]
+        .Say { to, message } => {
+            if message.trim_view().is_empty() || message.len() > 1024 { fail std.sys.io(.Invalid, "Expected a 1–1024 byte message") }
+            let dir = std.sys.Env.var_non_empty("FREEHANDS_SESSION") ?? fail std.sys.io(.Invalid, "Run peer say from a Freehands session")
+            let id = std.path.file_name_in(std.path.host_flavor(), dir) ?? fail std.sys.io(.Invalid, "Missing sender session ID")
+            if to is .Some(prefix) { recipient = .Some(select_member(members, prefix)?.instance) }
+            [select_member(members, id)?]
+        }
+    }
+    let rows: Vec<PublicRow> = []
+    for m in targets {
+        let request = std.Uuid.v4() ?? fail std.sys.io(.Invalid, "request UUID")
+        let kind = if command is .Say { message, .. } { Message.Relay { request, target: m.instance, to: recipient, text: message.clone() } }
+            else { Message.ContextReq { request, target: m.instance, include_recent: command is .Context(_) } }
+        let pending = submit(node, scope, m.session, Envelope { workspace, session: std.Uuid.nil(), instance: node.id, seq: 0, kind })?
+        defer iceoryx2.drop_pending(move pending)
+        wake_request(home, scope, m.instance)?
+        let start = std.sys.Clock.now()
+        loop {
+            if std.sys.Clock.now().saturating_sub(start) >= 2_000_000_000 {
+                fail std.sys.io(.TimedOut, "Peer ${m.session.text()} did not reply; delivery unconfirmed")
+            }
+            let e = response(pending, workspace, node.id)? ?? {
+                std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+                continue
+            }
+            if e.instance != m.instance || e.session != m.session { fail std.sys.io(.Invalid, "Peer restarted") }
+            if e.kind is .ContextRes { request: id, snapshot: info, active_paths, notes, excerpts, generation, .. } {
+                if request != id { fail std.sys.io(.Invalid, "Unexpected reply") }
+                if command is .Say { .. } { return "Published note (delivery unconfirmed)" }
+                if command is .Diff(_) { return freehands.peer_patches(home, root, m.session.text(), notes)? }
+                let row = PublicRow { id: m.session.text(), title: info.title.clone(), phase: info.phase.clone(), task: info.task.clone(),
+                    outbox_md: info.outbox_md.clone(), shared_md: info.outbox_md.clone(), editing: active_paths.clone(),
+                    edited: info.edited.clone(), generation, excerpts: excerpts.clone() }
+                if command is .Context(_) { return std.json.encode_pretty(row) }
+                rows.push(row)
+                break
+            }
+        }
+    }
+    std.json.encode_pretty(rows)
+}
+
+pub fn cli(path: str, command: Command) -> str needs {
+    Iox, std.sys.Fs, std.sys.Env, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Clock,
+} fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(path)?
+    let home = std.os.physical_path(path) ?? fail std.sys.io(.Invalid, path)
+    let root = std.os.physical_path(".") ?? fail std.sys.io(.Invalid, "workspace")
+    try { query(home, root, command)? } catch {
+        std.sys.IoError { kind, path: label } => fail std.sys.io(kind, label)
+        iceoryx2.Error.Open(n) => fail std.sys.io(.Invalid, "Peer IPC open: $n")
+        iceoryx2.Error.Send(n) => fail std.sys.io(.Invalid, "Peer IPC send: $n")
+        iceoryx2.Error.Create(n) => fail std.sys.io(.Invalid, "Peer IPC create: $n")
+        iceoryx2.Error.Receive(n) => fail std.sys.io(.Invalid, "Peer IPC receive: $n")
+        WireError.Size => fail std.sys.io(.Invalid, "Invalid peer sample size or alignment")
+        _ => fail std.sys.io(.Invalid, "Invalid peer service or reply")
+    }
+}

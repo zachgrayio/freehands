@@ -1,0 +1,63 @@
+/// src/session/environment.rs. The generated environment and optional final
+/// MCP block are replaceable. Everything between them belongs to the saved
+/// session, even when the project instructions have changed on disk.
+namespace freehands
+
+priv struct ContextBlock {
+    priv header: str
+    priv instructions: str
+    priv mcp: str
+}
+
+priv fn context_block(text: str) -> Option<ContextBlock> {
+    if !text.starts_with("<context>\n<environment>") || !text.ends_with("</context>") { return .None }
+    let end = text.len() - "</context>".len()
+    let header = (std.text.find(text, "</environment>\n") ?? return .None) + "</environment>\n".len()
+    let mcp = end
+    if text[header..end].ends_with("</mcp_servers>\n") {
+        mcp = header + (std.text.rfind(text[header..end], "<mcp_servers>") ?? (end - header))
+    }
+    .Some(ContextBlock { header: text["<context>\n".len()..header].clone(),
+        instructions: text[header..mcp].clone(), mcp: text[mcp..end].clone() })
+}
+
+priv fn environment_update(block: ContextBlock) -> str {
+    "[harness] The current environment and MCP instructions replace earlier ones.\n${block.header}${block.mcp}"
+}
+
+priv fn refresh_header(mut items: Vec<std.json.Value>, current: ContextBlock) -> bool {
+    if items.is_empty() || field(items[0], "role") != "developer" { return false }
+    let content = items[0].get_view("content") ?? return false
+    let text = content.as_str() ?? field(content.at_view(0) ?? return false, "text")
+    let saved = context_block(text) ?? return false
+    if saved.header == current.header && saved.mcp == current.mcp { return false }
+    let value = "<context>\n${current.header}${saved.instructions}${current.mcp}</context>"
+    let next: std.json.Value = if content is .List { items: parts } {
+        let copy = parts.clone()
+        copy[0] = replace_key(parts[0], "text", .Some(.Str { value }))
+        .List { items: move copy }
+    } else { .Str { value } }
+    items[0] = replace_key(items[0], "content", .Some(move next))
+    true
+}
+
+priv fn begin_context(mut prefix: SavedPrefix, meta: Meta, context: str, tool: str, calls: u64) -> bool {
+    let stored = meta.mode == .Api
+    if meta.clean is .None && prefix.items.is_empty() && (stored || calls == 0) {
+        prefix.items.push(message("developer", context))
+    }
+    let current = context_block(context) ?? return false
+    if stored {
+        // The previous Responses input is immutable; send a correction once.
+        if meta.clean is .Some(_) && meta.clean_tool != .Some(tool.clone()) {
+            prefix.items.push(message("developer", environment_update(current)))
+        }
+        return false
+    }
+    // Rolling back an unrelated rejected edit must not revive the old tool.
+    if prefix.fallback.take() is .Some(old) {
+        let _ = refresh_header(mut old.items, current)
+        prefix.fallback = .Some(move old)
+    }
+    refresh_header(mut prefix.items, current)
+}

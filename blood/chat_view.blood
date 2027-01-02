@@ -1,0 +1,473 @@
+namespace freehands
+
+priv fn publish_cell(mut s: Chat, move result: SheetResult) {
+    let SheetResult { id, title, output, cell } = move result
+    let i = cell.index
+    feed_complete(mut s.feed, id, title, output, cell.completed)
+    record_sheet(mut s.sheets[i], move cell, output)
+}
+
+/// A direct cell owns the editor until the journal and interpreter handoff
+/// finish. Publishing its bindings earlier makes Escape cancel an apparently
+/// finished evaluation. Model cells still stream throughout their turn.
+priv fn receive_cell(mut s: Chat, move result: SheetResult) {
+    if s.direct.take() is .Some(request) {
+        request.result = .Some(move result)
+        s.direct = .Some(move request)
+    } else {
+        publish_cell(mut s, move result)
+        s.activity = tool_phase(s.feed.running.len())
+    }
+}
+
+/// Keep locally generated errors and warnings visible after their inline
+/// notice scrolls away. Never mirror a conversation, notebook or tool payload.
+priv fn chat_diagnostic(mut s: Chat, text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    end_stream(mut s.feed)
+    feed_push(mut s.feed, text)
+}
+
+priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.Action needs { std.sys.Stdio, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    match move msg {
+        .Waiting { since } => { s.activity = "Thinking"; s.summary = ""; s.waiting = .Some(since) }
+        .FirstResponse { ms, http } => { s.latency = .Some(ms); s.timing = .None; s.http = http }
+        .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
+        .Frame { .. } => return .None
+        .Workspace { id, text } => feed_workspace_preview(mut s.feed, id, text)
+        .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions, patch.private_rows)
+        .Installing { stage, progress } => {
+            if !(e.checking is .Some(job) && job.stage == stage) { return .None }
+            if s.install.take() is .Some(d) { d.progress = progress; s.install = .Some(move d) }
+        }
+        .Verified { stage, error, result } => return finish_check(mut e, mut s, stage, error, move result)
+        .Files { cwd, files } => {
+            if cwd != s.cwd { return .None }
+            index_links(mut s.feed, s.cwd, move files, s.folder.trusted == .Some(true))
+            if s.menu.at is .None { return .Redraw }
+            refresh_mentions(mut s)
+        }
+        .Models { id, sid, result } => {
+            if sid != s.sid || id != e.discovery_id { return .None }
+            cancel_discovery(mut e)
+            match move result {
+                .Ok((models, _)) => {
+                    s.models = models
+                    if s.menu.models { suggest_prompt(e, mut s) }
+                }
+                .Err(err) => chat_diagnostic(mut s, "Cannot load models: ${single(err.path)}")
+            }
+        }
+        .Branch { cwd, label } => {
+            if cwd != s.cwd || s.branch == label { return .None }
+            s.branch = label
+        }
+        .Peers { sid, cwd, view, patches } => {
+            if sid != s.sid || cwd != s.cwd { return .None }
+            drawer_update(mut s.drawer, move view)
+            for item in move patches { s.deferred.push(move item) }
+            if s.started is .None { flush_peer_changes(e, mut s) }
+        }
+        .Diagnostic { text } => chat_diagnostic(mut s, text)
+        .Line { text } => { end_stream(mut s.feed); feed_push(mut s.feed, text) }
+        .Steering { live, notice } => { s.live = live; s.notice = notice }
+        .Steered { text } => { end_stream(mut s.feed); feed_prompt(mut s.feed, text); s.notice = "" }
+        .Text { text, thought } => {
+            s.waiting = .None
+            if thought {
+                if !s.thinking { return .None }
+                append_summary(mut s.summary,text)
+                return .Redraw
+            }
+            s.output_bytes += text.len()
+            s.summary = ""
+            s.activity = "Writing"
+            feed_delta(mut s.feed,text)
+        }
+        .Tool { id, mode, title, code } => {
+            end_stream(mut s.feed)
+            s.summary = ""
+            feed_start(mut s.feed, id, mode, title, code, .Some(std.sys.Clock.now()))
+            s.waiting = .None
+            s.activity = tool_phase(s.feed.running.len())
+        }
+        .Foreground { sample } => {
+            feed_sample(mut s.feed, sample.id, sample.report)
+            observe_foreground(mut s.processes, move sample)
+        }
+        .Rows { id, reply } => show_grid(mut s, id, move reply)
+        .ProcessHistory { id, catalog } => receive_processes(mut s.processes, id, move catalog)
+        .Page { id, page } => show_page(mut s, id, move page)
+        .BrowserError => s.notice = "Cannot open browser"
+        .Thumbnail { id, bitmap } => {
+            if s.feed.gallery.pending is .Some((request, _)) && request == id {
+                s.feed.reflow = true
+                finish_thumbnail(mut s.feed.gallery, id, move bitmap)
+            } else if s.viewer.take() is .Some(page) {
+                let doc = page
+                finish_thumbnail(mut doc.gallery, id, move bitmap)
+                doc.width = 0
+                s.viewer = .Some(move doc)
+            }
+        }
+        .Picture { id, bitmap, encoded } => show_picture(mut s, id, move bitmap, move encoded)
+        .Document { id, body } => show_document(mut s, id, move body)
+        .GitPatch { id, index, text } => complete_git_patch(mut s.feed, id, index, text)
+        .Compared { id, result } => {
+            if s.comparing != .Some(id) { return .None }
+            s.comparing = .None
+            s.notice = ""
+            match move result {
+                .Ok(text) => show_comparison(mut s.feed, text)
+                .Err(e) => chat_diagnostic(mut s, " ! Error: ${single(e.path)}")
+            }
+        }
+        .Checked { id, status } => {
+            if checked_cell(mut s.composer, id, status) is .Some(active) {
+                submit_cell(mut e, mut s, active, false)
+            } else if s.worksheet is .Some(i) && s.sheets[i].check == .Some(id) {
+                s.sheets[i].diagnostic = status
+                s.sheets[i].check = .None
+            }
+        }
+        .ToolEnd { id, title, output, cell } => {
+            ensure_sheets(mut s, e.defaults.modes)
+            receive_cell(mut s, SheetResult { id, title, output, cell })
+        }
+        .Usage { used, budget, cost } => { s.meter.cost = cost; update_meter(mut s,used,budget) }
+        .Finished { error, stopped, final_text, updates, patch } => {
+            if e.files is .Some(idx) { let _ = idx.changed.try_send(()) }
+            let direct = s.direct.take()
+            if direct is .Some(request) && request.result is .Some(result) { publish_cell(mut s, result.clone()) }
+            end_stream(mut s.feed)
+            feed_finish(mut s.feed)
+            if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
+            for update in updates { feed_git(mut s.feed, update) }
+            if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions, patch.private_rows) }
+            if !stopped && !error.is_empty() { std.sys.Stdio.eprintln(error) }
+            let failed = stopped || !error.is_empty()
+            s.outcome = if stopped || direct is .Some(_) { .Idle } else if failed { .Error } else { .Done }
+            let tenths = (std.sys.Clock.now().saturating_sub(s.started ?? 0)+50_000_000) / 100_000_000
+            if direct is .Some(request) {
+                if request.in_chat {
+                    if failed {
+                        feed_push(mut s.feed, if stopped { "Interrupted" } else { error.clone() })
+                        check_inline(mut e, mut s, request.index)
+                    } else { s.sheets[request.index].chat_code.clear() }
+                } else { finish_user_cell(mut s.sheets[request.index], request.pop, error, stopped) }
+            } else {
+                if stopped || !error.is_empty() { feed_push(mut s.feed, if stopped { "Interrupted" } else { error }) }
+                else { s.feed.lines.push(.Worked { duration: "${tenths/10}.${tenths%10}s" }) }
+            }
+            s.started = .None
+            s.stopping = false
+            s.waiting = .None
+            s.activity = ""
+            s.summary = ""
+            s.live = false
+            s.notice = ""
+            if move (try e.busy.swap_remove(0)) is .Ok(active) { e.ready.push_linear(join_turn(move active)) }
+            flush_peer_changes(e, mut s)
+            commit_auto(mut e, mut s)
+            let unknown = e.priority.with_mutex(|mut q: Priority| -> bool { q.reserved != 0 })
+            if unknown { feed_push(mut s.feed, "Steer outcome unknown. Check before resubmitting.") }
+            if !failed && !unknown {
+                let next = e.priority.with_mutex(|mut q: Priority| -> Option<str> { q.queue.pop_front() }) ?? s.followups.pop_front() ?? return .Redraw
+                if start_chat_turn(mut e, mut s, next) { return .Redraw }
+                e.priority.with_mutex(|mut q: Priority| { q.queue.push_front(next.clone()) })
+            }
+            e.priority.with_mutex(|mut q: Priority| {
+                while q.queue.pop_back() is .Some(item) { s.followups.push_front(item) }
+                q.reserved = 0
+            })
+            restore_followups(mut s)
+        }
+    }
+    .Redraw
+}
+
+/// Keep the opt-in summary in a single transient activity row. Its deltas
+/// can split words; bound retained bytes without cutting UTF-8 sequences.
+priv fn append_summary(mut summary: str, delta: str) {
+    summary.push(terminal.sanitize(delta))
+    if summary.len() > 512 {
+        let start = summary.len()-512
+        while !boundary(summary,start) { start += 1 }
+        summary = summary[start..summary.len()].clone()
+    }
+}
+
+priv fn chat_tail(text: str, width: u64, mut rows: Vec<str>) {
+    let at = 0u64
+    while at <= text.len() {
+        let line = ui.tokens.next_wrapped_line(text, width, mut at)
+        rows.push(text[line.start..line.end].clone())
+    }
+}
+
+priv fn draw_chat(mut e: Dispatcher, mut s: Chat, mut v: tui.View<TurnEvent>, screen: bool = false, metrics: Option<tui.gpu.Options> = .None) needs { WarningLog, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc } {
+    let revision = WarningLog.revision()
+    if s.warnings && revision != s.diagnostics.revision { s.diagnostics.log = WarningLog.text() }
+    s.diagnostics.revision = revision
+    if s.armed > v.now() { v.request_redraw_at(s.armed) }
+    else if s.notice == "Press Ctrl+C again to quit" { s.notice = "" }
+    s.feed.gallery.visible_frame = false
+    for i in 0..s.photos.len() { s.photos[i].preview.visible_frame = false }
+    let image_root = if s.images && s.folder.trusted == .Some(true) { s.cwd.clone() } else { "" }
+    let elapsed: Option<u64> = .None
+    if s.started is .Some(start) {
+        let age = v.now().saturating_sub(start)
+        elapsed = .Some(age)
+        v.request_redraw_at(v.now().saturating_add(80_000_000 - age % 80_000_000))
+    }
+    v.set_title(tab_title(s, elapsed, screen))
+    if s.width != v.width().to_u64() || s.height != v.height().to_u64() { s.drag = .None; s.press = .None }
+    s.width = v.width().to_u64()
+    s.height = v.height().to_u64()
+    if s.viewer.take() is .Some(page) {
+        let doc = page
+        draw_document(mut e, mut doc, image_root, appearance(s.theme, v.color_depth()), mut v, metrics)
+        s.viewer = .Some(move doc)
+        return
+    }
+    if s.preparing is .Some(_) {
+        let t = appearance(s.theme, v.color_depth())
+        v.text("Preparing code modes · Esc cancel", foreground: t.accent.foreground)
+        return
+    }
+    if s.install.take() is .Some(dialog) {
+        let d = dialog
+        draw_install(mut d, appearance(s.theme, v.color_depth()), mut v)
+        s.install = .Some(d)
+        return
+    }
+    if s.preferences.take() is .Some(page) {
+        let menu = page
+        draw_preferences(mut menu, appearance(s.theme, v.color_depth()), mut v)
+        s.preferences = .Some(menu)
+        return
+    }
+    if s.warnings {
+        draw_warnings(mut s.diagnostics, e.defaults.modes.warnings, appearance(s.theme, v.color_depth()), mut v)
+        return
+    }
+    if s.worksheet is .Some(i) {
+        s.tabs = visible_tabs(s, e.defaults.modes, i, v.width().to_u64(), v.height().to_u64())
+        draw_sheet(mut s.sheets[i], e.defaults.modes.modes[i], s.tabs, s.sheets.len(), i, s.started is .Some(_), s.direct is .Some(_), s.theme, mut v)
+        return
+    }
+    if s.picker.take() is .Some(picker) {
+        let page = picker
+        draw_picker(mut page, s.sid.is_empty(), s.theme, mut v)
+        if page.cleanup.take() is .Some(p) {
+            let dialog = p
+            draw_cleanup(mut dialog, appearance(s.theme, v.color_depth()), mut v)
+            page.cleanup = .Some(dialog)
+        } else if page.confirm.take() is .Some(dialog) {
+            let choice = dialog
+            let row = page.rows[page.hits[page.selected]]
+            draw_confirmation(mut choice,"Delete session?",single(row.id),preview_chars(single(title(row)),80),
+                "Moves the session to Freehands’ trash folder.",appearance(s.theme,v.color_depth()),mut v)
+            page.confirm = .Some(choice)
+        }
+        s.picker = .Some(page)
+        return
+    }
+    if s.worktree is .Some(picker) && picker.page != .Actions && (picker.page != .Create || s.width < 48 || s.frame.input < 7) && s.worktree.take() is .Some(menu) {
+        let p = menu
+        draw_checkout(mut p, s.theme, mut v)
+        s.worktree = .Some(p)
+        return
+    }
+    let t = appearance(s.theme, v.color_depth())
+    if s.drawer.open { draw_activity(mut s.drawer, t, mut v); return }
+    if s.processes.open { draw_processes(mut s.processes, s.started is .Some(_), t, mut v); return }
+    if s.transcript.take() is .Some(page) {
+        let active = page
+        if active.back is .Some(i) && i < s.sheets.len() && s.sheets.len() == e.defaults.modes.modes.len() {
+            s.tabs = visible_tabs(s,e.defaults.modes,i,s.width,s.height)
+            active.history_tabs = !s.tabs.is_empty()
+            v.col(width: .Fill,height: .Fill,background: t.base) { mut v =>
+                draw_tabs(s.tabs,s.sheets.len(),i,t,mut v)
+                draw_context(mut active,s.started is .Some(_),t,mut v)
+            }
+        } else { draw_context(mut active, s.started is .Some(_), t, mut v) }
+        s.transcript = .Some(active)
+        return
+    }
+    if s.sid.is_empty() || s.pending is .Some(_) {
+        let root = if s.pending is .Some(_) { s.pending_root.clone() } else { s.folder.root.clone() }
+        v.col(width: .Fill, height: .Fill, background: t.base, padding: tui.Insets.xy(2,1)) { mut v =>
+            v.text("Freehands   /   Folder trust", foreground: t.title.foreground, bold: true)
+            v.text("")
+            v.text("Trust this folder?", foreground: t.title.foreground, bold: true)
+            v.text_untrusted(root, foreground: t.quiet.foreground)
+            v.text("")
+            v.text("Tools run without a sandbox in either mode.", foreground: t.warn.foreground)
+            v.text("Trust also loads the project's instructions, skills and commands.", foreground: t.quiet.foreground)
+            v.text("")
+            v.text(" Y    Trust this folder")
+            v.text(" N    Skip project instructions")
+            v.text(" Esc  Exit")
+            v.text_untrusted(s.notice, foreground: t.warn.foreground)
+        }
+        return
+    }
+    let searching = s.feed.search is .Some(_)
+    let queue: Vec<QueuedRow> = []
+    if !searching && s.feed.selected is .None && s.started is .Some(_) && s.composer.active is .None {
+        e.priority.with_mutex(|mut q: Priority| { queue = queue_rows(s.followups,q) })
+    }
+    let reserved = if queue.is_empty() { 0u64 } else { queue.len()+1 }
+    let help = !s.feed.lines.is_empty() && s.feed.lines[s.feed.lines.len()-1] is .Help
+    let frame = chat_bounds(s.width, s.height, 1, reserved, help)
+    let width = composer_size(s,e.defaults.modes,frame).2.to_u64()
+    let lines = if searching { 1u64 } else if s.composer.active is .Some(i) { s.sheets[i].chat_code.wrap_rows(width) } else { s.draft.wrap_rows(width) }
+    if lines > 1 { frame = chat_bounds(s.width,s.height,lines,reserved,help) }
+    let tray: Vec<TrayLine> = []
+    if !searching && s.composer.active is .None {
+        menu_rows(s.menu, frame.width, frame.available, mut tray,s.modified_enter)
+        if s.choices is .Some(menu) { setting_lines(menu, mut tray) }
+    } else if s.composer.active is .Some(i) && s.direct is .None && completion(s.sheets[i], e.defaults.modes.modes[i], true) is .Some(pair) {
+        tray_item(mut tray,"  Tab  ${pair.0}")
+    }
+    if tray.len() > frame.available { tray.truncate(frame.available) }
+    place_tray(mut frame, tray.len())
+    if !searching && s.composer.active is .None && s.images && metrics is .Some(m) &&
+        frame.body >= 9 && frame.width >= 24 && !s.photos.is_empty() {
+        place_tray(mut frame, 5)
+        frame.previews = 5
+        layout_photos(mut s,frame,m)
+    }
+    s.frame = frame
+    let _ = input_menu_height(mut s.composer, cell_sources(e.defaults.modes) + 1, frame.input.saturating_sub(1))
+    let body = frame.body
+    let page = body - drawer_layout(mut s.drawer, frame.width, body)
+    let span = if s.notebook { frame.width+frame.x } else { frame.width }
+    let document = dock_layout(mut s.dock, s.notebook, span, page)
+    let copying = s.feed.selected is .Some(_) && document > 4 && page > 2
+    let inset = if copying { 1u64 } else { 0u64 }
+    let height = page-2*inset
+    let width = std.num.max(1u64,document-2*inset)
+    let sidebar = if s.dock.pane > 0 { dock_rows(mut s.dock, s.feed, e.defaults.modes, mut s.sheets) } else { [] }
+    let rows: Vec<str> = ["Freehands  v0.2.0", model_badge(s.model), s.cwd.clone()]
+    if s.folder.trusted != .Some(true) { rows.push("Untrusted folder · skipped project instructions") }
+    if gallery_layout(mut s.feed.gallery, image_root, width, metrics) { s.feed.reflow = true }
+    if !searching { rows = take_flow(mut s.feed, s.notebook, width, height, move rows) }
+    let retained = rows.len()
+    let thinking = s.thinking && !s.summary.is_empty() && !searching && !copying
+    if thinking { rows.push(ui.tokens.fit(" │  ${single(s.summary)}",width,.Left)) }
+    if !s.notice.is_empty() && s.notice != "Press Ctrl+C again to quit" { chat_tail(s.notice, width, mut rows) }
+    let (first, last) = if searching { search_layout(mut s.feed, width, page, mut rows) }
+        else { feed_viewport(mut s.feed, rows.len(), height) }
+    if !searching && s.notebook { live_headers(mut s.feed, width, first, last, v.now(), screen, mut rows) }
+    if !searching { request_git_preview(mut e,mut s,first,last) }
+    show_patch_rows(mut s.feed,width,first,last,mut rows)
+    let range = s.feed.highlight ?? (first,last)
+    let before = std.num.min(height,range.0.saturating_sub(first))
+    let after = std.num.min(height,range.1.saturating_sub(first))
+    s.feed.gallery.left = frame.x+inset
+    request_images(mut e, mut s.feed.gallery, first,last,frame.y+body-page+inset)
+    v.col(width: .Fill, height: .Fill, background: t.base, padding: tui.Insets { top: frame.y.to_u8(), left: frame.x.to_u8(), right: 0 }) { mut v =>
+        v.col(width: .Fixed { cells: frame.width.to_u16() }, height: .Fixed { cells: (body-page).to_u16() }, clip: true) { mut v => draw_drawer(mut s.drawer, t, mut v) }
+        v.row(width: .Fixed { cells: span.to_u16() }, height: .Fixed { cells: page.to_u16() }, clip: true) { mut v =>
+            v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+                let styled = visible_style(s.feed.styles, first)
+                let styles = s.feed.styles
+                for y in 0..page {
+                    // As in feed/render, displace neighbors around the two
+                    // border rows, without mutating the cached line content.
+                    if copying && (y == before || y == after+1) {
+                        let line = "─".repeat(width)
+                        v.text(if y == before { "╭$line╮" } else { "╰$line╯" },foreground: t.accent.foreground)
+                        continue
+                    }
+                    let skip = if !copying || y < before { 0u64 } else if y <= after { 1u64 } else { 2u64 }
+                    let i = first+y-skip
+                    if paint_thumbnail(s.feed.gallery, i, t, mut v) { continue }
+                    let selected = s.feed.highlight is .Some((a,b)) && i >= a && i < b
+                    if !searching && s.feed.cache.banner && i < 3 && i < last {
+                        if copying {
+                            v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
+                                v.text(" ")
+                                draw_mark(i, rows[i], t, s.theme == "light" || s.theme == "paper", width, mut v)
+                            }
+                        } else { draw_mark(i, rows[i], t, s.theme == "light" || s.theme == "paper", width, mut v) }
+                        continue
+                    }
+                    let text = if i < last { rows[i].clone() } else { "" }
+                    while styled < styles.len() && styles[styled].row < i { styled += 1 }
+                    let rich = styled < styles.len() && styles[styled].row == i
+                    let color = if searching { t.text.foreground } else if selected { t.accent.foreground }
+                        else if thinking && i == retained { t.quiet.foreground }
+                        else if text == " │" { t.border }
+                        else if text.starts_with("› ") { t.link.foreground }
+                        else if text.starts_with(" ▾ ") || text.starts_with(" ▸ ") { t.accent.foreground }
+                        else { t.text.foreground }
+                    let handle = s.notebook && s.dock.pane == 0 && y == page.saturating_sub(1)/2
+                    if copying || handle {
+                        let room = if handle { document.saturating_sub(3+inset) } else { width }
+                        v.row(width: .Fill,height: .Fixed {cells: 1}) { mut v =>
+                            let side = if selected { "│" } else { " " }
+                            if copying { v.text(side,foreground: t.accent.foreground) }
+                            if rich {
+                                let row = styles[styled]
+                                if handle && row.cell_header && s.feed.lines[row.owner] is .Call { index } {
+                                    // Only this visible row shares its width with the restore
+                                    // handle. Don't cache it at the narrower width on scroll.
+                                    let cell = s.feed.cells[index]
+                                    let head = cell_header(cell,if cell.expanded { "▾" } else { "▸" },room,v.now(),screen)
+                                    paint_body(head.text,StyledRow { row: i, spans: head.spans },t,mut v,0xffff,false)
+                                } else { paint_body(text,row,t,mut v,if handle { room } else { 0xffff }, !s.feed.cache.jumped) }
+                            } else {
+                                v.text_untrusted(if handle { cell_prefix(text,room) } else { text.clone() },width: .Fill,foreground: if selected { t.border } else { color })
+                            }
+                            if handle { v.text(" ‹ ",foreground: t.accent.foreground,background: t.raised) }
+                            else { v.text(side,foreground: t.accent.foreground) }
+                        }
+                    } else if rich { paint_body(text, styles[styled], t, mut v,0xffff, !s.feed.cache.jumped) }
+                    else if text.starts_with("── • Resumed · ") {
+                        v.rich(width: .Fill) { mut v =>
+                            v.span("── ", tui.Style { foreground: t.border })
+                            v.span("• Resumed", tui.Style { foreground: t.ok.foreground,bold: true })
+                            let start = "── • Resumed".len
+                            let edge = text.find(" ─") ?? text.len()
+                            v.span(terminal.sanitize(text[start..edge].clone()), tui.Style { foreground: t.quiet.foreground })
+                            v.span(terminal.sanitize(text[edge..text.len()].clone()), tui.Style { foreground: t.border })
+                        }
+                    } else {
+                        v.text_untrusted(text, width: .Fill, foreground: color, background: if selected { t.raised } else { t.base })
+                    }
+                }
+            }
+            if s.dock.pane > 0 { draw_dock(s.dock, sidebar, t, mut v) }
+        }
+        v.col(width: .Fixed { cells: frame.width.to_u16() }, height: .Fill, clip: true) { mut v =>
+        draw_followups(mut s,queue,t,mut v)
+        for _ in 0..frame.gap { v.text("") }
+        draw_input(mut s, e.defaults.modes, t, mut v, e.defaults.endpoint.base)
+        draw_tray(tray,t,mut v)
+        let cost = e.defaults.cfg.get_view("show_cost") is .Some(value) && value.as_bool() == .Some(true)
+        draw_status(mut s, t, mut v,cost,!e.defaults.modes.warnings.is_empty())
+        }
+    }
+    if !searching { keep_flow(mut s.feed, move rows, retained) }
+    if s.undo.take() is .Some(dialog) {
+        let page = dialog
+        draw_undo(mut page, s.theme, mut v)
+        s.undo = .Some(move page)
+        return
+    }
+    if s.worktree.take() is .Some(picker) {
+        let dialog = picker
+        draw_actions(mut dialog, s.frame, t, mut v)
+        s.worktree = .Some(move dialog)
+        return
+    }
+    if s.limits is .Some(page) { draw_limits(page,s.used,t,mut v); return }
+    draw_ghost(s, e.defaults.modes, t, mut v)
+    draw_input_menu(s.composer, e.defaults.modes, t, mut v)
+    if v.now() < s.show_connection { connection_info(s,e.defaults.endpoint,t,mut v) }
+}

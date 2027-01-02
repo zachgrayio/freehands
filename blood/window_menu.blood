@@ -1,0 +1,216 @@
+/// gui/src/navigation/sidebar.rs. Menus keep the entry they were opened
+/// for, never the current row index: a background turn can re-sort the list.
+namespace freehands
+
+@derive(Eq, Copy)
+priv enum WindowOp { Rename, Fork, Start, Stop, Delete, New, Worktree, RemoveTree, Clear, Erase }
+
+priv struct WindowMenu {
+    priv target: WindowEntry
+    priv choices: Vec<WindowOp> = []
+    priv cursor: u64 = 0
+    priv form: Option<WindowOp> = .None
+    priv text: tui.TextInputState = tui.TextInputState.single_line()
+    priv yes: bool = false
+    priv visible: bool = false
+    priv anchor: Option<(f32,f32)> = .None
+    priv bounds: Option<ui.Rect> = .None
+    priv buttons: Vec<ui.Rect> = []
+    priv pressed: Option<u64> = .None
+}
+
+priv fn operation_name(op: WindowOp, elsewhere: bool) -> str {
+    match op {
+        .Rename => "Rename session…"
+        .Fork => "Fork session"
+        .Start => if elsewhere { "Try to open here" } else { "Start session" }
+        .Stop => "End session"
+        .Delete => "Delete session…"
+        .New => "New session"
+        .Worktree => "New worktree…"
+        .RemoveTree => "Remove worktree…"
+        .Clear => "Delete sessions…"
+        .Erase => "Delete folder…"
+    }
+}
+
+priv fn open_window_menu(mut nav: WindowNav) {
+    if nav.cursor >= nav.rows.len() { return }
+    let row = nav.rows[nav.cursor]
+    let m = WindowMenu { target: row.entry.clone() }
+    if row.folder {
+        m.choices = [.New, .Worktree]
+        if row.removable { m.choices.push(.RemoveTree) }
+        else {
+            if row.has_sessions { m.choices.push(.Clear) }
+            m.choices.push(.Erase)
+        }
+    }
+    else {
+        if !m.target.sid.is_empty() {
+            if !m.target.elsewhere { m.choices.push(.Rename) }
+            m.choices.push(.Fork)
+        }
+        m.choices.push(if m.target.live is .Some(_) { .Stop } else { .Start })
+        if !m.target.sid.is_empty() && !m.target.elsewhere { m.choices.push(.Delete) }
+    }
+    nav.browsing = true
+    nav.error = ""
+    nav.menu = .Some(m)
+}
+
+/// Point-space overlay above the grid, using the same GPU chrome as the
+/// theme and + popovers. Input uses the exact rectangles from this paint.
+priv fn context_popover(mut m: WindowMenu, width: f32, height: f32, colors: [u32;10]) -> ChromeFrame {
+    let f = ChromeFrame {}
+    let confirm = m.form == .Some(.Delete)
+    let form = m.form is .Some(_)
+    let w = if form { 316.0f32 } else { 211.0f32 }
+    let h = if form { 142.0f32 } else { 10.0f32+34.0*m.choices.len().to_f32() }
+    let (x,y) = m.anchor ?? (28.0f32,178.0f32)
+    let left = std.num.clamp(x,6.0f32,std.num.max(6.0f32,width-w-6.0))
+    let top = std.num.clamp(y,6.0f32,std.num.max(6.0f32,height-h-6.0))
+    m.buttons.clear()
+    m.visible = width >= w+12.0 && height >= h+12.0
+    m.bounds = .None
+    if !m.visible { return f }
+    m.bounds = .Some(ui.Rect { x: left, y: top, w, h })
+    slab(mut f,left+2.0,top+4.0,w,h,0,11.0,0.28)
+    slab(mut f,left,top,w,h,colors[2],10.0)
+    slab(mut f,left+1.0,top+1.0,w-2.0,h-2.0,colors[1],9.0)
+    if m.form is .Some(op) {
+        let label = if confirm { "Move session to trash?" } else if op == .Rename { "Rename session" } else { "New worktree" }
+        glyph(mut f,left+15.0,top+13.0,w-30.0,label,colors[3],15.0,ui.FACE_BOLD)
+        if confirm {
+            glyph(mut f,left+15.0,top+42.0,w-30.0,single(m.target.title),colors[3])
+            glyph(mut f,left+15.0,top+65.0,w-30.0,if m.target.live is .Some(_) { "Stops this session. Files are kept." } else { "Workspace files are kept." },colors[4],13.0)
+        } else {
+            slab(mut f,left+12.0,top+43.0,w-24.0,36.0,colors[5],7.0)
+            slab(mut f,left+13.0,top+44.0,w-26.0,34.0,colors[0],6.0)
+            let text = single(m.text.text())
+            let at = text.floor_char_boundary(std.num.min(m.text.caret(),text.len()))
+            let hint = text.is_empty() && op == .Worktree
+            let before = ui.tokens.fit(text[0..at].clone(),27,.Left)
+            let field = if hint { "Branch name (optional)" } else { "$before│${text[at..text.len()]}" }
+            glyph(mut f,left+21.0,top+52.0,w-43.0,field,if hint { colors[4] } else { colors[3] },14.0,ui.FACE_MONO)
+        }
+        for i in 0..2 {
+            let rect = ui.Rect { x: left+108.0+100.0*i.to_f32(), y: top+96.0,w: 94.0,h: 34.0 }
+            m.buttons.push(rect)
+            let hot = if confirm { m.yes } else { true }
+            let color = if i == 1 && confirm { colors[9] } else { colors[5] }
+            slab(mut f,rect.x,rect.y,rect.w,rect.h,color,7.0,if (i == 1) == hot { 0.24 } else { 0.07 })
+            let action = if i == 0 { "Cancel" } else if confirm { "Delete" } else if op == .Rename { "Save" } else { "Create" }
+            glyph(mut f,rect.x+22.0,rect.y+7.0,70.0,action,if confirm && i == 1 { colors[9] } else { colors[3] })
+        }
+    } else {
+        for i in 0..m.choices.len() {
+            let op = m.choices[i]
+            let danger = op == .Delete || op == .RemoveTree || op == .Erase || op == .Clear
+            let rect = ui.Rect { x: left+5.0,y: top+5.0+34.0*i.to_f32(),w: w-10.0,h: 34.0 }
+            m.buttons.push(rect)
+            if i == m.cursor { slab(mut f,rect.x,rect.y,rect.w,rect.h,if danger { colors[9] } else { colors[4] },6.0,0.14) }
+            glyph(mut f,left+16.0,rect.y+7.0,w-30.0,operation_name(op,m.target.elsewhere),if danger { colors[9] } else { colors[3] })
+        }
+    }
+    f
+}
+
+priv fn in_menu_rect(rect: ui.Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && x < rect.x+rect.w && y >= rect.y && y < rect.y+rect.h
+}
+
+/// Outside presses dismiss without falling through to the workspace. A drag
+/// or a stale release after a resize never selects a destructive action.
+priv fn context_pointer(mut nav: WindowNav, x: f32, y: f32, kind: u8, button: u8, cancel: bool) -> WindowAction {
+    let m = nav.menu.take() ?? return .Stay
+    let hit: Option<u64> = .None
+    for i in 0..m.buttons.len() { if in_menu_rect(m.buttons[i],x,y) { hit = .Some(i); break } }
+    if kind == terminal.MOUSE_PRESS {
+        if button != 0 || !(m.bounds is .Some(b) && in_menu_rect(b,x,y)) { return .Stay }
+        m.pressed = hit
+    }
+    if kind == terminal.MOUSE_MOVE && m.form is .None && hit is .Some(i) { m.cursor = i }
+    let activate = kind == terminal.MOUSE_RELEASE && button == 0 && !cancel && m.pressed == hit
+    if kind == terminal.MOUSE_RELEASE || cancel { m.pressed = .None }
+    if activate && hit is .Some(i) {
+        if m.form is .None { m.cursor = i }
+        else if i == 0 { return .Stay }
+        else if m.form == .Some(.Delete) { m.yes = true }
+        nav.menu = .Some(move m)
+        return window_menu_input(mut nav,.Key { code: terminal.KEY_ENTER,mods: 0,kind: terminal.KEY_PRESS },b"")
+    }
+    nav.menu = .Some(move m)
+    .Stay
+}
+
+priv fn window_menu_input(mut nav: WindowNav, ev: terminal.Event, rx: [u8]) -> WindowAction {
+    let m = nav.menu.take() ?? return .Stay
+    let enter = false
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_ESCAPE { return .Stay }
+        enter = code == terminal.KEY_ENTER && kind == terminal.KEY_PRESS
+        if m.form == .Some(.Delete) {
+            if code == terminal.KEY_UP || code == terminal.KEY_LEFT { m.yes = false }
+            if code == terminal.KEY_DOWN || code == terminal.KEY_RIGHT { m.yes = true }
+        } else if m.form is .Some(_) {
+            if !enter { let _ = m.text.handle_editor_key(tui.KeyEvent { code, mods, kind },true) }
+        } else {
+            if code == terminal.KEY_UP { m.cursor = m.cursor.saturating_sub(1) }
+            if code == terminal.KEY_DOWN { m.cursor = std.num.min(m.cursor + 1, m.choices.len() - 1) }
+        }
+    }
+    if ev is .Paste { span } && m.form is .Some(op) && op != .Delete {
+        let at = span.off.to_u64()
+        let n = span.len.to_u64()
+        if at <= rx.len() && n <= rx.len()-at { let _ = m.text.paste(single(std.text.from_utf8_lossy(rx[at..at+n]))) }
+    }
+    if enter && m.visible {
+        let op = m.choices[m.cursor]
+        if m.form is .None && (op == .Rename || op == .Worktree || op == .Delete) {
+            m.form = .Some(op)
+            if op == .Rename { m.text.set_text(m.target.title.clone()) }
+            // Require a new paint before accepting any confirmation.
+            m.visible = false
+            m.pressed = .None
+            m.buttons.clear()
+            m.bounds = .None
+        } else {
+            if op == .Delete && !m.yes { return .Stay }
+            let value = m.text.text().trim()
+            if !value.is_empty() || op != .Rename {
+                return .Request { op, target: m.target.clone(), value }
+            }
+        }
+    }
+    nav.menu = .Some(m)
+    .Stay
+}
+
+priv fn review_window_cleanup(mut d: WindowDesk, root: str, op: WindowOp) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let home = d.defaults.home
+    let plan = inspect_cleanup(home, mut d.deletion, root, op != .Clear, "", "")?
+    errdefer close_pin(d.deletion.take())
+    for tab in d.tabs.view_linear() {
+        let e = window_entry(tab)
+        if in_cleanup(plan, e.cwd) || plan.rows.contains_str(e.sid) { fail provider_error("End sessions in this workspace first") }
+    }
+    if op == .RemoveTree {
+        if plan.linked is .None || under_root(root, d.launch) { fail provider_error("Worktree no longer available for removal") }
+        plan.reviewed = .Some(inspect_empty(home, root)?)
+    }
+    d.nav.browsing = true
+    d.nav.cleanup = .Some(plan)
+}
+
+priv fn window_cleanup_input(mut d: WindowDesk, ev: terminal.Event) needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    let plan = d.nav.cleanup.take() ?? return
+    let yes = confirmation_input(mut plan.choice,ev) ?? { d.nav.cleanup = .Some(plan); return }
+    if !yes { close_pin(d.deletion.take()); return }
+    defer desk_rebuild(mut d, true)
+    execute_cleanup(d.defaults.home, plan, d.deletion.take())?
+}

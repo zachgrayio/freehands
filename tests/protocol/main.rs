@@ -6,6 +6,8 @@ mod compaction;
 mod host;
 #[path = "../common/marker.rs"]
 mod marker;
+#[path = "../common/model.rs"]
+mod model;
 mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
@@ -21,20 +23,12 @@ use freehands::{
 };
 use futures_util::{SinkExt, StreamExt};
 use marker::wait_for_file;
+use model::request as recv;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 type Socket = WebSocketStream<TcpStream>;
-async fn recv(ws: &mut Socket) -> Value {
-    let msg = ws
-        .next()
-        .await
-        .expect("websocket stream closed before message")
-        .expect("failed to read websocket frame");
-    serde_json::from_str(msg.to_text().expect("websocket message should be text"))
-        .expect("websocket message should be valid JSON")
-}
 // Only full SELF requests have a wire-only developer prefix. Assertions about
 // transcript positions should use the remaining items, not count the prefix.
 fn self_history(request: &Value) -> &[Value] {

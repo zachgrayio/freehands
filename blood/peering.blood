@@ -1,0 +1,241 @@
+/// src/peer/mod.rs. The lane owns the client between prompts. During a turn
+/// it travels with Jobs, so the worker and model use the same observation.
+namespace freehands
+
+priv linear struct Peering {
+    priv client: Option<freehands.peer.Client> = .None
+    priv root: str = ""
+    priv mode: freehands.peer.Case = .Sensitive
+    priv share: bool = false
+    priv advertise: bool = true
+    priv wait: u64 = 5_000_000_000
+    priv seen: Option<freehands.peer.Observation> = .None
+    priv previous: freehands.peer.PeerView = freehands.peer.PeerView {}
+    priv pending: freehands.peer.PeerView = freehands.peer.PeerView {}
+    priv advisory: bool = false
+    priv box: Outbox = Outbox { path: "", revision: .Missing }
+    priv plan: str = ""
+    priv title: str = ""
+    priv phase: str = "idle"
+    priv task: str = ""
+    priv recent: Vec<str> = []
+    priv command: u64 = 0
+    priv writers: Option<freehands.peer.Grant> = .None
+    priv slot: u64 = 0
+}
+
+priv fn close_peer(move p: Peering) {
+    let Peering { client, .. } = move p
+    if move client is .Some(c) { freehands.peer.disconnect(move c) }
+}
+
+priv fn publish_status(p: Peering) fails { ModelError } {
+    if p.client is .Some(c) {
+        freehands.peer.status(c, p.title, p.phase, p.task, p.plan, p.share, p.recent) ?? fail ModelError.Worker
+    }
+}
+
+priv fn publish_session(mut p: Peering, m: Meta, prefix: SavedPrefix, phase: str) fails { ModelError } {
+    if p.client is .None { return }
+    p.title = preview_chars(m.title, 128)
+    p.recent = if p.share { peer_excerpts(prefix.items) } else { [] }
+    p.phase = phase.clone()
+    publish_status(p)?
+}
+
+priv fn join_workspace(mut p: Peering, home: str, record: Recording, prefix: SavedPrefix, opts: ExecOptions, move watch: Option<std.sync.Sink<freehands.peer.PeerView>> = .None, timeline: bool = false) -> str needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Threads, std.sys.Random,
+} fails { std.sys.IoError } {
+    defer { if move watch is .Some(sink) { std.sync.Sink.release(move sink) } }
+    let path = std.os.physical_path(home) ?? fail provider_error("Cannot resolve home")
+    let root = std.os.physical_path(record.meta.cwd) ?? fail provider_error("Cannot resolve workspace")
+    let id = std.Uuid.parse(record.meta.id) ?? fail provider_error("Invalid session ID")
+    let client = try { freehands.peer.connect(path, root, id, watch.take(), timeline)? } catch {
+        freehands.peer.Failure.Unavailable => return "Roster opening timed out. Peering disabled for this session; avoid concurrent edits."
+        e => fail provider_error("Cannot join workspace: $e")
+    }
+    if move std.mem.replace(mut p.client, .Some(move client)) is .Some(old) { freehands.peer.disconnect(move old) }
+    p.mode = snapshot_case(root)
+    p.root = root
+    p.box = outbox(record.dir)
+    p.share = opts.peer_share
+    p.advertise = opts.advertise ?? true
+    p.wait = opts.peer_wait_ms * 1_000_000
+    publish_session(mut p, record.meta, prefix, "idle") ?? fail provider_error("Cannot publish session")
+    ""
+}
+
+priv fn peer_action(mut lane: Lane, arg: str) -> str fails { std.sys.IoError } {
+    if lane.peering.client is .None { fail provider_error("Peering is not enabled") }
+    if arg == "share on" || arg == "share off" {
+        lane.peering.share = arg == "share on"
+        publish_session(mut lane.peering, lane.record.meta, lane.prefix, "idle") ?? fail provider_error("Peer update failed")
+        return "Peer excerpts: ${lane.peering.share}"
+    }
+    if arg.starts_with("say ") && arg.len() <= 1028 && lane.peering.client is .Some(c) {
+        freehands.peer.say(c, arg[4..arg.len()]) ?? fail provider_error("Peer update failed")
+        return "Published note (delivery unconfirmed)"
+    }
+    fail provider_error("Use /peers [share on|off|say MESSAGE]")
+}
+
+/// Like Agent::edits, check for a new revision before a turn even if no
+/// command ran. Never re-publish a resumed plan or a user cell's edits.
+priv fn reload_outbox(mut jobs: Jobs) needs { std.sys.Fs } fails { ModelError } {
+    if jobs.peering.client is .None { return }
+    let next = check_outbox(mut jobs.peering.box) ?? {
+        if jobs.editor is .Some(u) && u.console { emit_live(u, .Diagnostic { text: OUTBOX_WARNING })? }
+        return
+    }
+    if next is .Some(text) { jobs.peering.plan = text.clone() }
+}
+
+priv fn prepare_peers(mut p: Peering, m: Meta, prefix: SavedPrefix) -> str needs { std.sys.Clock } fails { ModelError } {
+    if p.client is .None { return "" }
+    publish_session(mut p, m, prefix, "thinking")?
+    if p.client is .Some(c) {
+        let (seen, view) = freehands.peer.prepare(c) ?? fail ModelError.Worker
+        p.advisory = p.advisory || !freehands.peer.alone(seen) || !view.departures.is_empty()
+        p.seen = .Some(seen)
+        p.pending = view
+    }
+    peer_digest(p.previous, p.pending, m.mode == .Api, p.advertise)
+}
+
+priv fn peer_conflict(answer: freehands.peer.Decision) -> str {
+    let reason = match answer {
+        .MembershipChanged => "membership changed"
+        .OwnerChanged => "session changed"
+        .DepartedWriter => "a departed peer published changes"
+        .Recovery => "workspace recovery"
+        .HistoryExpired => "change history expired"
+        .OverlappingChange => return "[conflict] Peer changes invalidated this request (overlapping changes). This call did not run. Adapt the edit against current contents, checking expected text in the write when sufficient."
+        .Wait => return "[conflict] Peer reservation timed out"
+        _ => return "Cannot reserve workspace"
+    }
+    "[conflict] Peer changes invalidated this request ($reason). Read the affected files again."
+}
+
+priv fn peer_admission(r: Recording, kind: str, start: u64, answer: freehands.peer.Decision, commands: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
+    let result = match answer {
+        .Clear => "\"started\":$commands,\"outcome\":\"admitted\""
+        .Revalidated => "\"started\":$commands,\"outcome\":\"revalidated\""
+        _ => "\"started\":0,\"outcome\":\"rejected\",\"reason\":\"$answer\""
+    }
+    event_row(r.dir, "peer_admission", "{\"request\":${r.meta.calls},\"commands\":$commands,\"kind\":\"$kind\",\"wait_s\":${std.json.encode(elapsed)},$result}")?
+}
+
+priv fn reserve_cell(mut jobs: Jobs, r: Recording, cell: Cell, user: bool, commands: u64 = 1) -> Option<str> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random,
+} fails { ModelError, std.sys.IoError } {
+    jobs.reserved_read = false
+    if jobs.peering.client is .None { return .None }
+    if jobs.peering.command != 0 { fail ModelError.Worker }
+    if user {
+        if jobs.peering.client is .Some(c) {
+            let (seen, _) = freehands.peer.prepare(c, true) ?? fail ModelError.Worker
+            jobs.peering.seen = .Some(seen)
+        }
+    }
+    let seen = jobs.peering.seen ?? fail ModelError.Worker
+    let phase = if cell.description.trim().is_empty() { "running" } else { cell.description.clone() }
+    if phase != "running" { jobs.peering.task = preview_chars(phase, 160) }
+    jobs.peering.phase = preview_chars(phase, 128)
+    publish_status(jobs.peering)?
+    let start = std.sys.Clock.now()
+    let all = cell.editing.is_empty() || !jobs.peering.advertise
+    if !user && cell.editing.is_empty() && jobs.peering.advertise && (jobs.checkpoint is .Some(_) || jobs.peering.advisory) {
+        if jobs.peering.client is .Some(c) { jobs.peering.writers = .Some(freehands.peer.grant(c, 0) ?? fail ModelError.Worker) }
+        if !freehands.peer.alone(seen) { peer_admission(r, "reader", start, .Clear, commands)? }
+        return .None
+    }
+    jobs.reserved_read = true
+    let kind = if all { "workspace" } else { "declared" }
+    let paths = if all { freehands.peer.workspace() } else {
+        freehands.peer.paths(jobs.peering.root, jobs.peering.mode, cell.editing, .Declaration) ?? return .Some("Cannot reserve workspace: Invalid edit path")
+    }
+    let id = freehands.peer.command_id() ?? fail ModelError.Worker
+    let deadline = start.saturating_add(jobs.peering.wait)
+    loop {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        let answer = if jobs.peering.client is .Some(c) { freehands.peer.claim(c, seen, id, paths) ?? fail ModelError.Worker } else { fail ModelError.Worker }
+        if answer == .Wait && std.sys.Clock.now() < deadline {
+            let remaining = deadline.saturating_sub(std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, 50_000_000).to_i64() })
+            continue
+        }
+        if answer == .Clear || answer == .Revalidated {
+            jobs.peering.command = id
+            if jobs.peering.client is .Some(c) { jobs.peering.writers = .Some(freehands.peer.grant(c, id) ?? fail ModelError.Worker) }
+        }
+        if !freehands.peer.alone(seen) || answer != .Clear { peer_admission(r, kind, start, answer, commands)? }
+        if jobs.peering.command == 0 {
+            let notice = peer_conflict(answer)
+            if !all && answer == .OverlappingChange && jobs.checkpoint is .Some(turn) &&
+                overlap_preview(turn, cell.editing) is .Some(patch) {
+                notice.push("\nSelected changes since your last command (untrusted snapshot, may be incomplete):\n")
+                notice.push(patch)
+            }
+            return .Some(notice)
+        }
+        return .None
+    }
+}
+
+priv fn report_changes(mut p: Peering, capture: CommandDiff) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
+    if p.client is .None { return }
+    let changed: Option<freehands.peer.Paths> = .None
+    if !capture.observed.is_empty() {
+        changed = .Some(freehands.peer.paths(p.root, p.mode, capture.observed, .Observation) ?? freehands.peer.workspace())
+    } else if !capture.verified && p.command != 0 { changed = .Some(freehands.peer.workspace()) }
+    if p.client is .Some(c) {
+        freehands.peer.settle_claim(c, p.command, changed) ?? fail ModelError.Worker
+        p.command = 0
+        p.writers = .None
+        if !capture.observed.is_empty() {
+            let files = capture.declared.clone()
+            files.sort_by(|a, b| a.cmp(b))
+            let size = 0u64
+            for name in files { size += name.len() }
+            if files.len() > 128 || size > 4096 { files = ["."] }
+            freehands.peer.edited(c, files, capture.before, capture.after, p.phase) ?? fail ModelError.Worker
+        }
+    }
+}
+
+priv fn finish_cell(mut jobs: Jobs, capture: CommandDiff, user: bool) needs { std.sys.Fs, std.sys.Clock } fails { ModelError } {
+    if jobs.peering.client is .None { return }
+    report_changes(mut jobs.peering, capture)?
+    if user { skip_user_changes(mut jobs.peering.box) } else { reload_outbox(mut jobs)? }
+    jobs.peering.phase = "running"
+    publish_status(jobs.peering)?
+}
+
+/// peer::restore reserves against a fresh observation, before the Git lock.
+/// A failed apply invalidates the whole workspace just like a failed tool.
+priv fn reserve_restore(mut p: Peering, files: Vec<str>) needs {
+    std.sys.Clock, std.sys.Random, std.sys.Fs,
+} fails { std.sys.IoError } {
+    if files.is_empty() { return }
+    if p.command != 0 { fail provider_error("Already editing this workspace") }
+    if p.client is .Some(c) {
+        let (seen, _) = freehands.peer.prepare(c, true) ?? fail provider_error("Cannot verify peers before restoring")
+        let paths = freehands.peer.paths(p.root, p.mode, files, .Declaration)?
+        let id = freehands.peer.command_id() ?? fail provider_error("Cannot reserve workspace")
+        let deadline = std.sys.Clock.now().saturating_add(p.wait)
+        loop {
+            let answer = freehands.peer.claim(c, seen, id, paths) ?? fail provider_error("Cannot reserve workspace")
+            if answer == .Clear || answer == .Revalidated { p.command = id; return }
+            let remaining = deadline.saturating_sub(std.sys.Clock.now())
+            if answer != .Wait || remaining == 0 { fail provider_error(peer_conflict(answer)) }
+            std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, 50_000_000).to_i64() })
+        }
+    }
+}
+
+priv fn complete_restore(mut p: Peering, files: Vec<str>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if p.command == 0 { return }
+    let report = CommandDiff { observed: files.clone(), declared: files.clone(), verified: true }
+    report_changes(mut p, report) ?? fail provider_error("Restored files but could not notify peers. Reopen the session.")
+}

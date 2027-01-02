@@ -49,30 +49,37 @@ def _workers(modes):
 def _manifests(modes):
     return {"//code_modes/%s:plugin.toml" % m: m + ".toml" for m in modes}
 
-_NATIVE_MODES = MODES + ["blood"]
+NATIVE_MODES = MODES + ["blood"]
 BUNDLED_MODES_ENV = with_blood(
-    {"FREEHANDS_BUNDLED_MODES": ",".join(_NATIVE_MODES)},
+    {"FREEHANDS_BUNDLED_MODES": ",".join(NATIVE_MODES)},
     {"FREEHANDS_BUNDLED_MODES": ",".join(MODES)},
 )
-WORKERS = with_blood(_workers(_NATIVE_MODES), _workers(MODES))
-MANIFESTS = with_blood(_manifests(_NATIVE_MODES).keys(), _manifests(MODES).keys())
-MANIFEST_RENAMES = with_blood(_manifests(_NATIVE_MODES), _manifests(MODES))
+WORKERS = with_blood(_workers(NATIVE_MODES), _workers(MODES))
+MANIFESTS = with_blood(_manifests(NATIVE_MODES).keys(), _manifests(MODES).keys())
+MANIFEST_RENAMES = with_blood(_manifests(NATIVE_MODES), _manifests(MODES))
 
-def _environment(common, modes, notices):
-    return common | {
-        "FH_PROVIDERS": ",".join(modes),
-        "FH_NOTICES": ",".join(["LLVM-LICENSE.txt"] + [
-            notice.removeprefix("//").replace(":", "/").lstrip("/")
-            for notice in notices
-        ]),
-    }
+# The desktop derives its app identity from the real executable. Copy it
+# beside its providers under the same basename as the packaged host; a
+# launcher symlink would resolve back into the compiler output directory.
+def _host_binary(ctx):
+    src = ctx.file.src
+    out = ctx.actions.declare_file(src.basename)
+    copy_file_action(ctx, src, out)
+    runfiles = ctx.runfiles(files = ctx.files.data).merge_all([
+        dep[DefaultInfo].default_runfiles
+        for dep in ctx.attr.data
+    ])
+    return [DefaultInfo(executable = out, runfiles = runfiles)]
 
-def distribution_env(common, notices, blood_notices):
-    """Pass the same providers to the release packager as to the CLI."""
-    return with_blood(
-        _environment(common, _NATIVE_MODES, notices + blood_notices),
-        _environment(common, MODES, notices),
-    )
+host_binary = rule(
+    implementation = _host_binary,
+    executable = True,
+    attrs = {
+        "src": attr.label(mandatory = True, allow_single_file = True),
+        "data": attr.label_list(),
+    },
+    toolchains = COPY_FILE_TOOLCHAINS,
+)
 
 def _providers(ctx):
     # One data target; derive .exe from each worker's actual output, not the host.

@@ -1,0 +1,107 @@
+/// src/peer/lifecycle.rs. A short-lived participant for each checkout.
+/// Acquire in digest order. Retry the entire transaction, not the second
+/// reservation, and always drain the set in reverse on a partial failure.
+namespace freehands.peer
+
+priv linear struct Lease {
+    priv root: str
+    priv client: Client
+    priv id: u64
+}
+
+pub linear struct Leases { priv held: Vec<Lease> = [] }
+
+priv fn reserve_root(home: str, root: str, first: bool) -> Lease needs { std.sys.Poll,
+    Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { Failure } {
+    let sid = std.Uuid.v4() ?? fail Failure.Invalid
+    let client = connect(home, root, sid)?
+    errdefer disconnect(move client)
+    let (seen, _) = prepare(client, true)?
+    let id = command_id()?
+    let until = std.sys.Clock.now().saturating_add(if first { 200_000_000 } else { 0 })
+    loop {
+        match claim(client, seen, id, workspace())? {
+            .Clear | .Revalidated => return Lease { root: root.clone(), client: move client, id }
+            .Wait => {
+                if std.sys.Clock.now() >= until { fail Failure.Unsettled }
+                std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+            }
+            _ => fail Failure.Unsettled
+        }
+    }
+}
+
+pub fn fence_root(set: Leases, root: str, own: Option<std.Uuid> = .None) fails { Failure } {
+    for lease in set.held { if lease.root == root { exclusive(lease.client, own)?; return } }
+    fail Failure.Invalid
+}
+
+pub fn grants(set: Leases) -> Vec<Grant> fails { Failure } {
+    let writers: Vec<Grant> = []
+    for lease in set.held { writers.push(grant(lease.client, lease.id)?) }
+    writers
+}
+
+priv fn finish_lease(move lease: Lease, changed: Vec<str>, summary: str) needs { std.sys.Clock } fails { Failure } {
+    let Lease { client, root, id } = move lease
+    defer disconnect(move client)
+    let dirty = changed.contains(root)
+    settle_claim(client, id, if dirty { .Some(workspace()) } else { .None })?
+    if dirty {
+        let _: Option<()> = try edited(client, ["."], "", "", summary)
+    }
+}
+
+pub fn release_leases(move set: Leases, changed: Vec<str> = [], summary: str = "") needs { std.sys.Clock } fails { Failure } {
+    let Leases { held } = move set
+    let failed = false
+    while !held.is_empty_linear() {
+        let lease = held.pop_linear() ?? break
+        if (try finish_lease(move lease, changed, summary)) is .Err(_) { failed = true }
+    }
+    for lease in move held { let _ = try finish_lease(move lease, changed, summary) }
+    if failed { fail Failure.Disconnected }
+}
+
+priv fn lease_attempt(home: str, roots: Vec<str>) -> Leases needs { std.sys.Poll,
+    Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { std.sys.IoError } {
+    let set = Leases {}
+    errdefer { let _ = try release_leases(move set) }
+    for root in roots {
+        let lease = reserve_root(home, root, set.held.is_empty_linear()) ?? fail std.sys.io(.WouldBlock, "Cannot reserve $root. Finish active edits first")
+        set.held.push_linear(move lease)
+    }
+    move set
+}
+
+pub fn acquire_leases(home: str, roots: Vec<str>) -> Leases needs { std.sys.Poll,
+    Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let profile = std.os.physical_path(home) ?? fail std.sys.io(.Invalid, home)
+    let dirs: Vec<str> = []
+    for root in roots {
+        let dir = std.os.physical_path(root) ?? fail std.sys.io(.Invalid, root)
+        if !dirs.contains(dir) { dirs.push(dir) }
+    }
+    dirs.sort_by(|a, b| std.Ord.cmp(std.enc.hex_32(std.crypto.sha256(a)), std.enc.hex_32(std.crypto.sha256(b))))
+    for delay in [20_000_000i64, 60_000_000i64] {
+        try { return lease_attempt(profile, dirs)? } catch { _ => std.sys.Clock.sleep(std.time.Duration { ns: delay }) }
+    }
+    lease_attempt(profile, dirs)?
+}
+
+/// The lease is a short-lived participant of its own. The editor moving
+/// the workspace is the only other participant that does not count here.
+pub fn other_sessions(set: Leases, root: str, editor: str) -> bool needs { std.sys.Clock } fails { Failure } {
+    for lease in set.held {
+        if lease.root != root { continue }
+        let (seen, state) = prepare(lease.client, true)?
+        if seen.others.len() != state.peers.len() { return true }
+        for peer in state.peers { if peer.id != editor { return true } }
+        return false
+    }
+    fail Failure.Invalid
+}

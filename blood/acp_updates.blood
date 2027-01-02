@@ -1,0 +1,168 @@
+/// src/acp/updates.rs. Send only public content and basename-derived tool
+/// IDs. Historical calls are reports, never instructions to execute again.
+namespace freehands
+
+/// Only editor clients receive serialized JSON-RPC. The console consumes
+/// typed messages in the same order, including the final lane handoff.
+priv enum TurnEvent {
+    Frame { line: str },
+    Installing { stage: str, progress: str },
+    Verified { stage: str, error: str, result: Option<Route> },
+    Files { cwd: str, files: Vec<Candidate> },
+    Branch { cwd: str, label: str },
+    Models { id: u64, sid: str, result: Result<(Vec<str>, bool), std.sys.IoError> },
+    Peers { sid: str, cwd: str, view: freehands.peer.PeerView, patches: Vec<PeerPatch> },
+    Workspace { id: str, text: str },
+    Inline { title: str, patch: InlineDiff },
+    Line { text: str },
+    Diagnostic { text: str },
+    Steering { live: bool, notice: str },
+    Steered { text: str },
+    Text { text: str, thought: bool },
+    Tool { id: str, mode: str, title: str, code: str },
+    Waiting { since: u64 },
+    Foreground { sample: Running },
+    ProcessHistory { id: u64, catalog: ProcessCatalog },
+    ToolEnd { id: str, title: str, output: str, cell: CellDisplay },
+    Page { id: u64, page: ContextView },
+    Rows { id: u64, reply: Result<GridReply, std.sys.IoError> },
+    BrowserError,
+    Thumbnail { id: u64, bitmap: Option<image.Image> },
+    Picture { id: u64, bitmap: Option<image.Image>, encoded: Vec<u8> },
+    Document { id: u64, body: Option<Body> },
+    GitPatch { id: u64, index: u64, text: str },
+    Compared { id: u64, result: Result<str, std.sys.IoError> },
+    Checked { id: u64, status: str },
+    FirstResponse { ms: u64, http: bool },
+    ResponseTiming { duration: u64, ttft: Option<u64>, bytes: u64 },
+    Usage { used: u64, budget: EditorBudget, cost: Option<f64> },
+    Finished { error: str, stopped: bool, final_text: str, updates: Vec<GitUpdate>, patch: InlineDiff },
+}
+
+priv fn emit_live(u: Updates, move event: TurnEvent) fails { ModelError } {
+    if u.out.send(move event) is .Err(_) { fail ModelError.Interrupted }
+}
+
+priv fn emit_text(u: Updates, text: str, thought: bool) fails { ModelError } {
+    if u.console { emit_live(u, .Text { text: text.clone(), thought })? }
+    else { editor_emit(u, text_chunk(if thought { "agent_thought_chunk" } else { "agent_message_chunk" }, text))? }
+}
+
+priv linear struct Updates {
+    priv console: bool
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>>
+    priv sid: str
+    priv out: std.sync.Sink<TurnEvent>
+    priv budget: EditorBudget
+}
+
+priv fn notification(sid: str, update: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${std.json.encode(sid)},\"update\":$update}}\n"
+}
+
+priv fn editor_emit(u: Updates, update: str) fails { ModelError } {
+    if update.len() > 60 << 20 || u.out.send(.Frame { line: notification(u.sid, update) }) is .Err(_) { fail ModelError.Interrupted }
+}
+
+priv fn text_chunk(kind: str, text: str) -> str {
+    "{\"sessionUpdate\":\"$kind\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}"
+}
+
+priv fn tool_content(text: str) -> str {
+    if text.is_empty() { return "[]" }
+    "[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}]"
+}
+
+priv fn completed_call(id: str, report: Report, exit: i32, history: Option<str> = .None) -> str {
+    let kind = if history is .Some(title) { "\"tool_call\",\"title\":${std.json.encode(title)}" } else { "\"tool_call_update\"" }
+    let status = if exit == 0 { "completed" } else { "failed" }
+    """
+    {"sessionUpdate":$kind,"toolCallId":${std.json.encode(id)},"kind":"${report.kind}","status":"$status","content":[${std.text.join(report.content, ",")}],"locations":[${std.text.join(report.locations, ",")}],"rawOutput":{"exitCode":$exit}}
+    """
+}
+
+priv fn editor_started(u: Updates, id: str, p: Plugin, cell: Cell, command: bool = false) fails { ModelError } {
+    if u.console {
+        let code = match cell.action { .Stack => "stack", .Pop => "pop", _ => cell.code.clone() }
+        let title = cell_title(cell.description, code)
+        emit_live(u, .Tool { id: id.clone(), mode: provider_label(p), title, code })?
+        return
+    }
+    let title = if cell.description.trim_view().is_empty() { provider_label(p) } else { cell.description.clone() }
+    let code = if cell.action == .Eval || cell.action == .Inspect { ",\"code\":${std.json.encode(cell.code)}" } else { "" }
+    let input = if command { "{\"command\":${std.json.encode(cell.code)}}" }
+        else { "{\"action\":${std.json.encode(cell.action)}$code}" }
+    editor_emit(u, """
+    {"sessionUpdate":"tool_call","toolCallId":${std.json.encode(id)},"title":${std.json.encode(title)},"kind":"execute","status":"in_progress","rawInput":$input}
+    """)?
+}
+
+priv fn editor_usage(u: Updates, totals: UsageTotals) fails { ModelError } {
+    if u.console { emit_live(u, .Usage { used: totals.context, budget: u.budget.clone(), cost: if totals.priced == totals.calls { .Some(totals.cost) } else { .None } })?; return }
+    let cost = if totals.priced != totals.calls { "" } else { ",\"cost\":{\"amount\":${std.json.encode(totals.cost)},\"currency\":\"USD\"}" }
+    editor_emit(u, "{\"sessionUpdate\":\"usage_update\",\"used\":${totals.context},\"size\":${u.budget.size}$cost}")?
+}
+
+priv fn replay_editor(record: Recording, out: std.sync.Sink<TurnEvent>) needs { std.sys.Fs, std.sys.Random, std.sys.Env, std.os.Libc } fails { RpcError } {
+    let failed = false
+    let sid = record.meta.id
+    let repo = snapshots(record, std.sys.Env.vars())
+    replay(record.dir, |row, _| {
+        let update = match row.role {
+            "user" => {
+                for url in row.images {
+                    if !url.starts_with("data:") { continue }
+                    let end = url.find(";base64,") ?? continue
+                    if end < 5 { continue }
+                    let mime = std.json.encode(url[5..end].clone())
+                    let data = std.json.encode(url[end+8..url.len()].clone())
+                    let image = "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"image\",\"mimeType\":$mime,\"data\":$data}}"
+                    if out.send(.Frame { line: notification(sid, image) }) is .Err(_) { failed = true; return false }
+                }
+                if row.text.is_empty() { return true }
+                text_chunk("user_message_chunk", row.text)
+            }
+            "assistant" => text_chunk("agent_message_chunk", row.text)
+            "tool" => {
+                let id = std.Uuid.v4() ?? { failed = true; return false }
+                completed_call(id.text(), command_report(row.output, repo, row.edits), row.exit, .Some(row.text.clone()))
+            }
+            _ => return true
+        }
+        if out.send(.Frame { line: notification(sid, update) }) is .Err(_) { failed = true; return false }
+        true
+    }) ?? fail RpcError {}
+    if failed { fail RpcError {} }
+}
+
+/// As in the reference Editor, progress replaces the previous preview. It
+/// must never hold up the worker or compete with a final update for space.
+priv struct Preview { priv next: u64, priv sent: u64 = 0, priv data: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv fn editor_progress(jobs: Jobs, path: str, mut preview: Preview) -> bool needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Process,
+} {
+    if stopping(jobs) { return true }
+    // ACP has replaceable per-tool output. Chat publishes a cell atomically
+    // on ToolEnd; never read or paint a second, unscoped output stream.
+    if jobs.editor is .Some(u) && !u.console && preview.sent < 40000 && std.sys.Clock.now() >= preview.next {
+        preview.next = std.sys.Clock.now().saturating_add(200_000_000)
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return false
+        defer std.sys.Fs.close_quiet(move fd)
+        let meta = std.sys.Fs.stat_fd(fd) ?? return false
+        if meta.kind != .File { return false }
+        if meta.len < preview.data.len() { preview.data.clear(); preview.sent = 0 }
+        let offset = preview.data.len()
+        if offset < 40000 && meta.len > offset {
+            let _ = std.sys.Fs.read_at(fd, offset, 40000-offset, mut preview.data) ?? return false
+        }
+        let size = preview.data.len()
+        if size <= preview.sent { return false }
+        let file = std.path.file_name_in(std.path.host_flavor(), path) ?? return false
+        let id = "${u.sid}:$file"
+        let content = tool_content(std.text.from_utf8_lossy(preview.data.view_of()))
+        let update = "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":${std.json.encode(id)},\"content\":$content}"
+        if u.out.try_send(.Frame { line: notification(u.sid, update) }) is .Ok(_) { preview.sent = size }
+    }
+    false
+}

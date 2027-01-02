@@ -1,0 +1,86 @@
+namespace freehands.peer
+
+priv fn repeated(n: u64) -> std.Uuid {
+    let word = n * 0x0101010101010101u64
+    std.Uuid { hi: word, lo: word }
+}
+
+priv fn envelope(move kind: Message) -> Envelope {
+    Envelope { workspace: repeated(1), session: repeated(2), instance: repeated(3), seq: 17, kind }
+}
+
+priv fn archive_cases() -> Vec<Message> {
+    let snapshot = Snapshot { title: "Long session title", phase: "editing", task: "abcdefgh", outbox_md: .Some("🌱 Plan"),
+        edited: ["a", "src/main.blood"], share_transcript: true }
+    let request = repeated(4)
+    let target = repeated(5)
+    [
+        .Hello { join: request, reply_to: .Some(target), epoch: 1, generation: 2, snapshot: snapshot.clone() },
+        .Status { snapshot: snapshot.clone() },
+        .Edited { epoch: 1, generation: 2, files: ["src/lib.rs", "b"], before: "before", after: "after", summary: "new content" },
+        .Note { to: .Some(target), text: "hello" },
+        .Bye { reason: .Some("leaving") },
+        .Relay { request, target, to: .None, text: "a".repeat(80) },
+        .ContextReq { request, target, include_recent: true },
+        .ContextRes { request, target, epoch: 1, generation: 2, latest_seq: 3, snapshot, active_paths: ["a"],
+            notes: ["before after"], excerpts: ["use this path", "text"] },
+        .Status { snapshot: Snapshot {} },
+    ]
+}
+
+test "Rust rkyv archives round trip exactly and separate RPC from broadcast" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let path = std.sys.Env.var_non_empty("FH_TEST_ARCHIVE") ?? fail std.NotFound {}
+        let lines = std.sys.Fs.read_text(path)?.split_whitespace()
+        let cases = archive_cases()
+        assert lines.len() == cases.len()
+        for i in 0..cases.len() {
+            let original = std.bytes.Bytes.new()
+            let _ = original.push_hex_decoded(lines[i])?
+            let expected = envelope(cases[i].clone())
+            let rpc = i >= 5 && i <= 7
+            assert receive(original.view_of(), repeated(1), repeated(5), rpc)? == expected
+            let encoded = encode(expected)?
+            assert std.bytes.eq(encoded.view_of(), original.view_of())
+            assert (try receive(encoded.view_of(), repeated(1), repeated(5), !rpc)) is .Err(WireError.Routing)
+            assert (try receive(encoded.view_of(), repeated(0), repeated(5), rpc)) is .Err(WireError.Workspace)
+            if rpc { assert (try receive(encoded.view_of(), repeated(1), repeated(4), true)) is .Err(WireError.Routing) }
+        }
+    }
+}
+
+test "peer wire rejects corrupt relative references, header, lengths and discriminants" {
+    let sample = encode(envelope(archive_cases()[1].clone()))?
+    let at = sample.len() - ROOT + VARIANT
+    for n in 0..sample.len() { assert (try receive(sample.view_range(0, n), repeated(1), repeated(5), false)) is .Err }
+    for i in [0u64, 4, 6, 8, 12, at, at + 4, at + 8, at + 28, at + 40, at + 44, at + 48, HEADER] {
+        let bad = sample.clone()
+        bad.set(i, 255)
+        assert (try receive(bad.view_of(), repeated(1), repeated(5), false)) is .Err
+    }
+}
+
+test "peer disclosures are bounded in bytes, not Unicode scalars" {
+    let note = "é".repeat(513)
+    let status = encode(envelope(.Status { snapshot: Snapshot { outbox_md: .Some(note.clone()) } }))?
+    assert (try receive(status.view_of(), repeated(1), repeated(5), false)) is .Err(WireError.Privacy)
+    for text in ["", note] {
+        let bytes = encode(envelope(.Note { to: .None, text: text.clone() }))?
+        assert (try receive(bytes.view_of(), repeated(1), repeated(5), false)) is .Err
+    }
+    let e = envelope(.ContextRes { request: repeated(4), target: repeated(5), epoch: 0, generation: 0, latest_seq: 0,
+        snapshot: Snapshot {}, active_paths: [], notes: [], excerpts: ["a".repeat(8192), "x"] })
+    let data = encode(e)?
+    assert (try receive(data.view_of(), repeated(1), repeated(5), true)) is .Err(WireError.Privacy)
+    assert (try encode(envelope(.Note { to: .None, text: "x".repeat(LIMIT) }))) is .Err(WireError.Size)
+}
+
+test "peer CLI selects one unambiguous session and targets its physical instance" {
+    let a = Member { session: repeated(2), instance: repeated(3), membership: .Active }
+    let b = Member { session: repeated(4), instance: repeated(5), membership: .Active }
+    let members: Vec<Member> = [a, b]
+    assert select_member(members, "04")? == b
+    for prefix in ["", "0", "03", "05", "other"] { assert (try select_member(members, prefix)) is .Err }
+    let restarted = Member { session: a.session, instance: repeated(6), membership: .Active }
+    assert (try select_member([a, restarted], a.session.text())) is .Err
+}

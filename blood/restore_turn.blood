@@ -1,0 +1,94 @@
+/// src/session/undo/restore/mod.rs. A preview is not a capability to write.
+/// Rebuild it under the repository lock, then preflight the complete set
+/// before installing any path. Put-back is itself a guarded inverse edit.
+namespace freehands
+
+priv struct UndoRecovery { priv root: str, priv before: str, priv after: str, priv paths: Vec<str> }
+
+priv fn checkpoint_index(history: Vec<PeerCheckpoint>, start: Option<str>) -> u64 fails { std.sys.IoError } {
+    if history.is_empty() { fail provider_error("Nothing to undo in this session") }
+    if start is .Some(id) {
+        for i in 0..history.len() { if history[i].commit == id { return i } }
+        fail provider_error("No such checkpoint")
+    }
+    history.len()-1
+}
+
+priv fn preview_undo(repo: Snapshots, dir: str, owner: str, start: Option<str> = .None) -> UndoPlan needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let history = session_history(dir)?
+    let at = checkpoint_index(history, start)?
+    undo_plan(repo, owner, history[at..history.len()])?
+}
+
+priv fn apply_inverse(repo: Snapshots, plan: UndoPlan, force: bool, mut db: git.object.Store) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    if !force && !plan.conflicts.is_empty() {
+        fail provider_error("${plan.conflicts[0]} changed in the same places. Nothing was restored.")
+    }
+    install_steps(repo.root, plan.steps, mut db, plan.now)?
+}
+
+priv fn commit_undo(repo: Snapshots, plan: UndoPlan, path: str, at: u64, bytes: [u8], mut db: git.object.Store) -> Option<UndoRecovery> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let recovery: Option<UndoRecovery> = .None
+    if !plan.conflicts.is_empty() {
+        let after = snapshot_commit(repo, "after forced restore")?
+        for step in plan.steps {
+            if !plan.conflicts.contains(step.path) { continue }
+            let saved = version_at(mut db, after, step.path) ?? fail provider_error("Cannot verify restored file")
+            if saved != step.after { fail provider_error("File changed while preparing recovery: ${step.path}") }
+        }
+        recovery = .Some(UndoRecovery { root: repo.root.clone(), before: plan.now.clone(), after, paths: plan.conflicts.clone() })
+    }
+    // Preserve extension fields of older checkpoints just as save_checkpoint does.
+    let rows = std.json.decode_bytes<Vec<std.json.Value>>(bytes) ?? fail provider_error("Invalid snapshot index")
+    rows.truncate(at)
+    let updated = std.json.format_pretty(std.json.encode(rows)) ?? fail provider_error("Cannot encode snapshot index")
+    let current = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+    if std.crypto.sha256(current.view_of()) != std.crypto.sha256(bytes) { fail provider_error("Snapshot history changed") }
+    std.sys.Fs.write_atomic(path, updated)?
+    recovery
+}
+
+priv fn undo_turn(repo: Snapshots, dir: str, owner: str, preview: UndoPlan, force: bool) -> Option<UndoRecovery> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let path = child_path(dir, "snapshots.json")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+    let history = std.json.decode_bytes<Vec<PeerCheckpoint>>(bytes.view_of()) ?? fail provider_error("Invalid snapshot index")
+    let at = checkpoint_index(history, .Some(preview.start.clone()))?
+    let plan = undo_plan(repo, owner, history[at..history.len()])?
+    if plan.steps != preview.steps || plan.conflicts != preview.conflicts || plan.kept != preview.kept {
+        fail provider_error("Files changed since confirmation. Review again.")
+    }
+    let db = transfer_db(repo, plan.now)?
+    apply_inverse(repo, plan, force, mut db)?
+    try { commit_undo(repo, plan, path, at, bytes.view_of(), mut db)? } catch {
+        std.sys.IoError { kind, path: reason } => {
+            let kept = compensate(repo.root, plan.steps, plan.steps.len(), mut db)
+            if kept.is_empty() { fail std.sys.io(kind, reason) }
+            fail std.sys.io(kind, "$reason; incomplete rollback; recovery snapshot ${plan.now}: ${std.text.join(kept, ", ")}")
+        }
+    }
+}
+
+priv fn put_back(repo: Snapshots, owner: str, recovery: UndoRecovery) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    if recovery.root != repo.root || recovery.paths.is_empty() { fail provider_error("Wrong workspace for recovery") }
+    let lock = snapshot_lock(repo)?
+    defer release(move lock)
+    let time = std.sys.Clock.wall().ns.to_f64() / 1e9
+    let row = PeerCheckpoint { commit: recovery.before.clone(), label: "", time, end: .Some(recovery.after.clone()), end_time: .Some(time) }
+    let plan = undo_plan(repo, owner, [row], recovery.paths)?
+    let db = transfer_db(repo, plan.now)?
+    apply_inverse(repo, plan, false, mut db)?
+}

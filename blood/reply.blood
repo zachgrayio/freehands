@@ -1,0 +1,101 @@
+/// src/agent/reply.rs. A single response.create can produce multiple
+/// segments. Validate them all before recording output or invoking tools.
+namespace freehands
+
+priv fn check_prior(ids: std.Set<str>, items: Vec<std.json.Value>) fails { ModelError } {
+    for item in items {
+        if field(item, "type") == "function_call" && ids.contains_str(field(item, "call_id")) { fail ModelError.DuplicateCall }
+    }
+}
+
+priv fn validate_segments(segments: Vec<Segment>, prefix: SavedPrefix, stored: bool, results_only: bool) -> Vec<Reply> fails { ModelError } {
+    if segments.is_empty() { fail ModelError.Malformed }
+    let ids: std.Set<str> = std.Set.new()
+    let replies: Vec<Reply> = []
+    for part in segments {
+        let reply = envelope(part.response, [], stored)?
+        for call in reply.calls {
+            if ids.contains_str(call.id) { fail ModelError.DuplicateCall }
+            let _ = ids.insert(call.id.clone())
+        }
+        replies.push(reply)
+    }
+    if ids.len() > 0 {
+        check_prior(ids, prefix.items)?
+        if results_only && prefix.fallback is .Some(old) { check_prior(ids, old.items)? }
+    }
+    replies
+}
+
+priv fn record_steer(r: Recording, text: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    append_row(r, DisplayRow { ts: now_ms() / 1000, role: "user", text: text.clone() }, [], true)?
+    event_row(r.dir, "steered_message", "{\"text\":${std.json.encode(text)}}")?
+}
+
+priv struct BatchReply {
+    priv calls: Vec<Invocation> = []
+    priv answer: str = ""
+    priv refused: bool = false
+    priv retry: bool = false
+    priv recorded: u64 = 0
+}
+
+priv fn record_segments(r: Recording, mut prefix: SavedPrefix, mut usage: UsageTotals, mut chain: str,
+    policy: ModelPolicy, jobs: Jobs, state: SocketState, segments: Vec<Segment>, replies: Vec<Reply>, bytes: u64,
+    incremental: bool, results_only: bool) -> BatchReply needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, ModelError } {
+    let stored = r.meta.mode == .Api
+    let batch = BatchReply {}
+    let tail: Vec<std.json.Value> = []
+    let accepted = false
+    for i in 0..segments.len() {
+        let segment = segments[i]
+        let response = segment.response
+        let reply = replies[i]
+        if segment.before is .Some(text) {
+            record_steer(r, text)?
+            batch.recorded += 1
+            if !stored { tail.push(message("user", text)) }
+        }
+        for call in reply.calls { batch.calls.push(call.clone()) }
+        let answered = !reply.text.trim_view().is_empty()
+        if answered {
+            append_row(r, DisplayRow { ts: now_ms() / 1000, role: "assistant", text: reply.text.clone() })?
+            batch.answer.push(if segment.deltas.is_empty() { reply.text } else { segment.deltas })
+        }
+        if reply.refused { batch.refused = true }
+        account(mut usage, policy, response)
+        log_response(r, response, reply, usage, state, if i == 0 { bytes } else { 0 }, i == 0 && incremental)?
+        if jobs.editor is .Some(u) {
+            if i == 0 && u.console && state.timing_started {
+                let ttft: Option<u64> = if state.first is .Some(time) { .Some((time.saturating_sub(state.started)+500_000)/1_000_000) } else { .None }
+                emit_live(u,.ResponseTiming { duration: state.last.saturating_sub(state.started)/1_000_000, ttft, bytes })?
+            }
+            // The terminal paints a non-streamed final answer with Finished,
+            // when the session is ready for the next local command. Streamed
+            // text, intermediate replies, and ACP updates remain immediate.
+            let final = u.console && i + 1 == segments.len() && batch.calls.is_empty()
+            if !final && segment.deltas.is_empty() && answered { emit_text(u, reply.text, false)? }
+            editor_usage(u, usage)?
+        }
+        // An empty last segment does not advance an ordinary request. A
+        // committed API steer or compaction must continue, never replay.
+        batch.retry = i + 1 == segments.len() && batch.calls.is_empty() && !answered
+        if stored {
+            if !batch.retry || reply.compacted || i > 0 || segment.before is .Some(_) {
+                chain = field(response, "id")
+                prefix.items.clear()
+                if batch.retry { prefix.items.push(message("developer", "Continue and provide the final answer.")) }
+            }
+        } else if !batch.retry {
+            accepted = true
+            let output = response.get_view("output") ?? fail ModelError.Malformed
+            for j in 0..output.len() { tail.push(output.at(j) ?? fail ModelError.Malformed) }
+        }
+    }
+    if !stored {
+        if !batch.calls.is_empty() { stage_calls(r.dir, prefix, tail, results_only)? }
+        if accepted && !results_only { prefix.fallback = .None }
+        append_from(mut prefix.items, tail, 0)
+    }
+    batch
+}

@@ -47,7 +47,7 @@ std.text.join(words, ",")
 The first import loads the embedded sources into a private, in-memory compiler
 store. Allow several seconds once per worker. Ordinary cells and the helpers below
 do not require that load. The worker does not load workspace packages or run
-native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/e0c94ebfd7fcc82690bed354ce370fa3d154cda5/docs/repl.md)
+native FFI. The [fork's REPL](https://github.com/zachgrayio/blood/blob/324c2215ffac44dfd11539ec53b6a0d31a94775b/docs/repl.md)
 describes the supported language subset.
 
 ## Host helpers
@@ -79,7 +79,7 @@ if checks[0].code == 0 { checks[1].output } else { checks[0].output }
   The pattern must match exactly once, including overlaps.
 - `count_matches(text, pattern)` returns a `u64` count of non-overlapping literal
   matches. Both it and `replace_once` reject empty patterns. They run in
-  [native Blood](../../docs/native-blood.md), not through the Rust bridge.
+  [native Blood](../../docs/native-blood.md), as do the protocol and other helpers.
 - `fh.run([r"git", r"status"])` returns a result with `.code` (signed exit status)
   and `.output` (combined stdout and stderr). A nonzero exit is a result, not an error.
 - `fh.parallel` prints labeled results in input order, up to eight commands at once.
@@ -87,7 +87,7 @@ if checks[0].code == 0 { checks[1].output } else { checks[0].output }
   to 4 MiB and each captured batch to 16 MiB. Printed output is limited to 4 MiB
   per cell. Keep large values in bindings and display excerpts.
 - An installed `rg` wins. If missing, Blood command helpers use bgrep built into
-  `freehands_blood`. The shared `freehands rg` command remains Rust ripgrep.
+  `freehands_blood`. The shared `freehands rg` uses bgrep in Blood and ripgrep in the Rust reference.
 - In an unpeered live eval without edits, `let id = spawn(fh.argv([r"git", r"status"]))`
   returns a string job ID. The default timeout is 120 seconds. Set a timeout with
   `spawn_for(fh.argv([r"git", r"status"]), "30")`. `poll(id)` returns the string
@@ -110,11 +110,11 @@ if checks[0].code == 0 { checks[1].output } else { checks[0].output }
 ## Build and validation
 
 [MODULE.bazel](../../MODULE.bazel) pins the fork source and each stage-0 compiler
-by SHA-256. The bootstrap runs offline in disposable Bazel scratch space. Linux
-and macOS use Blood's native static-library output with Bazel's LLVM compiler.
-Blood uses LLVM's archiver on Linux and the Xcode toolchain's libtool on macOS.
-Windows uses a link driver to archive COFF objects with pinned LLVM-MinGW.
-Bazel links the archive and Rust protocol bridge into one worker.
+by SHA-256. The [native build driver](../../blood/driver/worker.blood) stages the same
+compiler as the Blood host in a disposable offline workspace. It embeds the
+ordinary std sources (not tests or the checkout) as a compressed constant.
+The first import inflates them on the in-memory disk. The worker implements
+the v1 wire format in Blood and runs the REPL and bgrep in one executable.
 Only the worker, manifest and notices ship; the standard library is embedded.
 No Blood install, compiler CLI, project store or SDK is required at runtime.
 Other platforms and cross builds omit the provider.

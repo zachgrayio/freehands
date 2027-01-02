@@ -5,3 +5,4 @@
 /evals/harbor/matrix.json text eol=lf
 /evals/results/*.csv text eol=lf
 /code_modes/** text eol=lf
+/blood/**/*.blood text eol=lf

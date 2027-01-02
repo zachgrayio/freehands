@@ -1,0 +1,164 @@
+/// A single texture for the visible document. On a pan, upload just the
+/// clipped source pixels, never the scaled canvas. Include the stable tab ID
+/// because every reader starts its own document counter at one.
+namespace freehands
+
+@derive(Copy, Eq)
+priv struct TextureKey {
+    priv tab: u64
+    priv request: u64
+    priv left: u64
+    priv top: u64
+    priv width: u64
+    priv height: u64
+}
+
+priv struct WindowPicture {
+    priv key: Option<TextureKey> = .None
+    priv handle: ui.ImageId = ui.ImageId.none()
+}
+
+@derive(Copy)
+priv struct TexturePlacement {
+    priv key: TextureKey
+    priv handle: ui.ImageId
+    priv left: f32
+    priv top: f32
+    priv width: f32
+    priv height: f32
+}
+
+// GPU slots may be reused after release. Compare the source key as well
+// as the assigned handle, order and exact destination rectangle.
+priv fn same_textures(a: Vec<TexturePlacement>, b: Vec<TexturePlacement>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.key != y.key || x.handle != y.handle || x.left != y.left || x.top != y.top || x.width != y.width || x.height != y.height { return false }
+    }
+    true
+}
+
+priv fn source_region(a: Axis, size: u64) -> (u64,u64) {
+    let start = (a.offset*size)/a.extent
+    let end = ((a.offset + a.size)*size+a.extent-1)/a.extent
+    (start, end-start)
+}
+
+priv fn release_picture(mut sh: ui.Window, mut img: WindowPicture) needs { ui.WindowHost } {
+    if !img.handle.is_none() { sh.release_image(img.handle) }
+    img.handle = ui.ImageId.none()
+    img.key = .None
+}
+
+priv fn discard_bitmap(mut p: Picture) {
+    if !p.encoded.is_empty() { p.source.pixels = [] }
+}
+
+/// While decoding a new crop, keep the old pixels centered at their own
+/// aspect ratio. A texture from another tab or a later document is never
+/// a valid placeholder, even if it has identical dimensions.
+priv fn resident_picture(img: WindowPicture, key: TextureKey, p: Picture, step: f32) -> Option<TexturePlacement> {
+    let old = img.key ?? return .None
+    if old.tab != key.tab || old.request != key.request || img.handle.is_none() { return .None }
+    let scale = std.num.min(p.width.to_f64()/old.width.to_f64(), p.height.to_f64()/old.height.to_f64())
+    let x = picture_axis(old.width, p.width, scale, 0)
+    let y = picture_axis(old.height, p.height, scale, 0)
+    .Some(TexturePlacement { key: old, handle: img.handle, left: x.start.to_f32(), top: step+y.start.to_f32(), width: x.size.to_f32(), height: y.size.to_f32() })
+}
+
+priv fn upload_picture(mut sh: ui.Window, mut img: WindowPicture, mut tab: WindowTab, step: f32) -> Option<TexturePlacement> needs {
+    ui.WindowHost, std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let doc = tab.panel.app.chat.viewer.take() ?? return .None
+    defer { tab.panel.app.chat.viewer = .Some(move doc) }
+    let p = doc.picture.take() ?? return .None
+    defer { doc.picture = .Some(move p) }
+    if p.x.size > 0 && p.y.size > 0 {
+        let sw = p.source.w.to_u64()
+        let sy = p.source.h.to_u64()
+        let (left,width) = source_region(p.x, sw)
+        let (top,height) = source_region(p.y, sy)
+        let key = TextureKey { tab: tab.id, request: doc.id, left, top, width, height }
+        if img.key != .Some(key) {
+            if p.source.pixels.is_empty() {
+                // A fit texture covers every pixel. Only a new crop or a
+                // released texture needs another decode, never an idle paint.
+                if doc.decode is .None {
+                    // A full image lane will wake the next paint when a
+                    // thumbnail or earlier decode completes. Retry then.
+                    let read = ReadPage.Decode { bytes: p.encoded.clone(), svg: doc.name.lower().ends_with(".svg") }
+                    doc.decode = (try request_page(mut tab.panel.app.editor, move read)).ok()
+                }
+                return resident_picture(img, key, p, step)
+            }
+            let rgba = p.source.pixels.view_of()
+            let handle = if sw == width { sh.replace_image(img.handle, rgba[top*sw*4..(top+height)*sw*4], width, height) }
+            else {
+                let clip = Vec.with_capacity_u8(width*height*4)
+                for y in top..top+height {
+                    let at = (y*sw+left)*4
+                    clip.push_bytes(rgba[at..at+width*4])
+                }
+                sh.replace_image(img.handle, clip.view_of(), width, height)
+            }
+            if handle.is_none() { return resident_picture(img, key, p, step) }
+            img.handle = handle
+            img.key = .Some(key)
+        }
+        // Keep raw pixels while zoomed: continuous pan must never decode per frame.
+        if p.zoom == 0 { discard_bitmap(mut p) }
+        return .Some(TexturePlacement { key, handle: img.handle, left: p.x.start.to_f32(), top: step+p.y.start.to_f32(), width: p.x.size.to_f32(), height: p.y.size.to_f32() })
+    }
+    .None
+}
+
+priv fn draw_texture(mut view: ui.View<u8>, pos: TexturePlacement, index: u64) {
+    let pad = ui.Insets { left: pos.left, top: pos.top, right: 0.0, bottom: 0.0 }
+    view.col("preview-$index", ui.Box { w: .Fill, h: .Fill, pad }) { mut view =>
+        view.image("pixels", ui.Size { w: pos.width, h: pos.height }, pos.handle)
+    }
+}
+
+/// Source rows are contiguous in RGBA memory. Clip before uploading: both
+/// a scrolled first row and the bottom edge stop exactly at the feed bounds.
+priv fn gallery_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, mut placements: Vec<TexturePlacement>, tab: u64, g: Gallery, metrics: tui.gpu.Options) needs { ui.WindowHost } {
+    if !g.visible_frame { return }
+    let ch = g.pitch.1
+    for a in g.visible {
+        let item = g.items[a.slot]
+        if item.image is .Some(pic) {
+            let w = pic.w.to_u64()
+            let top = (g.first.saturating_sub(a.first).to_f64()*ch).to_u64()
+            let bottom = std.num.min(pic.h.to_u64(), ((g.first+g.page-a.first).to_f64()*ch).to_u64())
+            if bottom <= top { continue }
+            let height = bottom-top
+            let key = TextureKey { tab, request: item.id, left: 0, top, width: w, height }
+            let i = placements.len()
+            if i == active.len() { active.push(WindowPicture {}) }
+            if active[i].key != .Some(key) {
+                for j in i+1..active.len() {
+                    if active[j].key == .Some(key) { active.swap(i,j); break }
+                }
+            }
+            if active[i].key != .Some(key) {
+                release_picture(mut sh, mut active[i])
+                let data = pic.pixels.view_of()
+                let handle = sh.upload_image(data[top*w*4..bottom*w*4],w,height)
+                if handle.is_none() { continue }
+                active[i] = WindowPicture { key: .Some(key), handle }
+            }
+            let start = g.top + a.first.saturating_sub(g.first)
+            placements.push(TexturePlacement { key, handle: active[i].handle, left: (4+g.left).to_f32()*metrics.width,
+                top: start.to_f32()*metrics.height, width: w.to_f32()/metrics.pixel_ratio, height: height.to_f32()/metrics.pixel_ratio })
+        }
+    }
+}
+
+priv fn trim_textures(mut sh: ui.Window, mut active: Vec<WindowPicture>, count: u64) needs { ui.WindowHost } {
+    while active.len() > count {
+        let img = active.pop() ?? break
+        release_picture(mut sh, mut img)
+    }
+}

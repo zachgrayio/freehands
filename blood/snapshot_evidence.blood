@@ -1,0 +1,98 @@
+/// src/session/undo/evidence.rs. A declaration is not authorship: compare
+/// immutable (object, mode) versions at every boundary, then fold in peers.
+namespace freehands
+
+priv fn new_evidence() -> Evidence {
+    Evidence { version: 1, intervals: [], ownership: Map.new() }
+}
+
+@derive(Eq)
+priv enum Owner { Local, External, Shared, Unknown, Peer { id: str } }
+
+priv fn Owner.persisted(owner: Owner) -> std.json.Value {
+    match owner {
+        .Local => .Str { value: "Local" }
+        .External => .Str { value: "External" }
+        .Shared => .Str { value: "Shared" }
+        .Unknown => .Str { value: "Unknown" }
+        .Peer { id } => {
+            let peer = std.json.object()
+            peer.push("Peer", .Str { value: id.clone() })
+            peer.finish()
+        }
+    }
+}
+
+priv fn claimed_path(e: Evidence, path: str) -> bool {
+    if e.version != 1 { return true }
+    for i in e.intervals { if i.paths.get_cloned_str(path) == .Some(true) { return true } }
+    false
+}
+
+priv fn version_at(mut db: git.object.Store, commit: str, path: str) -> Option<(git.Oid, u32)> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let tree = db.read_commit(git.Oid.parse(commit)?)?.tree
+    let item = edit_entry(mut db, tree, path)? ?? return .None
+    .Some((item.oid, item.mode))
+}
+
+priv fn classify_path(e: Evidence, mut db: git.object.Store, start: str, end: str, path: str) -> Owner needs { std.sys.Fs } {
+    let current = version_at(mut db, start, path) ?? return .Unknown
+    let local = false
+    let gap = false
+    for i in e.intervals {
+        let owned = i.paths.get_cloned_str(path) ?? continue
+        if !owned { return .Unknown }
+        let previous = version_at(mut db, i.before, path) ?? return .Unknown
+        if current != previous { gap = true }
+        current = version_at(mut db, i.after, path) ?? return .Unknown
+        local = true
+    }
+    let last = version_at(mut db, end, path) ?? return .Unknown
+    if !local { .External } else if gap || current != last { .Shared } else { .Local }
+}
+
+priv fn competing_owner(e: Evidence, mut db: git.object.Store, start: str, end: str, path: str, peers: Competition) -> Owner needs { std.sys.Fs } {
+    let peer: Option<u64> = .None
+    for i in 0..peers.peers.len() {
+        let other = peers.peers[i].evidence ?? continue
+        if !claimed_path(other, path) { continue }
+        if peer is .Some(_) || claimed_path(e, path) { return .Shared }
+        peer = .Some(i)
+    }
+    if peer is .Some(index) {
+        let match_row = peers.peers[index]
+        let other = match_row.evidence ?? return .Unknown
+        if classify_path(other, mut db, start, end, path) != .Local { return .Unknown }
+        let id = match_row.owner
+        if (try std.Uuid.parse(id)) is .Err(_) { return .Unknown }
+        return .Peer { id: id[0..8].clone() }
+    }
+    classify_path(e, mut db, start, end, path)
+}
+
+/// Unfinished peers prevent exclusive restore even if a verified local
+/// patch remains useful to the editor. Display-only never upgrades ownership.
+priv fn attribute(mut e: Evidence, mut db: git.object.Store, start: str, end: str, path: str, peers: Competition) -> Owner needs { std.sys.Fs } {
+    let owner = competing_owner(e, mut db, start, end, path, peers)
+    if peers.uncertain || e.version != 1 {
+        e.ownership.put(path.clone(), Owner.Unknown.persisted())
+        if e.version != 1 { return .Unknown }
+        if owner == .Local { e.display_only.push(path.clone()) }
+        else if !(owner is .Peer { .. }) { return .Unknown }
+    } else { e.ownership.put(path.clone(), owner.persisted()) }
+    owner
+}
+
+priv fn attribute_turn(mut row: Checkpoint, dir: str, end: str, peers: Competition) -> Vec<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let baseline = row.evidence.git_base ?? row.commit
+    let start = git.Oid.parse(baseline)?
+    let db = git.object.Store.open_dir(std.path.join(dir, "objects"), start.format())?
+    let before = db.read_commit(start)?.tree
+    let after = db.read_commit(git.Oid.parse(end)?)?.tree
+    let external: Vec<str> = []
+    for delta in git.diff.diff_trees(mut db, .Some(before), .Some(after), git.diff.TreeDiffOptions {})? {
+        if attribute(mut row.evidence, mut db, baseline, end, delta.path, peers) == .External { external.push(delta.path.clone()) }
+    }
+    external.sort_by(|a,b| a.cmp(b))
+    external
+}

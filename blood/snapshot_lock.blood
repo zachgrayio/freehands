@@ -1,0 +1,40 @@
+/// src/session/undo/git.rs. freehand.lock protects the private Git index,
+/// not a session. An interrupted Git may have left its own index.lock.
+namespace freehands
+
+priv fn clear_private_index(path: str) needs { std.sys.Fs, std.sys.Clock } {
+    let meta = std.sys.Fs.lstat(path) ?? return
+    if meta.kind == .Dir { return }
+    if std.os.target() is .Windows {
+        // Legacy writers may not take freehand.lock. Allow a full minute
+        // between close and rename. Never probe exclusivity then unlink:
+        // delete-on-close and deny sharing in a single open of the leaf.
+        if meta.kind != .File || std.sys.Clock.wall().ns.saturating_sub(meta.modified.ns) < 60_000_000_000 { return }
+        std.sys.Fs.remove_exclusive(path) ?? ()
+    } else { std.sys.Fs.remove(path) ?? () }
+}
+
+priv fn snapshot_lock(s: Snapshots) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(s.dir)?
+    if std.sys.Fs.lstat(s.dir)?.kind != .Dir { fail std.sys.io(.Invalid, s.dir) }
+    let path = std.path.join(s.dir, "freehand.lock")
+    let until = std.sys.Clock.now().saturating_add(30_000_000_000)
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let pinned = std.sys.Fs.stat_fd(fd)?
+    if pinned.kind != .File { fail std.sys.io(.Invalid, path) }
+    loop {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok => break
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                if std.sys.Clock.now() >= until { fail std.sys.io(.WouldBlock, "Snapshot repository is busy") }
+                std.sys.Clock.sleep(std.time.Duration { ns: 25_000_000 })
+            }
+            .Err(e) => fail e
+        }
+    }
+    let current = std.sys.Fs.lstat(path)?
+    if current.kind != .File || current.file_id() != pinned.file_id() { fail std.sys.io(.Invalid, path) }
+    clear_private_index(std.path.join(s.dir, "index.lock"))
+    move fd
+}

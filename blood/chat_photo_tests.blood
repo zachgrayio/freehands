@@ -1,0 +1,40 @@
+namespace freehands
+
+test "pasted images stay in draft order, respect UTF-8 boundaries, and delete as one unit" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .Some(false) } }
+    let png = image.png_encode(red_image(64,32))?
+    assert !attach_photo(mut s,b"not an image").is_empty()
+    s.draft.set_text("界")
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    assert photo_key(mut s,terminal.KEY_LEFT)
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    assert s.draft.insert(" vs ")
+    assert photo_key(mut s,terminal.KEY_RIGHT)
+    assert s.draft.insert("?")
+    let p = photo_prompt(s,s.draft.text())
+    assert p.text == "界[Image 2] vs [Image 1]?"
+    assert p.ends == ["界[Image 2]".len(), p.text.len()-1]
+    let msg = message("user",p.text,p.images,p.ends)
+    assert msg.get_view("content") is .Some(.List { items }) && items.len() == 5 && field(items[0],"text") == "界[Image 2]" &&
+        field(items[1],"type") == "input_image" && field(items[2],"text") == " vs [Image 1]" &&
+        field(items[3],"image_url").starts_with("data:image/png;base64,") && field(items[4],"text") == "?"
+    let _ = s.draft.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT })
+    assert photo_key(mut s,terminal.KEY_BACKSPACE)
+    sync_photos(mut s)
+    assert s.photos.len() == 1 && s.draft.text() == "界[Image 2] vs ?"
+    layout_photos(mut s,ChatFrame { width: 76, x: 2, input: 10 },tui.gpu.Options { width: 8.0, height: 16.0 })
+    assert s.photos[0].preview.visible_frame && s.photos[0].preview.page <= 4
+    s.draft.clear()
+    sync_photos(mut s)
+    assert s.photos.is_empty()
+}
+
+test "attach drops stale images before enforcing the draft limit" {
+    let s = raster_chat()
+    let png = image.png_encode(red_image(8,8))?
+    for _ in 0..8 { assert attach_photo(mut s,png.view_of()).is_empty() }
+    assert !attach_photo(mut s,png.view_of()).is_empty()
+    s.draft.clear()
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    assert s.photos.len() == 1 && s.draft.text() == "[Image 1]"
+}

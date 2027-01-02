@@ -3,16 +3,40 @@ load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@crates//freehands:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("//bazel:host_test.bzl", "host_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "OPT_STRIP_RUSTC_FLAGS", "WORKERS", "providers")
+load("//code_modes:providers.bzl", "MANIFESTS", "OPT_STRIP_RUSTC_FLAGS", "WORKERS", "host_binary", "providers")
 
 _SOURCES = glob(["freehands/**/*.rs"])
-_INCLUDES = ["//icons:mark.rs", "//gui:src/model.rs"]
+_INCLUDES = ["//blood:settings.json", "//icons:mark.rs", "//gui:src/model.rs"]
 
 providers(
     name = "providers",
     workers = WORKERS,
     manifests = MANIFESTS,
-    visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__"],
+    visibility = ["//evals:__pkg__", "//code_modes/cpp:__pkg__", "//tests:__pkg__"],
+)
+
+_HOST_DATA = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"]
+
+host_binary(
+    name = "freehands",
+    src = "//blood:host",
+    data = _HOST_DATA + [":desktop_assets"],
+    visibility = ["//visibility:public"],
+)
+
+host_binary(
+    name = "blood_stress_host",
+    testonly = True,
+    src = "//blood:stress_participant",
+    visibility = ["//tests:__pkg__"],
+)
+
+copy_to_directory(
+    name = "desktop_assets",
+    srcs = ["//gui:desktop_fonts", "//icons:freehands.png"],
+    root_paths = ["gui/assets", "icons"],
+    out = "desktop_assets",
+    visibility = ["//tools/distribution:__pkg__"],
 )
 
 copy_to_directory(
@@ -24,7 +48,7 @@ copy_to_directory(
         "bb-launcher.exe": "babashka/bb-launcher.exe",
     },
     out = "optional_code_modes",
-    visibility = ["//tools/distribution:__pkg__"],
+    visibility = ["//tools/distribution:__pkg__", "//tests:__pkg__"],
 )
 
 copy_file(
@@ -119,13 +143,14 @@ copy_to_directory(
 )
 
 rust_binary(
-    name = "freehands",
+    name = "freehands-rust",
+    crate_name = "freehands",
     srcs = _SOURCES,
     crate_root = "freehands/main.rs",
     compile_data = _INCLUDES,
     crate_features = crate_data()["crate_features"],
     aliases = aliases(),
-    data = [":providers", ":optional_code_modes", ":clang_headers", ":llvm_license"],
+    data = _HOST_DATA,
     deps = ["//src:core"] + all_crate_deps(normal = True) + select({
         "@platforms//os:windows": ["//icons:windows_icon"],
         "//conditions:default": [],
@@ -140,7 +165,7 @@ rust_binary(
 
 host_test(
     name = "cli_test",
-    crate = ":freehands",
+    crate = ":freehands-rust",
     crate_features = crate_data()["crate_features"],
     deps = all_crate_deps(normal_dev = True),
 )

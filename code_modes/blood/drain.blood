@@ -1,0 +1,70 @@
+/// The host asks an idle interpreter to drain its private group, then checks
+/// the process census independently. Only this worker may reap its children.
+namespace blood.repl
+
+priv extern service DrainSys {
+    @target(os: "linux", os: "macos")
+    fn getsid(pid: i32) -> i32 fails { std.os.Errno } = "getsid"
+    @target(os: "linux", os: "macos")
+    fn getpgid(pid: i32) -> i32 fails { std.os.Errno } = "getpgid"
+    @target(os: "linux")
+    fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall"
+    @target(os: "linux")
+    fn pidfd_signal(nr: i64, ...fd: i64, signal: i64, info: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall"
+    @target(os: "linux")
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+}
+
+/// /proc discovers candidates only. Pin before checking parentage and signal
+/// through that same handle. On older kernels leave teardown to the host.
+priv fn signal_helpers(group: i32, signal: i32) needs { DrainSys, std.sys.ProcSys, std.sys.Fs } {
+    if !std.os.linux() { return }
+    let threads = std.sys.Fs.list("/proc/self/task") ?? return
+    for thread in threads {
+        let children = std.sys.Fs.read_text("/proc/self/task/${thread.name}/children") ?? continue
+        for word in children.split_whitespace() {
+            let pid = std.num.parse_u64(word) ?? continue
+            if pid <= 1 || pid > 2147483647 { continue }
+            if signal == 15 && (DrainSys.getpgid(pid.to_i32()) ?? 0) == group { continue }
+            let fd = DrainSys.pidfd_open(434, pid.to_i64(), 0) ?? continue
+            defer { let _ = try DrainSys.close(fd.to_i32()) }
+            let info = std.sys.WaitSigInfo.zero()
+            let _ = std.sys.ProcSys.waitid(3, fd.to_u32(), mut info, std.sys.WEXITED | std.sys.WNOHANG | std.sys.WNOWAIT) ?? continue
+            if info.word4 == 0 { let _ = try DrainSys.pidfd_signal(424, fd, signal.to_i64(), 0, 0) }
+        }
+    }
+}
+
+priv fn drain_helpers() needs { DrainSys, std.sys.ProcSys, std.sys.Fs, std.sys.Clock } fails { blood.eval.Gap } {
+    if std.os.target() is .Windows { fail gap("Job cleanup belongs to the host") }
+    let pid = std.os.current_pid().to_i32()
+    if pid <= 1 || (DrainSys.getsid(0) ?? 0) != pid || (DrainSys.getpgid(0) ?? 0) != pid { fail gap("Worker is not isolated") }
+    let prior = std.sys.ProcSys.signal(15, 1)
+    if prior == std.u64.MAX { fail gap("Cannot protect interpreter") }
+    let sent = try std.sys.ProcSys.send_signal(-pid, 15)
+    if std.sys.ProcSys.signal(15, prior) == std.u64.MAX || sent is .Err(_) { fail gap("Cannot drain helper processes") }
+    let grace = std.sys.Clock.now() + 150_000_000
+    let end = grace + 100_000_000
+    let forced = false
+    signal_helpers(pid, 15)
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        if !std.os.linux() && std.sys.Clock.now() >= end { fail gap("Worker helper did not exit") }
+        let child = try { std.sys.ProcSys.wait(-1, mut status, std.sys.WNOHANG)? } catch {
+            std.os.Errno { code } if code == std.os.ECHILD => return
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            _ => fail gap("Cannot wait for helper")
+        }
+        if child == 0 {
+            let now = std.sys.Clock.now()
+            // A delayed wakeup must not skip escalation entirely. Keep the
+            // same host deadline and allow 100 ms after the first SIGKILL.
+            if std.os.linux() && now >= grace {
+                if forced && now >= end { fail gap("Worker helper did not exit") }
+                signal_helpers(pid, 9)
+                if !forced { end = std.sys.Clock.now() + 100_000_000; forced = true }
+            } else if now >= end { fail gap("Worker helper did not exit") }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+    }
+}

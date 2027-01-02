@@ -220,13 +220,49 @@ async fn model_limits_are_stop_reasons_and_eof_cleans_up_a_live_command() {
     );
 }
 
+#[test]
+fn desktop_executable_identity() -> anyhow::Result<()> {
+    // X11 derives WM_CLASS from the real executable, not the Bazel label or argv[0].
+    let name = if option_env!("FH_REFERENCE_EDITOR").is_some() {
+        "freehands"
+    } else {
+        "freehands-rust"
+    };
+    let expected = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let host = std::path::Path::new(crate::host::executable());
+    assert!(host.ends_with(&expected), "{host:?}");
+    let resolved = std::fs::canonicalize(host)?;
+    assert!(resolved.ends_with(&expected), "{resolved:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn blood_peer_cli_with_reference_editor() -> anyhow::Result<()> {
+    let Some(editor) = option_env!("FH_REFERENCE_EDITOR") else {
+        return Ok(());
+    };
+    peer_cli_against(&crate::host::resolve(editor)).await
+}
+
 #[tokio::test]
 async fn peered_acp_sessions_and_cli() -> anyhow::Result<()> {
+    peer_cli_against(crate::host::executable()).await
+}
+
+async fn peer_cli_against(editor: &str) -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let workspace = root.path().join("project");
     std::fs::create_dir(&workspace)?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
-    let mut peer = Peer::start(root.path(), &server);
+    let mut peer = Peer::from_executable(
+        editor,
+        root.path(),
+        &root.path().join("home"),
+        &server,
+        &["--tool", "bash"],
+        Stdio::inherit(),
+        "self",
+    );
     peer.init().await;
     let a = peer.new_session(&workspace, json!([])).await;
     let b = peer.new_session(&workspace, json!([])).await;
@@ -341,6 +377,32 @@ async fn acp_and_terminal_exchange_intentions_and_retire() -> anyhow::Result<()>
     finish(&mut editor, "confirmed").await;
     assert!(acp.reply(4).await.get("error").is_none());
     terminal.until("A foo.md").await;
+    // Use the actual session reader, not the screen alone. A passive peer
+    // comparison must remain readable after the file changes, but must not
+    // authorize restoring a file in another agent's workspace.
+    let observer = freehands::session::browse(&home, None)?
+        .into_iter()
+        .find(|s| s.id != session)
+        .expect("terminal session");
+    let dir = home.join("sessions").join(observer.id);
+    let rows = std::fs::read_to_string(dir.join("journal.jsonl"))?;
+    let diffs: Vec<Value> = rows
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|row| row["role"] == "peer_diff")
+        .collect();
+    assert_eq!(diffs.len(), 1, "{rows}");
+    let (title, patch, actions) = freehands::session::journal::read_diff(
+        &dir,
+        diffs[0]["text"].as_str().expect("peer diff id"),
+    )?;
+    assert_eq!(title, format!("Peer {} · Turn changes", &session[..8]));
+    assert!(actions.is_empty() && patch.contains("+hello"), "{patch}");
+    std::fs::write(workspace.join("foo.md"), "later")?;
+    terminal.click_label("A foo.md");
+    terminal.until("+hello").await;
     acp.close().await;
     terminal.type_keys("/quit\r");
     assert!(terminal.child.wait()?.success());
@@ -696,6 +758,75 @@ async fn usage_reports_self_working_budget_instead_of_full_window() -> anyhow::R
         .find(|u| u["sessionUpdate"] == "usage_update")
         .expect("missing usage update");
     assert_eq!(usage["size"], 250_000);
+    peer.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn guidance_matches_workspace_context_for_each_new_session() -> anyhow::Result<()> {
+    use freehands::workspace::{Context, set_trust};
+    use std::fs;
+    let root = tempfile::tempdir()?;
+    let server = TcpListener::bind("127.0.0.1:0").await?;
+    // Model macOS /var -> /private/var even on Linux. The user's skill
+    // path retains its spelling; workspace trust uses the physical root.
+    #[cfg(unix)]
+    let home = {
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path(), &alias)?;
+        alias.join("home")
+    };
+    #[cfg(not(unix))]
+    let home = root.path().join("home");
+    let mut peer = Peer::launch(root.path(), &home, &server, &["--tool", "bash"]);
+    let repo = root.path().join("project");
+    let cwd = repo.join("sub");
+    fs::create_dir_all(repo.join(".git"))?;
+    fs::create_dir_all(&cwd)?;
+    fs::create_dir_all(&home)?;
+    fs::write(home.join("AGENTS.md"), "personal")?;
+    fs::write(repo.join("AGENTS.md"), "repo-policy")?;
+    fs::write(cwd.join("CLAUDE.md"), "sub-policy")?;
+    for (dir, description) in [
+        (home.join("skills/one"), "user-skill"),
+        (repo.join(".agents/skills/one"), "shadowed"),
+        (cwd.join(".freehands/skills/two"), "a & <b>"),
+        (
+            repo.join(".freehand/skills/private"),
+            "manual\ndisable-model-invocation: yes",
+        ),
+    ] {
+        fs::create_dir_all(&dir)?;
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\ndescription: {description}\n---\nsecret-skill-body"),
+        )?;
+    }
+    peer.init().await;
+    for trusted in [false, true, false] {
+        set_trust(&home, &repo, trusted)?;
+        let expected = Context::discover(&home, &cwd, trusted)?.block;
+        let id = peer.new_session(&cwd, json!([])).await;
+        peer.ask(3, &id).await;
+        let mut ws = accept(&server).await;
+        let req = request(&mut ws).await;
+        let text = req["input"][1]["content"][0]["text"]
+            .as_str()
+            .expect("developer context");
+        assert!(text.contains(".git in cwd or ancestors: present"));
+        assert_eq!(
+            text.split_once("</environment>").expect("environment").1,
+            expected
+                .split_once("</environment>")
+                .expect("environment")
+                .1
+        );
+        assert_eq!(text.contains("repo-policy"), trusted);
+        assert_eq!(text.contains("a &amp; &lt;b&gt;"), trusted);
+        assert!(!text.contains("secret-skill-body"));
+        finish(&mut ws, "ok").await;
+        assert_eq!(peer.reply(3).await["result"]["stopReason"], "end_turn");
+    }
     peer.close().await;
     Ok(())
 }

@@ -156,8 +156,10 @@ impl Group {
         };
         // Also stop helpers left behind after a successful leader. Wait on
         // the Job Object, not just the leader's process handle.
+        let pins = monitor::pin_members(&*self.child);
         self.child.start_kill()?;
         self.child.wait().await?;
+        monitor::join_members(pins).await?;
         self.totals = monitor::totals(&*self.child);
         Ok(result)
     }

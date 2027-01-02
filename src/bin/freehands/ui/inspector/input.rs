@@ -32,12 +32,15 @@ impl Inspector {
     }
     fn select(&mut self, n: usize) {
         self.raw = false;
-        self.selected = n.min(self.page.rows.len().saturating_sub(1));
+        self.selected = n.min(self.page.len().saturating_sub(1));
         self.scroll = 0;
         self.notice.clear();
     }
     pub fn input(&mut self, event: Event) -> Option<Intent> {
         if matches!(&event, Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Release) {
+            return None;
+        }
+        if self.tab == Tab::Audit && self.audit_input(&event) {
             return None;
         }
         let previous = self.book.runtime.mode();
@@ -60,7 +63,7 @@ impl Inspector {
         if !live
             && !self.confirm
             && let Event::Key(k) = &event
-            && let Some(row) = self.page.rows.get(self.selected)
+            && let Some(row) = self.page.row(self.selected)
         {
             if k.code == Key::F(2) && row.raw.is_some() {
                 self.raw = !self.raw;
@@ -130,7 +133,7 @@ impl Inspector {
                     }
                     Mouse::Down(MouseButton::Left) if self.list.contains(pos) => {
                         let idx = self.top + usize::from(m.row - self.list.y);
-                        if idx < self.page.rows.len() {
+                        if idx < self.page.len() {
                             self.select(idx);
                         }
                     }

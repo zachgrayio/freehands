@@ -1,0 +1,140 @@
+/// src/peer/roster/{lifecycle_lock,gate/worker}.rs. The two file locks
+/// protect construction/destruction, not admission. Pin both file identities;
+/// never unlink or reopen a lock during teardown.
+namespace freehands.peer
+
+priv fn release_lock(move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.lock(fd, .Unlock) ?? ()
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn closing(fd: std.os.Fd) needs { std.sys.Fs, std.sys.Clock } {
+    let delay = 10_000_000u64
+    loop {
+        if (try std.sys.Fs.lock(fd, .Shared)) is .Ok { return }
+        // Shared locking may not be supported on this filesystem. Never
+        // remove backing files unlocked, even if the path has disappeared.
+        if (try std.sys.Fs.lock(fd, .Exclusive)) is .Ok { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: delay.to_i64() })
+        delay = std.num.min(delay * 2, 1_000_000_000)
+    }
+}
+
+priv fn retry_open(start: u64, open_only: bool) needs { std.sys.Clock } fails { iceoryx2.Error } {
+    let elapsed = std.sys.Clock.now().saturating_sub(start)
+    let limit = if std.os.target() is .Windows { 30_000_000_000u64 } else if open_only { 250_000_000u64 } else { 15_000_000_000u64 }
+    if elapsed >= limit { fail iceoryx2.Error.Unavailable }
+    std.sys.Clock.sleep(std.time.Duration { ns: std.num.clamp(elapsed / 4, 2_000_000, 50_000_000).to_i64() })
+}
+
+priv fn opening(path: str, start: u64) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, iceoryx2.Error } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    loop {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok => break
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => retry_open(start, false)?
+            .Err(e) => fail e
+        }
+    }
+    move fd
+}
+
+/// Once we see a broken descriptor only retry open, even if it disappears.
+/// A single verified last-owner repair can lift this restriction.
+priv struct Opening {
+    priv open_only: bool = false
+    priv checked: bool = false
+    priv vacant: Option<bool> = .None
+}
+
+priv fn roster_attempt(node: iceoryx2.Node, name: str, scope: str, workspace: std.Uuid, home: str, root: str, session: std.Uuid, vars: Vec<(str, str)>, mut mode: Opening) -> Option<iceoryx2.Board> needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process,
+} fails { Invalid, std.sys.IoError, WireError, iceoryx2.Error } {
+    let windows = std.os.target() is .Windows
+    // Windows may lose all named mappings, even if no descriptor remains.
+    if windows && mode.vacant is .None { mode.vacant = .Some(recover_last_owner(node, scope, workspace, home, root, session, vars)?) }
+    let absent = try {
+        let board = open_board(node, name, .Roster)?
+        return .Some(move board)
+    } catch {
+        iceoryx2.Error.Open(1) => !mode.open_only
+        iceoryx2.Error.Open(2) => {
+            mode.open_only = true
+            if !mode.checked {
+                mode.checked = true
+                if backing(node, name)? == .StaticOnly {
+                    let vacant = mode.vacant ?? recover_last_owner(node, scope, workspace, home, root, session, vars)?
+                    if !vacant { fail iceoryx2.Error.Unavailable }
+                    remove_orphan(node, name)?
+                    mode.open_only = false
+                }
+            }
+            false
+        }
+        iceoryx2.Error.Open(10) => false
+        iceoryx2.Error.Open(code) if windows && (code == 4 || code == 8) => { mode.open_only = true; false }
+        _ => ?
+    }
+    if !absent { return .None }
+    let initial = write_directory(Directory { workspace })?
+    try {
+        let board = create_board(node, name, .Roster, initial)?
+        .Some(move board)
+    } catch {
+        iceoryx2.Error.Create(1) | iceoryx2.Error.Create(2) => .None
+        iceoryx2.Error.Create(5) => { mode.open_only = true; .None }
+        iceoryx2.Error.Create(code) if windows && (code == 3 || code == 4) => { mode.open_only = true; .None }
+        _ => ?
+    }
+}
+
+priv fn open_ports(home: str, resolved: str, session: std.Uuid, vars: Vec<(str, str)>, keep_locked: bool = false) -> Participant needs { WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads } fails { Invalid, std.sys.IoError, iceoryx2.Error, WireError } {
+    let root = ipc_root(home)
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    let digest = std.crypto.sha256(resolved)
+    let key = std.enc.hex_32(digest)
+    let scope = "fh/${key[0..16]}"
+    let workspace = get_id(digest, 0)
+    let ports = opening(std.path.join(home, "ipc-ports-$key.lock"), std.sys.Clock.now())?
+    let node = {
+        errdefer release_lock(move ports)
+        std.sys.Fs.make_dir_all(root)?
+        open_node(state_root(root, hash)?, "fh${hash[0..12]}_", "$scope/${session.text()}")?
+    }
+    clean_observers(node)
+    let name = "$scope/roster"
+    let path = std.path.join(root, "roster-${std.enc.hex_32(std.crypto.sha256(name))}.lock")
+    let start = std.sys.Clock.now()
+    let mode = Opening {}
+    loop {
+        let lock = {
+            errdefer release_lock(move ports)
+            errdefer iceoryx2.close_node(move node)
+            opening(path, start)?
+        }
+        let attempt = {
+            errdefer release_lock(move ports)
+            errdefer iceoryx2.close_node(move node)
+            errdefer release_lock(move lock)
+            roster_attempt(node, name, scope, workspace, home, resolved, session, vars, mut mode)?
+        }
+        if move attempt is .Some(board) {
+            let p = bind_ports(home, resolved, move node, move board, move ports, move lock, workspace, scope, session)?
+            errdefer drop_ports(move p, true)
+            p.vars = vars.clone()
+            before_join(mut p)?
+            let own = create_board(p.node, "$scope/s/${session.text()}", .State, write_state(workspace, 0, p.state)?)?
+            defer iceoryx2.close_board(move own)
+            let prior = std.mem.replace(mut p.output, .Some(iceoryx2.board_writer(own)?))
+            if move prior is .Some(w) { iceoryx2.close_writer(move w); fail iceoryx2.Error.Layout }
+            if !keep_locked { std.sys.Fs.lock(p.ports_lock, .Unlock)? }
+            return move p
+        }
+        release_lock(move lock)
+        errdefer release_lock(move ports)
+        errdefer iceoryx2.close_node(move node)
+        retry_open(start, mode.open_only)?
+    }
+}

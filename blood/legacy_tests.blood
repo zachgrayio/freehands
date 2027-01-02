@@ -1,0 +1,81 @@
+/// src/bin/freehands/legacy/tests.rs. Use a real private Git index; opening
+/// metadata alone cannot detect a broken dependency after a checkout rename.
+namespace freehands
+
+test "legacy import rebinds only the renamed checkout and never merges indexes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let base = p.repo.root.clone()
+        let old = child_path(base, ".freehand")
+        let cwd = child_path(base, "freehand_rust")
+        let root = child_path(base, "freehands")
+        std.sys.Fs.make_dir_all(child_path(cwd, "src/bin/freehands"))?
+        std.sys.write_text(child_path(cwd, "src/bin/freehands/main.rs"), "fn main() {}")?
+        {
+            let rec = create_recording(old, NewSession { id: FIRST, cwd: cwd.clone(), model: "model" }, "original")?
+            defer close_recording(move rec)
+            let _ = begin_save(rec, "hello")?
+            let repo = snapshots(rec, std.sys.Env.vars()) ?? fail provider_error("No old store")
+            let f = UndoFixture { repo, dir: rec.dir.clone() }
+            project_command(f, ["init", "-q"])?
+            std.sys.write_text(child_path(f.repo.root, "tracked"), "old")?
+            project_command(f, ["add", "tracked"])?
+            project_command(f, ["commit", "-qm", "first"])?
+            let turn = begin_snapshot(f.repo.clone(), f.dir, FIRST, "edit")?
+            std.sys.write_text(child_path(f.repo.root, "tracked"), "changed")?
+            let _ = finish_edit(move turn, ["tracked"])?
+        }
+        let alt = child_path(shared_store(old, cwd) ?? fail provider_error("No old store"), "objects/info/alternates")
+        let original = "${project_objects(cwd)?}\n"
+        std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), alt)?)?
+        std.sys.write_text(alt, original)?
+        std.sys.Fs.rename(cwd, root)?
+        for existing in [true, false] {
+            let home = child_path(base, if existing { "already-used" } else { ".freehands" })
+            let dest = shared_store(home, root) ?? fail provider_error("No destination store")
+            if existing {
+                std.sys.Fs.make_dir_all(dest)?
+                std.sys.write_text(child_path(dest, "HEAD"), "preserve")?
+            }
+            import_profile(old, home)?
+            let sessions = child_path(home, "sessions")
+            let row = metadata(sessions, FIRST) ?? fail provider_error("Missing migrated session")
+            assert row.cwd == root && inventory(old, .None)?[0].cwd == cwd
+            let dir = child_path(sessions, FIRST)
+            let repo = workspace_snapshots(root, dir, std.sys.Env.vars()) ?? fail provider_error("No snapshots")
+            assert (repo.dir == dest) != existing
+            let migrated = child_path(repo.dir, "objects/info/alternates")
+            assert std.sys.Fs.read_text(migrated)? == "${project_objects(root)?}\n"
+            assert std.sys.Fs.read_text(child_path(repo.dir, "workdir"))? == "$root\n"
+            {
+                let lock = snapshot_lock(repo)?
+                defer release(move lock)
+                snapshot_init(repo)?
+            }
+            assert !std.sys.Fs.exists(migrated)? && std.sys.Fs.read_text(alt)? == original
+            let f = UndoFixture { repo, dir }
+            transition_undo(f)?
+            assert std.sys.Fs.read_text(child_path(root, "tracked"))? == "old"
+            if existing {
+                assert std.sys.Fs.read_text(child_path(dest, "HEAD"))? == "preserve"
+                std.sys.write_text(child_path(f.repo.root, "tracked"), "changed")?
+            }
+        }
+    }
+}
+
+test "legacy import never detaches a foreign alternate" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = transition_fixture(1)?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let path = child_path(p.repo.dir, "objects/info/alternates")
+        std.sys.Fs.make_dir_all(std.path.parent_in(std.path.host_flavor(), path)?)?
+        std.sys.write_text(path, "${project_objects(p.repo.root)?}\n/foreign\n")?
+        assert (try snapshot_init(p.repo)) is .Err
+        assert std.sys.Fs.exists(path)?
+    }
+}

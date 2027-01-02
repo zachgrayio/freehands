@@ -1,0 +1,164 @@
+/// ui/chat/undo.rs. No is the initial choice on every page, including the
+/// second confirmation for overlaps. Never accept a hidden confirmation.
+namespace freehands
+
+priv enum UndoRequest { File { action: Restore }, Turn { plan: UndoPlan, force: bool }, PutBack }
+priv struct UndoDialog {
+    priv request: UndoRequest
+    priv title: str
+    priv detail: str
+    priv files: str
+    priv choice: Confirmation = Confirmation {}
+}
+
+priv fn undo_files(plan: UndoPlan) -> Vec<str> {
+    let paths: Vec<str> = []
+    for step in plan.steps { paths.push(step.path.clone()) }
+    paths
+}
+
+priv fn listed_files(paths: Vec<str>) -> str {
+    let names: Vec<str> = []
+    for i in 0..std.num.min(20u64, paths.len()) { names.push(paths[i].clone()) }
+    let list = std.text.join(names, ", ")
+    if paths.len() > 20 { list.push(" and ${paths.len()-20} more") }
+    list
+}
+
+priv fn file_count(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+priv fn save_rejection(r: Recording, mut s: Chat, revision: UndoRevision) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let text = std.json.encode(revision.event)
+    if revision.remaining.text.is_empty() {
+        append_row(r, DisplayRow { ts: now_ms() / 1000, role: "rejected", text }) ?? { s.notice = "Undone, but could not save status" }
+    } else {
+        save_diff(r, revision.remaining, text, false, "revised_diff") ?? { s.notice = "Undone, but could not save status" }
+    }
+    feed_rejection(mut s.feed, revision.event, revision.remaining)
+}
+
+priv fn reject_turn(r: Recording, mut s: Chat, start: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    save_rejection(r, mut s, UndoRevision { event: Rejection { turn: start.clone() } })
+}
+
+priv fn file_dialog(action: Restore, inline: bool) -> UndoDialog {
+    let title = if inline { "Undo command change?" } else { "Undo turn change?" }
+    let detail = if action.local_only { "Undo only verified edits from this turn; keep other changes" } else {
+        match action.status {
+            "A" => "Remove added file (keep recovery copy)"
+            "D" => "Restore deleted file"
+            _ => "Restore previous contents"
+        }
+    }
+    UndoDialog { request: .File { action: action.clone() }, title, detail, files: action.path.clone() }
+}
+
+/// Only offer the modal for a visible button on an idle, intact lane. The
+/// initial mouse release cannot confirm the newly opened dialog.
+priv fn select_undo(mut s: Chat, ev: terminal.Event) -> bool {
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col: x, .. } {
+        if row.to_u64() >= s.feed.visible { return false }
+        for hit in s.feed.hits {
+            if hit.row != s.feed.first + row.to_u64() { continue }
+            if hit.action is .Restore { file, col, length } && x.to_u64() >= col && x.to_u64() < col + length {
+                let diff = s.feed.diffs[hit.index]
+                let action = diff.files[file].action ?? return true
+                if !s.relocate_failed && s.started is .None { s.undo = .Some(file_dialog(action, diff.inline)) }
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn begin_undo(mut e: Dispatcher, mut s: Chat, offer: bool = true) needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    if offer && s.recovery is .Some(rec) {
+        s.undo = .Some(UndoDialog { request: .PutBack, title: "Put back your changes?",
+            detail: "Restore ${file_count(rec.paths.len())} replaced by undo", files: listed_files(rec.paths) })
+        return
+    }
+    let r = e.ready.view_linear()[0].record
+    let repo = snapshots(r, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
+    let plan = preview_undo(repo, r.dir, r.meta.id)?
+    if plan.steps.is_empty() {
+        let _ = undo_turn(repo, r.dir, r.meta.id, plan, false)?
+        reject_turn(r, mut s, plan.start)
+        command_notice(mut s.feed, "No file changes. /undo again to go further back.")
+        return
+    }
+    for i in 0..std.num.min(30u64, plan.steps.len()) {
+        let step = plan.steps[i]
+        let how = if step.after is .None { "remove (added)" } else if step.before is .None { "restore (deleted)" }
+            else if plan.kept.contains(step.path) { "merge" } else { "restore" }
+        command_notice(mut s.feed, "  $how${" ".repeat(18 - how.len())}${step.path}")
+    }
+    let detail = "Restore the files before “${plan.label}” · ${file_count(plan.steps.len())}"
+    let files = listed_files(undo_files(plan))
+    s.undo = .Some(UndoDialog { request: .Turn { plan: move plan, force: false }, title: "Undo these changes?", detail, files })
+}
+
+priv fn confirmed_restore(mut lane: Lane, mut s: Chat, req: UndoRequest) needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let repo = snapshots(lane.record, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable")
+    let paths: Vec<str> = match req {
+        .File { action } => [action.path.clone()]
+        .Turn { plan, .. } => undo_files(plan)
+        .PutBack => (s.recovery ?? fail provider_error("Missing recovery snapshot")).paths.clone()
+    }
+    reserve_restore(mut lane.peering, paths)?
+    errdefer {
+        if lane.peering.command != 0 { let _ = try report_changes(mut lane.peering, CommandDiff {}) }
+    }
+    let files = listed_files(paths)
+    let count = file_count(paths.len())
+    match req {
+        .File { action } => {
+            let revision = restore_file(repo, lane.record.dir, lane.record.meta.id, action)?
+            lane.books.notes.push("[harness] the user undid the file changes to ${action.path}.")
+            s.notice = "File change undone"
+            save_rejection(lane.record, mut s, revision)
+        }
+        .Turn { plan, force } => {
+            s.recovery = undo_turn(repo, lane.record.dir, lane.record.meta.id, plan, force)?
+            reject_turn(lane.record, mut s, plan.start)
+            lane.books.notes.push("[harness] the user undid the file changes made since their message “${plan.label}”; these files are back to their earlier state: $files.")
+            command_notice(mut s.feed, "Undone: $count restored. The model will be told with your next message.")
+        }
+        .PutBack => {
+            let recovery = s.recovery ?? fail provider_error("Missing recovery snapshot")
+            put_back(repo, lane.record.meta.id, recovery)?
+            s.recovery = .None
+            lane.books.notes.push("[harness] the user put back their own changes to these files: $files.")
+            command_notice(mut s.feed, "Put back $count.")
+        }
+    }
+    complete_restore(mut lane.peering, paths)?
+}
+
+priv fn undo_choice(mut e: Dispatcher, mut s: Chat, move dialog: UndoDialog, yes: bool) needs {
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    if dialog.request is .Turn { plan, force } {
+        if !yes { command_notice(mut s.feed, if force { "Nothing restored. Kept later edits." } else { "Kept." }); return }
+        if !force && !plan.conflicts.is_empty() {
+            let detail = "${file_count(plan.conflicts.len())} changed in the same places. /undo can put them back."
+            s.undo = .Some(UndoDialog { request: .Turn { plan: plan.clone(), force: true }, title: "Overwrite later edits?", detail, files: listed_files(plan.conflicts) })
+            return
+        }
+    } else if !yes {
+        if dialog.request is .PutBack { begin_undo(mut e, mut s, false)? }
+        return
+    }
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    confirmed_restore(mut lane, mut s, dialog.request)?
+}
+
+priv fn draw_undo(mut d: UndoDialog, theme: str, mut v: tui.View<TurnEvent>) {
+    let t = appearance(theme, v.color_depth())
+    let note = if d.request is .File { action } && action.local_only { "If edits overlap, nothing will be restored." } else { "This may include external edits." }
+    draw_confirmation(mut d.choice, d.title, single(d.detail), single(d.files), note, t, mut v)
+}

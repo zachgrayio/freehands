@@ -1,0 +1,45 @@
+/// src/workspace/worktree/cleanup.rs. The preview is deliberately immutable:
+/// re-read both tips, branch, registration and session inventory under the
+/// workspace reservation before allowing Git to remove the checkout.
+namespace freehands
+
+@derive(Eq)
+priv struct EmptyCheckout {
+    priv main: str
+    priv branch: str
+    priv base: str
+    priv tip: str
+    priv base_tip: str
+    priv ahead: u64
+}
+
+priv fn inspect_empty(home: str, root: str) -> EmptyCheckout needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    if !registered_folder(root, home) { fail provider_error("Worktree is no longer registered") }
+    for row in inventory(home, .None)? {
+        if under_root(root, row.cwd) || under_root(root, std.os.physical_path(row.cwd) ?? "") {
+            fail provider_error("Worktree still has saved sessions")
+        }
+    }
+    let main = checkout_layout(root)?.main
+    let linked = git_checkout(root)?
+    let repo = git_checkout(main)?
+    let branch = checkout_branch(linked)?
+    let tip = checkout_head(linked)?
+    let base = "main"
+    let base_tip = try { git.refs.resolve_ref(repo, "refs/heads/main")?.to_hex() } catch {
+        git.Error.RefNotFound => { base = checkout_branch(repo)?; checkout_head(repo)? }
+        _ => fail provider_error("Cannot resolve main branch")
+    }
+    let count = git_policy(main, ["rev-list", "--count", "$base_tip..$tip"]) ?? fail provider_error("Cannot compare commits")
+    let ahead = std.num.parse_u64(count.trim()) ?? fail provider_error("Invalid commit count")
+    if worktree_dirty(linked)? { fail provider_error("Uncommitted or untracked changes found. The worktree will be kept.") }
+    EmptyCheckout { main, branch, base, tip, base_tip, ahead }
+}
+
+priv fn checkout_summary(c: EmptyCheckout) -> str {
+    if c.ahead == 0 { return "All commits on “${c.branch}” are in “${c.base}”." }
+    let noun = if c.ahead == 1 { "commit" } else { "commits" }
+    "“${c.branch}” has ${c.ahead} $noun not in “${c.base}”."
+}

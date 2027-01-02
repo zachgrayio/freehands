@@ -19,6 +19,7 @@ pub(super) struct Job {
 }
 #[derive(Default)]
 struct Samples {
+    writes: freehands_code_mode::WriteLog,
     cpu: Option<f64>,
     ram: Option<f64>,
     members: indexmap::IndexMap<Identity, Value>,
@@ -80,6 +81,12 @@ pub(crate) fn track<'a>(
         finished: false,
     }
 }
+pub(in crate::shell) fn writes(path: &Path, writes: freehands_code_mode::WriteLog) {
+    if let Some(job) = lookup(path) {
+        job.samples.lock().expect("process samples").writes = writes;
+    }
+}
+
 pub(in crate::shell) fn launches(
     path: &Path,
     parent: Option<u32>,
@@ -129,6 +136,10 @@ impl Track<'_> {
             }
             let _ = log.clone().background(data).await;
         }
+    }
+    pub(crate) fn take_writes(&self) -> freehands_code_mode::WriteLog {
+        let job = lookup(self.path).expect("registered job");
+        std::mem::take(&mut job.samples.lock().expect("process samples").writes)
     }
     pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<ProcessReport> {
         let job = lookup(self.path).expect("registered job");

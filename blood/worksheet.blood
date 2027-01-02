@@ -1,0 +1,352 @@
+/// ui/inspector/notebook. Worksheets keep display state, never worker handles.
+/// The same lane executes direct cells and model cells, exclusively.
+namespace freehands
+
+priv struct UserCell { priv index: u64, priv code: str, priv pop: bool = false }
+priv struct PendingCell {
+    priv index: u64
+    priv pop: bool
+    priv in_chat: bool
+    priv result: Option<SheetResult> = .None
+}
+priv struct SheetResult { priv id: str, priv title: str, priv output: str, priv cell: CellDisplay }
+priv struct CellDisplay {
+    priv user: bool = false
+    priv title: str = ""
+    priv elapsed_ms: u64 = 0
+    priv table_file: Option<str> = .None
+    priv checkpoints: bool = true
+    priv index: u64
+    priv code: str
+    priv action: CellAction
+    priv reset: bool
+    priv completed: Option<Completed>
+}
+priv struct CellPreview {
+    priv failed: bool = false
+    priv who: str = "Agent"
+    priv elapsed_ms: u64 = 0
+    priv folded: bool = false
+    priv source: CodeLayout = CodeLayout {}
+    priv rendered: SheetBlock = SheetBlock {}
+    priv grid: GridPage = GridPage {}
+    priv grid_rows: Vec<Vec<Option<str>>> = []
+    priv loading: Option<u64> = .None
+    priv table_file: Option<str> = .None
+    priv code: str
+    priv output: str
+    priv label: str
+    priv table: Option<Table> = .None
+}
+priv struct Sheet {
+    priv filter: tui.TextInputState = tui.TextInputState.single_line()
+    priv filtering: bool = false
+    priv env_scroll: u64 = 0
+    priv dock_bindings: Option<DockBindings> = .None
+    priv environment: BindingPanel = BindingPanel {}
+    priv hide: bool = false
+    priv chat_code: tui.TextInputState = tui.TextInputState.multiline()
+    priv editor: tui.TextInputState = tui.TextInputState.multiline()
+    priv bindings: Vec<Vec<str>> = []
+    priv depth: u64 = 0
+    priv saved: SavedSheet = SavedSheet {}
+    priv evaluated: bool = false
+    priv reads: u64 = 0
+    priv failed: bool = false
+    priv reset: bool = false
+    priv cells: Vec<CellPreview> = []
+    priv grid_hits: Vec<GridHit> = []
+    priv headers: Vec<(u64,u64)> = []
+    priv measured: u64 = 0
+    priv check: Option<u64> = .None
+    priv diagnostic: str = ""
+    priv offset: u64 = 0
+    priv confirm: bool = false
+    priv buttons: SheetButtons = SheetButtons {}
+    priv cols: u64 = 0
+    priv rows: u64 = 0
+    priv page: u64 = 0
+}
+
+priv fn ensure_sheets(mut s: Chat, modes: Route) {
+    while s.sheets.len() < modes.modes.len() { s.sheets.push(Sheet {}) }
+}
+
+priv fn open_sheet(mut s: Chat, modes: Route, name: str) -> bool {
+    ensure_sheets(mut s, modes)
+    let preferred = first_sheet(s)
+    for i in 0..modes.modes.len() {
+        if name.is_empty() && i != preferred || !name.is_empty() && modes.modes[i].name != name { continue }
+        s.selected_sheet = .Some(i)
+        s.worksheet = .Some(i)
+        s.notice = ""
+        return true
+    }
+    false
+}
+
+priv fn clipped(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while !boundary(text, end) { end -= 1 }
+    "${text[0..end]}…"
+}
+
+priv fn record_sheet(mut b: Sheet, move cell: CellDisplay, output: str) {
+    let isolated = cell.action == .Inspect
+    let (body, _) = cell_body(output.trim_end().clone())
+    let who = if cell.user { "You" } else if cell.title.is_empty() { "Agent" } else { "Agent · ${single(cell.title)}" }
+    let failed = cell.reset || cell.completed is .None || cell.completed is .Some(done) && done.status != 0
+    let preview = CellPreview { code: clipped(cell.code, 4096), output: clipped(body.trim_end().clone(), 8192), label: "", who, failed, elapsed_ms: cell.elapsed_ms }
+    if isolated { b.reads += 1 }
+    else { b.evaluated = true; b.failed = cell.reset }
+    if !isolated { b.reset = cell.reset }
+    if cell.reset || !isolated { b.dock_bindings = .None }
+    if cell.reset || !isolated || b.reads == 1 { b.environment = BindingPanel {} }
+    if cell.reset { b.depth = 0; b.bindings.clear() }
+    if cell.completed is .Some(done) {
+        if !isolated {
+            b.failed = cell.reset || done.status != 0
+            // A non-stack provider can omit depth, or report a private VM
+            // depth. Count only committed live cells, not the bounded log.
+            if !cell.reset {
+                if cell.checkpoints { b.depth = done.depth ?? 0 }
+                else if done.status == 0 && cell.action == .Eval { b.depth += 1 }
+                b.bindings = done.bindings.clone()
+            }
+        }
+        preview.table = done.table.clone()
+        preview.table_file = cell.table_file.clone()
+    }
+    preview.label = match cell.action {
+        .Inspect => if failed { "Inspect · error" } else { "Inspect · isolated" }
+        .Stack => "Stack"
+        .Pop => "Pop"
+        .Eval => if failed { "Error" } else { "[${b.depth}]" }
+    }
+    if b.cells.len() >= SHEET_CELLS { let _ = b.cells.try_remove(0) }
+    b.grid_hits.clear()
+    b.headers.clear()
+    b.cells.push(move preview)
+    b.offset = 0
+    b.confirm = false
+}
+
+/// src/agent/mod.rs::user_notebook: no assistant call ID, transcript reply,
+/// model request, token charge or model snapshot for a user-authored cell.
+priv fn run_user_cell(mut lane: Lane, mut jobs: Jobs, modes: Route, request: UserCell) -> i32 needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    if stopping(jobs) || request.index >= modes.modes.len() { fail ModelError.Interrupted }
+    let p = modes.modes[request.index]
+    if !p.capabilities.persistent && (!modes.auto || request.pop) { fail ModelError.ToolUnavailable }
+    let action = if request.pop { "pop" } else { "eval" }
+    let args = CellArgs { action, code: request.code.clone(), description: "User REPL", timeout_s: .Some(120) }
+    let invocation = Invocation { id: "", name: p.name.clone(), arguments: std.json.encode(args) }
+    let plan = arguments(modes, invocation)
+    if !(plan is .Run { .. }) { fail ModelError.InvalidCall }
+    while lane.books.slots.len_linear() < modes.modes.len() { lane.books.slots.push_linear(.None) }
+    let calls = 0u64
+    let notes: Vec<str> = []
+    let noun = if p.capabilities.persistent { "cell. Notebook bindings or workspace files" } else { "command. Workspace files" }
+    lane.books.notes.push("[harness] The user ran a ${p.name} $noun may have changed.")
+    let (_, exit) = dispatch(mut jobs, mut lane.books, lane.record, modes, invocation, plan, .None, 0, 0, mut notes, mut calls, true)?
+    if lane.record.meta.mode == .Local { for note in notes { lane.books.notes.push(note.clone()) } }
+    exit
+}
+
+/// Inspector::complete_code. A tool preview is not a commit: wait for the
+/// journal write and lane handoff before clearing the originating editor.
+priv fn finish_user_cell(mut b: Sheet, pop: bool, error: str, stopped: bool) {
+    b.offset = 0
+    b.confirm = false
+    b.check = .None
+    b.diagnostic = if stopped { "Interrupted" }
+        else if !error.is_empty() { error.clone() }
+        else if pop { "Bindings restored · file and process effects remain" }
+        else { b.editor.select_all(); let _ = b.editor.cut(); "" }
+}
+
+priv fn start_user_cell(mut e: Dispatcher, mut s: Chat, i: u64, pop: bool, in_chat: bool = false) needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    if s.started is .Some(_) { return }
+    let code = if pop { "" } else if in_chat { s.sheets[i].chat_code.text().clone() } else { s.sheets[i].editor.text().clone() }
+    if !pop && code.trim_view().is_empty() { return }
+    let p = e.defaults.modes.modes[i]
+    if !pop && !code.trim_end().ends_with(p.terminator) {
+        let error = "Submit one phrase ending in ${p.terminator}"
+        if in_chat { s.notice = error } else { s.sheets[i].diagnostic = error }
+        return
+    }
+    let prompt = EditorPrompt { text: "", images: [], direct: .Some(UserCell { index: i, code, pop }) }
+    launch_turn(mut e, 0, "null", prompt) ?? {
+        if in_chat { s.notice = "Cannot start cell" } else { s.sheets[i].diagnostic = "Cannot start cell" }
+        return
+    }
+    s.direct = .Some(PendingCell { index: i, pop, in_chat })
+    s.started = .Some(std.sys.Clock.now())
+    s.activity = "User REPL"
+    if in_chat {
+        s.notice = ""
+        s.feed.scroll = 0
+        s.composer = CellComposer { active: .Some(i) }
+        let _ = schedule_draft(mut e, "", p, false)
+    } else { check_sheet(mut e, mut s.sheets[i], p, false) }
+}
+
+/// ui/shared/editor/completion.rs. Bindings take priority, followed by
+/// case-sensitive keywords and finally lowercase SQL matches.
+priv fn token_prefix(text: str, caret: u64) -> str {
+    let start = 0u64
+    for (i, c) in text.char_indices() {
+        let word = std.text.is_alphanumeric(c) || c == 95 || c == 39 || c == 46 || c == 58
+        if i == caret && word { return "" }
+        if i >= caret { break }
+        if !word { start = i + (std.bytes.utf8_step(text, i) ?? 1) }
+    }
+    let token = text[start..caret].clone()
+    if !token.contains("::") && (try token.rfind(":")).ok() is .Some(i) { return token[i+1..token.len()].clone() }
+    token
+}
+
+priv fn completion(b: Sheet, p: Plugin, in_chat: bool = false) -> Option<(str, str)> {
+    let editor = if in_chat { b.chat_code } else { b.editor }
+    let prefix = token_prefix(editor.text(), editor.caret())
+    if prefix.is_empty() { return .None }
+    let best = ""
+    for binding in b.bindings {
+        let key = binding[1]
+        if key.len() > prefix.len() && key.starts_with(prefix) && !terminal.has_term_hazard(key) && (best.is_empty() || key < best) { best = key.clone() }
+    }
+    if best.is_empty() {
+        let sql = p.editor.extension == "sql" && prefix.lower() == prefix
+        let folded = ""
+        for key in p.editor.keywords.split_whitespace() {
+            if key.len() <= prefix.len() { continue }
+            if key.starts_with(prefix) {
+                if best.is_empty() || key < best { best = key.clone() }
+            } else if sql && key.lower().starts_with(prefix) && (folded.is_empty() || key < folded) { folded = key.clone() }
+        }
+        if best.is_empty() { best = folded.lower() }
+    }
+    if best.len() <= prefix.len() { return .None }
+    .Some((best.clone(), best[prefix.len()..best.len()].clone()))
+}
+
+priv fn worksheet_keys(mut e: Dispatcher, mut s: Chat, i: u64, ev: terminal.Event, rx: [u8]) -> tui.Action needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc,
+} {
+    let p = e.defaults.modes.modes[i].clone()
+    let busy = s.started is .Some(_)
+    if tab_event(s.tabs, i, s.sheets.len(), ev) is .Some(next) {
+        if next != i && next < s.sheets.len() {
+            s.sheets[i].confirm = false
+            s.sheets[i].check = .None
+            s.worksheet = .Some(next)
+            s.selected_sheet = .Some(next)
+            if s.sheets[next].diagnostic.is_empty() { check_sheet(mut e, mut s.sheets[next], e.defaults.modes.modes[next], true) }
+        }
+        return .Redraw
+    }
+    let targets = s.sheets[i].buttons
+    if !s.sheets[i].confirm && ev is .Mouse { row,col,kind,.. } && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
+        scroll_sheet(mut s.sheets[i],row.to_u64(),col.to_u64(),kind == terminal.MOUSE_SCROLL_UP)
+        return .Redraw
+    }
+    if s.sheets[i].filtering && ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE &&
+        !(mods & terminal.MOD_CTRL != 0 && (code == 113 || code == 99 && (busy || s.direct is .Some(_)))) {
+        s.sheets[i].env_scroll = 0
+        if code == terminal.KEY_ESCAPE { s.sheets[i].filter.clear(); s.sheets[i].filtering = false }
+        else if code == terminal.KEY_ENTER { s.sheets[i].filtering = false }
+        else { let _ = s.sheets[i].filter.handle_editor_key(tui.KeyEvent { code,mods,kind }) }
+        return .Redraw
+    }
+    if s.sheets[i].filtering && ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let end = at+span.len.to_u64()
+        if end <= rx.len() {
+            let _ = s.sheets[i].filter.paste(single(std.text.from_utf8_lossy(rx[at..end])))
+            s.sheets[i].env_scroll = 0
+        }
+        return .Redraw
+    }
+    let before = s.sheets[i].editor.rev()
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        let ctrl = (mods & terminal.MOD_CTRL) != 0
+        if ctrl && code == 113 { return .Quit }
+        if s.direct is .Some(_) {
+            if code == terminal.KEY_ESCAPE || ctrl && code == 99 {
+                for task in e.busy.view_linear() { task.cancel.close() }
+                s.stopping = true
+            }
+            return .None
+        }
+        if ctrl && code == 99 && busy {
+            for task in e.busy.view_linear() { task.cancel.close() }
+            s.stopping = true
+            s.worksheet = .None
+            s.notice = "Ctrl+C twice to quit · Stopping ${s.activity}"
+            return .Redraw
+        }
+        if s.sheets[i].confirm {
+            s.sheets[i].confirm = false
+            if code == 121 && !busy { start_user_cell(mut e, mut s, i, true) }
+            return .Redraw
+        }
+        if code == terminal.KEY_F1 + 5 {
+            code_history(mut e, mut s, i, true) catch { std.sys.IoError { path, .. } => s.sheets[i].diagnostic = path }
+            return .Redraw
+        }
+        if code == terminal.KEY_ESCAPE {
+            check_sheet(mut e, mut s.sheets[i], p, false)
+            s.worksheet = .None
+            return .Redraw
+        }
+        if grid_key(code,mods) is .Some(action) && !s.sheets[i].grid_hits.is_empty() {
+            let cell = s.sheets[i].grid_hits[s.sheets[i].grid_hits.len()-1].cell
+            let _ = grid_action(mut e,mut s.sheets[i],cell,action)
+            return .Redraw
+        }
+        if code == terminal.KEY_PAGE_UP { s.sheets[i].offset += s.sheets[i].page; return .Redraw }
+        if code == terminal.KEY_PAGE_DOWN { s.sheets[i].offset = s.sheets[i].offset.saturating_sub(s.sheets[i].page); return .Redraw }
+        if busy { return .None }
+        if code == terminal.KEY_ENTER && ctrl { start_user_cell(mut e, mut s, i, false); return .Redraw }
+        if code == terminal.KEY_TAB && completion(s.sheets[i], p) is .Some(pair) {
+            let (_, suffix) = pair
+            let _ = s.sheets[i].editor.insert(suffix)
+        } else if code == terminal.KEY_ENTER { let _ = s.sheets[i].editor.insert("\n") }
+        else { let _ = s.sheets[i].editor.handle_editor_key(tui.KeyEvent { code, kind, mods }) }
+    } else if s.sheets[i].confirm {
+        if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+            s.sheets[i].confirm = false
+            if !busy && sheet_hit(targets,row.to_u64(),col.to_u64()) == .Pop { start_user_cell(mut e, mut s, i, true) }
+        } else if ev is .Paste { .. } { s.sheets[i].confirm = false }
+        return .Redraw
+    } else if !busy && ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let size = span.len.to_u64()
+        if at <= rx.len() && size <= rx.len() - at {
+            let text = std.text.from_utf8_lossy(rx[at..at+size])
+            let _ = s.sheets[i].editor.paste(text.replace("\r\n", "\n").replace("\r", "\n"))
+        }
+    } else if ev is .Mouse { kind: 0, button: 0, row, col, .. } {
+        s.sheets[i].filtering = false
+        if targets.runnable && sheet_editor_at(targets,row.to_u64(),col.to_u64()) is .Some((x,y)) {
+            s.sheets[i].editor.place_caret(x,y)
+            return .Redraw
+        }
+        if fold_sheet(mut s.sheets[i],row.to_u64(),col.to_u64()) { return .Redraw }
+        if grid_click(mut e, mut s.sheets[i], row.to_u64(), col.to_u64()) { return .Redraw }
+        match sheet_hit(targets,row.to_u64(),col.to_u64()) {
+            .Environment => { s.sheets[i].hide = !s.sheets[i].hide; s.sheets[i].filtering = false }
+            .History => code_history(mut e, mut s, i, true) catch { std.sys.IoError { path, .. } => s.sheets[i].diagnostic = path }
+            .Filter => s.sheets[i].filtering = true
+            .Pop => if !busy && s.direct is .None && s.sheets[i].depth > 0 { s.sheets[i].confirm = true }
+            .Run => if !busy && s.direct is .None { start_user_cell(mut e, mut s, i, false) }
+            .Other => ()
+        }
+    }
+    if before != s.sheets[i].editor.rev() { check_sheet(mut e, mut s.sheets[i], p, true) }
+    .Redraw
+}

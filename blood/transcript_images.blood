@@ -1,0 +1,69 @@
+/// Check inline data at the transcript/ACP boundary. No network, pixel
+/// decompression or filesystem reads when opening a session.
+namespace freehands
+
+priv fn valid_image_data(mime: str, data: str) -> bool {
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return false
+    let b = bytes[0..bytes.len()]
+    match mime {
+        "image/png" => std.bytes.starts_with(b, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") && std.bytes.ends_with(b, b"IEND\xaeB`\x82")
+        "image/jpeg" => jpeg_envelope(b)
+        "image/gif" => (std.bytes.starts_with(b, b"GIF87a") || std.bytes.starts_with(b, b"GIF89a")) && std.bytes.ends_with(b, b";")
+        "image/webp" => b.len >= 20 && std.bytes.starts_with(b, b"RIFF") && std.bytes.eq(b[8..15], b"WEBPVP8")
+        _ => false
+    }
+}
+
+priv fn valid_image_part(part: std.json.Value) -> bool {
+    if field(part, "type") != "input_image" { return true }
+    if part.get_view("image_url") is .Some(value) && !value.is_null() {
+        let url = value.as_str_view() ?? return false
+        if url.starts_with("data:") {
+            let end = url.find(";base64,") ?? return false
+            return valid_image_data(url[5..end], url[end+8..url.len()])
+        }
+        let start = if url.starts_with("https://") { 8u64 } else if url.starts_with("http://") { 7u64 } else { return false }
+        let rest = url[start..url.len()]
+        if rest.is_empty() || rest.starts_with("/") || rest.starts_with("?") || rest.starts_with("#") { return false }
+        for (_, c) in rest.char_indices() { if std.text.is_whitespace(std.text.Char(c)) { return false } }
+        return true
+    }
+    !field(part, "file_id").trim_view().is_empty()
+}
+
+priv fn validate_images(item: std.json.Value) fails { Broken } {
+    if !valid_image_part(item) { fail Broken.Image }
+    for key in ["content", "output"] {
+        if item.get_view(key) is .Some(.List { items }) {
+            for i in 0..items.len() { if !valid_image_part(items[i]) { fail Broken.Image } }
+        }
+    }
+}
+
+// Skip metadata by segment length: an EXIF thumbnail can have its own EOI.
+// The primary scan can be followed by camera padding, gain maps or video.
+priv fn jpeg_envelope(b: [u8]) -> bool {
+    if !std.bytes.starts_with(b, b"\xff\xd8\xff") { return false }
+    let i = 2u64
+    let scan = false
+    while i < b.len {
+        if scan { i = std.bytes.find_byte(b, i, b.len, 0xff) }
+        else if b[i] != 0xff { return false }
+        while i < b.len && b[i] == 0xff { i += 1 }
+        if i == b.len { return false }
+        let marker = b[i]
+        i += 1
+        if marker == 0xd9 { return scan }
+        if marker == 1 { continue }
+        if marker == 0 || marker >= 0xd0 && marker <= 0xd7 {
+            if !scan { return false }
+            continue
+        }
+        if marker == 0xd8 || b.len - i < 2 { return false }
+        let len = b[i].to_u64() * 256 + b[i+1].to_u64()
+        if len < 2 || len > b.len - i { return false }
+        i += len
+        if marker == 0xda { scan = true }
+    }
+    false
+}

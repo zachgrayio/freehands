@@ -1,6 +1,7 @@
 module(name = "freehands")
 
 bazel_dep(name = "bazel_lib", version = "3.2.2")
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "rules_cc", version = "0.2.29")
 bazel_dep(name = "rules_pkg", version = "1.0.1")
 bazel_dep(name = "llvm", version = "0.8.28")
@@ -11,7 +12,6 @@ zig = use_extension("//bazel:cpp_sdk.bzl", "cpp_sdk")
 use_repo(zig, "zig_config")
 
 # C++ only stages matching LLVM-MinGW headers and runtimes (also on Linux).
-# The Blood worker also uses the compiler and archiver on Windows x64.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 http_archive(
     name = "cpp_mingw",
@@ -19,12 +19,6 @@ http_archive(
     sha256 = "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797",
     strip_prefix = "llvm-mingw-20261215-ucrt-x86_64",
     build_file_content = """
-filegroup(
-    name = "blood_link_tools",
-    srcs = glob(["bin/**", "include/**", "lib/clang/**", "x86_64-w64-mingw32/**"]),
-    visibility = ["//visibility:public"],
-)
-exports_files(["bin/clang.exe"])
 filegroup(
     name = "sysroot",
     srcs = glob(["include/**"]) + [
@@ -42,28 +36,6 @@ filegroup(
 )
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
-
-# Compile the fork’s bgrep and REPL with the upstream stage-0 toolchain.
-http_file(
-    name = "blood_bootstrap_windows",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-windows-x86_64.zip"],
-    sha256 = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914",
-)
-http_file(
-    name = "blood_bootstrap_linux",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz"],
-    sha256 = "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
-)
-http_file(
-    name = "blood_bootstrap_macos",
-    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-macos-arm64.tar.gz"],
-    sha256 = "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
-)
-http_file(
-    name = "blood_source",
-    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/e0c94ebfd7fcc82690bed354ce370fa3d154cda5"],
-    sha256 = "42a188fb5de75bae7cfc65e2707545e606bf4e228c613eae2626d9a7045ac02f",
-)
 
 bazel_dep(name = "rules_rs", version = "0.2.7")
 bazel_dep(name = "platforms", version = "1.1.0")
@@ -207,6 +179,20 @@ crate.from_cargo(
     platform_triples = platforms,
 )
 use_repo(crate, "crates")
+
+# The same source archive as Cargo.lock (also cached by rules_rs). Only expose
+# upstream FFI sources: its native Bazel workspace would register a second Rust
+# toolchain and generate C headers that Blood doesn't use.
+iox_rev = "0db91497576c27c48a27bf29db31e1eb4d695762"
+http_archive(
+    name = "iceoryx2_src",
+    build_file = "//blood/iox2:iox2.BUILD.bazel",
+    urls = ["https://codeload.github.com/zachgrayio/iceoryx2/tar.gz/" + iox_rev],
+    type = "tar.gz",
+    integrity = "sha256-0Tz7pDY9vEbHBa5NMN1kPmrWcDGHMxq0yVcTSCY+p2U=",
+    strip_prefix = "iceoryx2-" + iox_rev + "/iceoryx2-ffi",
+    files = {part + "/BUILD.bazel": "//blood/iox2:srcs.BUILD.bazel" for part in ["c", "ffi-macros", "service-types"]},
+)
 
 xkb = use_repo_rule("//bazel:xkb.bzl", "xkb")
 xkb(name = "system_xkb")
@@ -371,4 +357,84 @@ crate.annotation(
     gen_build_script = "off",
     patches = ["//bazel:duckdb.patch"],
     patch_args = ["-p1"],
+)
+
+# One pinned fork and release seed for the host compiler and notebook VM.
+blood_revision = "324c2215ffac44dfd11539ec53b6a0d31a94775b"
+http_file(
+    name = "blood_source",
+    urls = ["https://codeload.github.com/zachgrayio/blood/tar.gz/" + blood_revision],
+    sha256 = "a3ff1fd79182eba9315a2fdd4c60b82a940e903e4b47bdd09d5a718a6d23cb25",
+    downloaded_file_path = "blood.tar.gz",
+)
+[http_file(
+    name = "blood_seed_" + platform,
+    urls = ["https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-" + asset],
+    sha256 = digest,
+    downloaded_file_path = asset,
+) for platform, (asset, digest) in {
+    "linux": ("linux-x86_64.tar.gz", "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"),
+    "macos": ("macos-arm64.tar.gz", "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"),
+    "windows": ("windows-x86_64.zip", "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"),
+}.items()]
+
+# Only the Blood host consumes the upstream C ABI. Never put the sibling
+# shared library in the link search path or require it at runtime.
+[http_archive(
+    name = "rustls_ffi_" + platform,
+    urls = ["https://github.com/rustls/rustls-ffi/releases/download/v0.15.8/rustls-ffi-" + asset + ".zip"],
+    sha256 = digest,
+    build_file_content = """
+filegroup(
+    name = "static",
+    srcs = glob(["lib/*rustls.*"], exclude = ["lib/*.so*", "lib/*.dylib", "lib/*.dll.lib", "lib/*.def"]),
+    visibility = ["//visibility:public"],
+)
+filegroup(
+    name = "licenses",
+    srcs = glob(["LICENSE*"]),
+    visibility = ["//visibility:public"],
+)
+""",
+) for platform, (asset, digest) in {
+    "linux": ("x86_64-linux-gnu", "71f81d6afc9a86bbb8473517e71badfabe4a9d316e0adb17d4b2512d97bf926c"),
+    "macos": ("arm64-macos", "46fe2e89a2f42be5b5d92025c20b3da491f125fef991a097849c896d1e4a5b0f"),
+    "windows": ("x86_64-windows", "0f35d0413736b377e32ed0e7f32020fec65275518244db1f8d47fd960d3015c0"),
+}.items()]
+
+# The v29 binary release predates wgpu-native #619 (device memory hints).
+# Build just the Linux Vulkan/WGSL C ABI from its own pinned Cargo.lock until
+# a release includes it. Use the exact webgpu-headers submodule revision.
+wgpu_rev = "b83eb6454f908f179a06e149ba212d57a1468ad0"
+http_archive(
+    name = "blood_wgpu_linux",
+    urls = ["https://codeload.github.com/gfx-rs/wgpu-native/tar.gz/" + wgpu_rev],
+    sha256 = "6f5769e474f92be3a301a7fbd4bd5ae9a5ad3775c39c47fdb002c4bd005c85c1",
+    strip_prefix = "wgpu-native-" + wgpu_rev,
+    type = "tar.gz",
+    remote_file_urls = {"ffi/webgpu.h": ["https://raw.githubusercontent.com/webgpu-native/webgpu-headers/673658bc2bd70ec39fc55ebe6bb0173cf6d0a603/webgpu.h"]},
+    remote_file_integrity = {"ffi/webgpu.h": "sha256-pIMDHD/tBepd0cdAgqcWdsRsWyuCDMyhDaUVwDPvyZc="},
+    build_file = "//blood/wgpu:sdk.BUILD.bazel",
+    patches = ["//blood/wgpu:sdk.patch"],
+    patch_strip = 1,
+)
+crate.from_cargo(
+    name = "wgpu_crates",
+    cargo_lock = "@blood_wgpu_linux//:Cargo.lock",
+    cargo_toml = "@blood_wgpu_linux//:Cargo.toml",
+    incompatible_no_root_alias_targets = True,
+    incompatible_no_root_crate_data = True,
+    platform_triples = ["x86_64-unknown-linux-gnu"],
+)
+use_repo(crate, "wgpu_crates")
+http_archive(
+    name = "blood_harfbuzz",
+    urls = ["https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/refs/tags/2.7.4"],
+    type = "tar.gz",
+    strip_prefix = "harfbuzz-2.7.4",
+    sha256 = "daff8a4003ac420a8550760ed303ce33b310c8ea17b7f15b307d1969cabcebcb",
+    build_file_content = """
+exports_files(["COPYING"])
+filegroup(name = "headers", srcs = glob(["src/hb*.h"]), visibility = ["//visibility:public"])
+""",
 )

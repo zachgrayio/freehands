@@ -164,7 +164,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                     bazel_test! {
                         flags: [..stress_flags, ..linux_flags],
                         validate_targets: false,
-                        target_patterns: "//tests:peer_stress"
+                        target_patterns: "//tests:blood_peer_stress //tests:peer_stress"
                     },
                     bazel_run! {
                         flags: [..linux_flags],
@@ -196,7 +196,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                     bazel_test! {
                         flags: [..stress_flags, ..macos_flags],
                         validate_targets: false,
-                        target_patterns: "//tests:peer_stress"
+                        target_patterns: "//tests:blood_peer_stress //tests:peer_stress"
                     },
                     bazel_run! {
                         flags: [..macos_flags],
@@ -364,12 +364,14 @@ mod tests {
                     .find(|cmd| cmd.ends_with("//tests:peer_stress"));
                 assert_eq!(stress.is_some(), os != "windows");
                 if let Some(stress) = stress {
+                    assert!(stress.contains("//tests:blood_peer_stress"));
                     assert!(stress.contains("--test_arg=capacity_rollover"));
                     assert!(stress.contains("--nocache_test_results"));
                 }
                 let bazel = commands.iter().filter(|cmd| cmd.starts_with("bazel "));
                 let test = bazel.clone().next().expect("native test");
                 assert!(test.starts_with("bazel test ") && test.contains("//..."));
+                // Only tagged jobs export the verified archive to the workspace.
                 assert!(commands[2].ends_with(if tag.is_empty() {
                     "//tools/distribution:package -- --check"
                 } else {

@@ -1,0 +1,445 @@
+{
+  "type": "object",
+  "properties": {
+    "tool": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Code mode for new sessions. Auto lets the agent choose per call.",
+      "default": "auto"
+    },
+    "auto_providers": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "description": "One code mode selected for a session. IDs also appear in saved journals.",
+        "type": "string"
+      },
+      "description": "Auto tabs in order. Reset for bundled providers only. Enable only trusted workers.",
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "parallel_reads": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint",
+      "minimum": 1,
+      "description": "Concurrent independent reads. Automatic: 4 with inspect support, otherwise 1."
+    },
+    "openai_model": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Default model ID for new sessions."
+    },
+    "reasoning_effort": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Reasoning effort for new sessions. Defaults to medium.",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    "advertise_editing": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Offer the write-intent field to workspace sessions. Defaults to true."
+    },
+    "peer_claim_wait_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0,
+      "description": "Maximum peer reservation wait in milliseconds. Defaults to 5000.",
+      "maximum": 60000
+    },
+    "model_retries": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Connection retries per model request. Defaults to 100. Zero disables reconnects. Restart to apply.",
+      "maximum": 10000
+    },
+    "model_retry_delay_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "description": "Delay between model connection attempts in milliseconds. Defaults to 5000. Restart to apply.",
+      "maximum": 3600000
+    },
+    "theme": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "phosphor",
+        "light",
+        "dark",
+        "midnight",
+        "dracula",
+        "slate",
+        "grove",
+        "paper",
+        null
+      ],
+      "description": "Color palette shared by all sessions."
+    },
+    "show_cost": {
+      "type": "boolean",
+      "description": "Show the estimated session cost beside the chat context meter.",
+      "default": false
+    },
+    "projects": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "trusted",
+            "description": "Allow workspace instructions."
+          },
+          {
+            "type": "string",
+            "const": "untrusted",
+            "description": "Ignore workspace instructions."
+          }
+        ],
+        "description": "Saved trust decision for an exact workspace root."
+      },
+      "description": "Workspace trust by absolute root path."
+    },
+    "mcp_servers": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "args": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "A configured HTTP or stdio server. Values remain unexpanded on disk."
+      },
+      "description": "Named MCP servers. Set either command or url."
+    },
+    "context_window": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 1
+    },
+    "pricing_per_token": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "type": "number",
+          "format": "double"
+        },
+        "cached_input": {
+          "type": "number",
+          "format": "double"
+        },
+        "cache_write": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "output": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "input",
+        "cached_input",
+        "output"
+      ]
+    },
+    "verbosity": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "provider",
+        "low",
+        "medium",
+        "high",
+        null
+      ]
+    },
+    "reasoning_context": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "auto",
+        "current_turn",
+        "all_turns",
+        null
+      ],
+      "default": null
+    },
+    "model_overrides": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "working_context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "auto_compact_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 1
+          },
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 1
+          },
+          "pricing_per_token": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "input": {
+                "type": "number",
+                "format": "double"
+              },
+              "cached_input": {
+                "type": "number",
+                "format": "double"
+              },
+              "cache_write": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "output": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "required": [
+              "input",
+              "cached_input",
+              "output"
+            ]
+          },
+          "verbosity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "provider",
+              "low",
+              "medium",
+              "high",
+              null
+            ]
+          },
+          "reasoning_context": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "auto",
+              "current_turn",
+              "all_turns",
+              null
+            ],
+            "default": null
+          },
+          "prompt_cache_ttl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "5m",
+              "1h",
+              null
+            ],
+            "description": "How long the provider should keep a cached prompt. Longer entries cost more to write."
+          }
+        }
+      },
+      "default": {}
+    },
+    "compaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable automatic threshold-based compaction in local mode.",
+          "default": false
+        },
+        "threshold_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Optional fixed token threshold overriding the window-minus-reserve trigger.",
+          "default": null
+        },
+        "reserve_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Output and overhead headroom subtracted from the model context window.",
+          "default": 16384
+        },
+        "keep_recent_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Approximate token budget of recent history preserved verbatim during compaction.",
+          "default": 20000
+        },
+        "model_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "threshold_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 1
+              },
+              "reserve_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0,
+                "default": null
+              },
+              "keep_recent_tokens": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0,
+                "default": null
+              }
+            },
+            "description": "Per-model overrides for [`Policy`] fields."
+          },
+          "description": "Per-`provider/model` overrides for compaction thresholds and retention.",
+          "default": {}
+        }
+      },
+      "description": "Context compaction thresholds and retention budgets.",
+      "default": {
+        "enabled": false,
+        "threshold_tokens": null,
+        "reserve_tokens": 16384,
+        "keep_recent_tokens": 20000,
+        "model_overrides": {}
+      }
+    }
+  },
+  "description": "Global and exact-model settings read from config.json.",
+  "title": "File",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

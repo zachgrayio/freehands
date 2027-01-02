@@ -148,6 +148,62 @@ fn pids(job: HANDLE, active: usize) -> Option<Vec<usize>> {
     Some(buf)
 }
 
+// Job accounting can reach zero while the last process is still exiting.
+// Pin the current members *before* TerminateJobObject removes them from the
+// list. The normal group wait still covers processes born during shutdown.
+pub(in crate::shell) fn pin_members(child: &dyn ChildWrapper) -> Vec<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
+    let Some(group) = (child as &dyn Any).downcast_ref::<JobObjectChild>() else {
+        return Vec::new();
+    };
+    let job = group.job_handle().as_handle().as_raw_handle();
+    let ids = [16, 256, 4096, 65536]
+        .into_iter()
+        .find_map(|size| pids(job, size));
+    ids.unwrap_or_default()
+        .into_iter()
+        .filter_map(|pid| {
+            let pid = u32::try_from(pid).ok()?;
+            // SAFETY: the child owns the job, and the query uses an owned handle,
+            // not a PID that could have been reused since we enumerated the job.
+            unsafe {
+                let raw = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    0,
+                    pid,
+                );
+                if raw.is_null() {
+                    return None;
+                }
+                let process = OwnedHandle::from_raw_handle(raw);
+                let mut member = 0;
+                (IsProcessInJob(raw, job, &mut member) != 0 && member != 0).then_some(process)
+            }
+        })
+        .collect()
+}
+
+pub(in crate::shell) async fn join_members(pins: Vec<OwnedHandle>) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{INFINITE, WaitForSingleObject},
+    };
+    if pins.is_empty() {
+        return Ok(());
+    }
+    tokio::task::spawn_blocking(move || {
+        for process in pins {
+            // SAFETY: only called after the private job has drained. The
+            // SYNCHRONIZE handle stays owned until the wait returns.
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
 // A launcher may own the job's initial PID while the interpreter owns the
 // protocol. Pin exactly one verified process before sending any user code.
 pub(in crate::shell) fn interpreter(child: &dyn ChildWrapper, pid: u32) -> Option<OwnedHandle> {

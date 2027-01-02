@@ -48,7 +48,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2", "unstable-sha256"] }
 glyphon = "0.12"
 httpdate = "1"
-iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "1bac110ec8d3a04acff0fbcef6fabd2024e300c7", default-features = false, features = ["std"] }
+iceoryx2 = { git = "https://github.com/zachgrayio/iceoryx2.git", rev = "0db91497576c27c48a27bf29db31e1eb4d695762", default-features = false, features = ["std"] }
 # Pin ignore and ripgrep to the same revision to share the search engine.
 ignore = { git = "https://github.com/zachgrayio/ripgrep.git", rev = "1f73c48954304cbf09ccfddc145affa03bc81b40" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

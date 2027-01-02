@@ -1,0 +1,173 @@
+/// ui/chat/commands/worktree.rs. Selection never mutates a checkout. A
+/// failed rejoin after publication may not silently downgrade to solo mode.
+namespace freehands
+
+priv enum CheckoutRequest {
+    Move { branch: str, base: Option<str>, policy: TransferPolicy }
+    Fresh { branch: str, base: Option<str> }
+    List
+    Merge { target: Option<str> }
+    Remove { target: Option<str>, delete: bool }
+    Finish { delete: bool }
+}
+
+/// Like shell_words, quotes delimit a single argument; nothing is expanded.
+priv fn checkout_words(arg: str) -> Vec<str> fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let word = ""
+    let quote = 0u64
+    let escape = false
+    let active = false
+    for (_, c) in arg.char_indices() {
+        if escape {
+            if quote == 34 && c != 34 && c != 92 && c != 36 && c != 96 { word.push("\\") }
+            std.text.push_char(mut word, c)
+            escape = false
+        } else if c == 92 && quote != 39 { escape = true; active = true }
+        else if quote != 0 {
+            if c == quote { quote = 0 } else { std.text.push_char(mut word, c) }
+        } else if c == 34 || c == 39 { quote = if c == 34 { 34 } else { 39 }; active = true }
+        else if c == 32 || c == 9 || c == 10 {
+            if active { out.push(std.mem.replace(mut word, "")); active = false }
+        } else { active = true; std.text.push_char(mut word, c) }
+    }
+    if escape || quote != 0 { fail provider_error("Unclosed worktree argument") }
+    if active { out.push(word) }
+    out
+}
+
+priv fn parse_checkout(arg: str, sid: str) -> CheckoutRequest fails { std.sys.IoError } {
+    let words = checkout_words(arg)?
+    let base: Option<str> = .None
+    let action = ""
+    let target: Option<str> = .None
+    let policy = TransferPolicy.Auto
+    let delete = false
+    let i = 0u64
+    while i < words.len() {
+        let value = words[i]
+        i += 1
+        match value {
+            "--base" if base is .None && i < words.len() => { base = .Some(words[i].clone()); i += 1 }
+            _ if value.starts_with("--base=") && base is .None => base = .Some(value[7..value.len()].clone())
+            "--clean" if policy == .Auto => policy = .Clean
+            "--move-all" if policy == .Auto => policy = .MoveAll
+            "--keep-main" if policy == .Auto => policy = .Keep
+            "--delete-branch" | "-d" if !delete => delete = true
+            _ if value.starts_with("-") || value.is_empty() => fail provider_error("Unexpected worktree option: $value")
+            _ if action.is_empty() => action = value.clone()
+            _ if target is .None => target = .Some(value.clone())
+            _ => fail provider_error("Unexpected worktree argument")
+        }
+    }
+    if target is .Some(_) && action != "merge" && action != "rm" { fail provider_error("Unexpected worktree argument") }
+    if delete && action != "rm" && action != "finish" { fail provider_error("Use --delete-branch only with rm or finish") }
+    if (base is .Some(_) || policy != .Auto) && (action == "list" || action == "merge" || action == "rm" || action == "finish") { fail provider_error("Use transfer flags only with a new branch") }
+    match action {
+        "list" => .List
+        "merge" => .Merge { target }
+        "rm" => .Remove { target, delete }
+        "finish" => .Finish { delete }
+        _ => .Move { branch: if action.is_empty() { "freehands/${sid[0..8]}" } else { action.clone() }, base, policy }
+    }
+}
+
+priv fn fresh_checkout(mut e: Dispatcher, mut s: Chat, dir: str, trust: Option<bool> = .None, memory: Option<Mode> = .None, persist_trust: bool = false) needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let cfg = config(e.defaults.home)?
+    let folder = project(dir, cfg)
+    let trusted = trust ?? folder.trusted ?? false
+    if persist_trust {
+        cfg = decide(e.defaults.home, folder.root, trusted)?
+    } else if trust is .Some(_) {
+        // /reset and /mode preserve any session-local decision.
+        folder.trusted = trust
+        let projects = cfg.get("projects") ?? std.json.object().finish()
+        let choice = if trusted { "trusted" } else { "untrusted" }
+        cfg = replace_key(cfg, "projects", .Some(replace_key(projects, folder.root, .Some(.Str { value: choice }))))
+    }
+    folder.trusted = .Some(trusted)
+    let opts = e.defaults.options.clone()
+    let m = e.ready.view_linear()[0].record.meta.clone()
+    opts.model = m.model.clone()
+    opts.effort = m.effort.clone()
+    let mode = memory ?? m.mode
+    if mode != m.mode && !plan(e.defaults.home, e.defaults.endpoint, opts.auth, mode)? { let _ = api_key(e.defaults.endpoint)? }
+    opts.memory = if mode == .Api { "api" } else { "self" }
+    let modes = route(opts, cfg, registry(e.defaults.home)?)?
+    prepare_chat(mut e, mut s, move modes, .Session { cwd: dir.clone(), folder, trusted, resume: .None, options: opts, cfg })?
+}
+
+priv fn relocate(mut e: Dispatcher, mut s: Chat, mut lane: Lane, report: str) needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process,
+} fails { std.sys.IoError } {
+    s.relocate_failed = true
+    s.recovery = .None
+    s.cwd = lane.record.meta.cwd.clone()
+    s.git_store = snapshots(lane.record, std.sys.Env.vars())
+    s.drawer = Drawer {}
+    s.deferred.clear()
+    s.sheets.clear()
+    s.composer = CellComposer {}
+    s.selected_sheet = .None
+    s.tabs.clear()
+    s.dock = ChatDock {}
+    s.commands = Map.new()
+    lane.context = ""
+    follow_branch(mut e, mut s)
+    index_checkout(mut e, mut s)
+    let cfg = config(e.defaults.home)?
+    s.folder = project(s.cwd, cfg)
+    s.folder.trusted = .Some(s.folder.trusted ?? false)
+    let ctx = workspace_guidance(e.defaults.modes, e.defaults.home, s.cwd, cfg, e.defaults.login)?
+    let watch = std.sync.Channel.new<freehands.peer.PeerView>(1)
+    let warning = try { join_workspace(mut lane.peering, e.defaults.home, lane.record, lane.prefix, e.defaults.options, .Some(watch.sink()), true)? }
+        catch { err => { std.sync.Channel.release(move watch); fail err } }
+    if lane.peering.client is .None { std.sync.Channel.release(move watch); fail provider_error(warning) }
+    attach_notices(mut lane, e.output, move watch, true)
+    let prompt = solo_prompt(e.defaults.modes, lane.record.dir, notebook_env(e.defaults.login), lane.record.meta.mode, false) ?? fail provider_error("Code mode prompt unavailable")
+    e.defaults.modes.chat_prompt = .Some(prompt)
+    e.defaults.cfg = cfg
+    lane.context = ctx.block
+    s.commands = ctx.commands
+    lane.books.notes.push("[harness] $report. Undo history follows this session. Run commands relative to ${s.cwd}.")
+    s.relocate_failed = false
+}
+
+priv fn run_checkout(mut e: Dispatcher, mut s: Chat, req: CheckoutRequest) needs {
+    freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns, CensusSys, std.sys.Threads, std.sys.Fs,
+    std.sys.Env, std.sys.Random, std.sys.Clock, std.os.Libc, std.sys.Process, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let home = e.defaults.home.clone()
+    if req is .Fresh { branch, base } {
+        let dest = add_checkout(home, s.cwd, branch, base)?
+        fresh_checkout(mut e, mut s, dest) ?? fail provider_error("Created $dest but could not open the new session")
+        return
+    }
+    let lane = e.ready.swap_remove(0) ?? fail provider_error("Session unavailable")
+    defer e.ready.push_linear(move lane)
+    let outcome: Result<str, std.sys.IoError> = try {
+        match req {
+            .List => worktree_report(home, s.cwd)?
+            .Merge { target } => manage_checkout(home, s.cwd, target, true, false, false)?
+            .Remove { target, delete } => manage_checkout(home, s.cwd, target, false, true, delete)?
+            .Move { branch, base, policy } => migrate_checkout(mut lane, home, branch, base, policy, s.folder.trusted == .Some(true))?
+            .Finish { delete } => finish_checkout(mut lane, home, delete)?
+            .Fresh { .. } => fail provider_error("Invalid action")
+        }
+    }
+    if s.cwd != lane.record.meta.cwd {
+        let report = match outcome { .Ok(text) => text.clone(), .Err(err) => err.path.clone() }
+        relocate(mut e, mut s, mut lane, report) ?? fail provider_error("$report; destination peering failed. Reopen this session before editing")
+    }
+    match outcome {
+        .Ok(report) => feed_push(mut s.feed, report)
+        .Err(err) => {
+            if req is .Move { branch, base, policy: .Auto } && err.path.starts_with("Pre-session changes.") {
+                s.worktree = .Some(wip_picker(branch, base))
+            } else { fail err }
+        }
+    }
+}

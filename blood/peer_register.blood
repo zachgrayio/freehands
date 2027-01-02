@@ -1,0 +1,107 @@
+/// Capture only matching physical instances during a synchronous node scan.
+/// A roster can name 16 peers; include our own still-unregistered node too.
+/// No borrowed pointers to middleware details survive the callback.
+namespace freehands.peer
+
+@derive(Copy)
+priv struct Probe {
+    priv high: u64 = 0
+    priv low: u64 = 0
+    priv name: [u8; 56] = [0u8; 56]
+    priv length: u64 = 56
+    priv found: bool = false
+    priv dead: bool = false
+}
+
+priv struct Scan {
+    priv probes: [Probe; 17] = [Probe {}; 17]
+    priv count: u64 = 0
+    priv uncertain: bool = false
+    priv discover: bool = false
+    priv inventory: bool = false
+    priv strict: bool = false
+    priv auxiliary: bool = false
+}
+
+/// These three name formats belong only to short-lived observers and event
+/// hints. An authoritative fh/<workspace>/<session> is never eligible here.
+priv fn transient_name(text: [u8]) -> bool {
+    if std.bytes.eq(text,b"fh-wake-cli") { return true }
+    if text.len() > 7 && std.bytes.eq(text[0..7],b"fh-cli/") { return true }
+    text.len() > 8 && std.bytes.eq(text[0..8],b"fh-wake/")
+}
+
+priv fn scan_nodes(node: iceoryx2.Node, mut scan: Scan) needs { Iox } fails { iceoryx2.Error } {
+    for entry in iceoryx2.nodes(node)? {
+        let id = entry.id
+        let dead = entry.state == .Dead
+        if scan.discover && (dead || !scan.strict && (entry.state != .Alive || entry.name is .None)) { continue }
+        if scan.auxiliary && (!dead || entry.name is .None || scan.count == 17) { continue }
+        if !dead && (entry.state != .Alive || entry.name is .None) { scan.uncertain = true; return }
+        let name = entry.name ?? ""
+        let len = name.len()
+        let text = [0u8; 56]
+        for j in 0..std.num.min(len, 56) { text[j] = name.byte(j) }
+        if scan.auxiliary {
+            if len <= 56 && transient_name(text[0..len]) {
+                scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, length: len }
+                scan.count += 1
+            }
+            continue
+        }
+        if scan.inventory {
+            if id.hi == scan.probes[0].high && id.lo == scan.probes[0].low { continue }
+            if entry.name is .None { scan.uncertain = true; return }
+            if len < 20 || !std.bytes.eq(text[0..20], scan.probes[0].name[0..20]) { continue }
+            if scan.discover && !scan.strict && len != 56 { continue }
+            if !scan.discover && !dead || len != 56 || scan.count == 17 { scan.uncertain = true; return }
+            scan.probes[scan.count] = Probe { high: id.hi, low: id.lo, name: text, dead, found: !dead }
+            scan.count += 1
+            continue
+        }
+        for i in 0..scan.count {
+            if scan.probes[i].high != id.hi || scan.probes[i].low != id.lo { continue }
+            if entry.name is .None || scan.probes[i].found || scan.probes[i].dead || len != scan.probes[i].length ||
+                len > 56 || !std.bytes.eq(text, scan.probes[i].name) { scan.uncertain = true; return }
+            scan.probes[i].found = !dead
+            scan.probes[i].dead = dead
+        }
+    }
+}
+
+priv fn expect_owner(mut scan: Scan, scope: str, session: std.Uuid, owner: std.Uuid) fails { Invalid } {
+    let name = "$scope/${session.text()}"
+    if name.len() != 56 || scan.count >= 17 { fail Invalid.Membership }
+    let i = scan.count
+    scan.probes[i].high = owner.hi
+    scan.probes[i].low = owner.lo
+    for j in 0..56 { scan.probes[i].name[j] = name.byte(j) }
+    scan.count += 1
+}
+
+priv fn live(p: Participant, r: Directory) -> bool needs { Iox } fails { iceoryx2.Error, Invalid } {
+    let scan = Scan {}
+    for m in r.members { expect_owner(mut scan, p.scope, m.session, m.instance)? }
+    expect_owner(mut scan, p.scope, p.state.session, p.state.instance)?
+    scan_nodes(p.node, mut scan)?
+    if scan.uncertain { return false }
+    for i in 0..scan.count { if !scan.probes[i].found { return false } }
+    true
+}
+
+priv fn join(mut p: Participant) -> bool needs { Iox } fails { WireError, iceoryx2.Error, Invalid } {
+    let r = directory(p)?
+    if r.members.len() >= 16 { fail Invalid.Membership }
+    for m in r.members {
+        if m.instance == p.state.instance || m.session == p.state.session || m.membership == .Fenced { fail Invalid.Membership }
+    }
+    if !live(p, r)? { return false }
+    let gate = try { iceoryx2.board_writer(p.board)? } catch { iceoryx2.Error.Busy => return false, _ => ? }
+    defer iceoryx2.close_writer(move gate)
+    if directory(p)?.revision != r.revision { return false }
+    let i = r.members.len()
+    r.members.push(Member { session: p.state.session, instance: p.state.instance, membership: .Joining })
+    advance_directory(mut r)?
+    ack(mut p, gate, mut r, i)?
+    true
+}

@@ -1,0 +1,113 @@
+/// Each open editor owns its session lock and WebSocket, including between
+/// prompts. Loading replays the public journal, never model calls.
+namespace freehands
+
+priv linear struct Lane {
+    priv notices: Option<std.sys.Thread<()>> = .None
+    priv peering: Peering = Peering {}
+    priv record: Recording
+    priv books: Notebooks
+    priv prefix: SavedPrefix
+    priv usage: UsageTotals
+    priv socket_state: SocketState = SocketState {}
+    priv socket: Option<ResponseSocket>
+    priv context: str
+    priv servers: Vec<McpServer> = []
+    priv instructions: str = ""
+    priv pool: Option<McpPool> = .None
+}
+
+priv fn release_lane(move lane: Lane) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let Lane { record, socket, pool, books, peering, notices, .. } = move lane
+    // No more journal writes: do not retain the session file lock across slow process teardown.
+    close_recording(move record)
+    close_books(move books)
+    if move pool is .Some(p) { release_pool(move p) }
+    if move socket is .Some(conn) { abort_socket(move conn) }
+    close_peer(move peering)
+    if move notices is .Some(observer) { std.sys.Thread.join(move observer) }
+}
+
+priv fn acquire_editor(home: str, selected: Meta) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { RpcError } {
+    let root = std.path.join(home, "sessions")
+    let until = std.sys.Clock.now().saturating_add(3_000_000_000)
+    let delay = 25_000_000u64
+    loop {
+        let result = try {
+            if std.os.target() is .Windows {
+                let gate = acquire(std.path.join(home, "sessions.lock"), .Shared)?
+                defer release(move gate)
+                claim(root, selected)?
+            } else { claim(root, selected)? }
+        }
+        match move result {
+            .Ok(fd) => return fd
+            .Err(error) => {
+                let remaining = until.saturating_sub(std.sys.Clock.now())
+                if error.kind != .WouldBlock || remaining == 0 { fail storage_error(selected.id, error) }
+                std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(remaining, delay).to_i64() })
+                delay = std.num.min(250_000_000u64, delay * 2)
+            }
+        }
+    }
+}
+
+priv fn wrong_folder() -> RpcError {
+    RpcError { code: -32602, reason: "Session requires its original working directory" }
+}
+
+priv fn reopen(home: str, sid: str, cwd: str, context: str, settings: std.json.Value) -> Lane needs { std.sys.Fs, std.sys.Clock } fails { RpcError } {
+    let root = std.path.join(home, "sessions")
+    let selected = metadata(root, sid) ?? fail missing(sid)
+    if selected.cwd != cwd { fail wrong_folder() }
+    let lock = acquire_editor(home, selected)?
+    errdefer release(move lock)
+    let m = metadata(root, sid) ?? fail missing(sid)
+    if m.cwd != cwd { fail wrong_folder() }
+    // Preserve a pinned policy only when there is no current config file.
+    if (std.sys.Fs.exists(std.path.join(home, "config.json")) ?? fail RpcError {}) {
+        m.compaction = compaction_policy(settings) ?? fail RpcError {}
+    }
+    if m.mode == .Api {
+        if m.clean is .Some(_) && m.clean_context is .None { m.clean_context = .Some(m.context) }
+        m.context = m.clean_context ?? 0
+    }
+    let dir = child_path(child_path(home, "sessions"), sid)
+    let outputs = child_path(dir, "outputs")
+    std.sys.Fs.make_dir_all(outputs) ?? fail RpcError {}
+    if (std.sys.Fs.lstat(outputs) ?? fail RpcError {}).kind != .Dir { fail RpcError {} }
+    let prefix = if m.mode == .Api { SavedPrefix {} } else { resume_prefix(dir) ?? fail RpcError {} }
+    let journal = std.sys.Fs.open(std.path.join(dir, "journal.jsonl"), .ReadWriteCreateNoFollow) ?? fail RpcError {}
+    errdefer std.sys.Fs.close_quiet(move journal)
+    let stat = std.sys.Fs.stat_fd(journal) ?? fail RpcError {}
+    if stat.kind != .File { fail RpcError {} }
+    let totals = UsageTotals { calls: m.calls, input: m.input, output: m.output, cached: m.cached, context: m.context,
+        cost: m.cost, priced: if m.cost_unknown { 0u64 } else { m.calls } }
+    let record = Recording { lock: move lock, journal: move journal, meta: m, dir, resumed: true }
+    Lane { record: move record, books: notebooks(), prefix, usage: totals, socket: .None, context: context.clone() }
+}
+
+priv fn resume_notebooks(mut lane: Lane, modes: Route) {
+    if lane.record.meta.calls > 0 || lane.record.meta.forked_from is .Some(_) {
+        for p in modes.modes {
+            if p.capabilities.persistent { lane.books.notes.push(reset_note(p)) }
+        }
+    }
+}
+
+priv fn fresh_lane(home: str, cwd: str, options: ExecOptions, context: str, settings: std.json.Value) -> Lane needs {
+    std.sys.Random, std.sys.Clock, std.sys.Fs,
+} fails { RpcError } {
+    let id = std.Uuid.v4() ?? fail RpcError {}
+    let src = NewSession { id: id.text(), model: options.model.clone(), cwd: cwd.clone() }
+    let record = create_recording(home, src, "") ?? fail RpcError {}
+    errdefer close_recording(move record)
+    record.meta.title = ""
+    if options.memory == "api" { record.meta.mode = .Api }
+    record.meta.compaction = compaction_policy(settings) ?? fail RpcError {}
+    record.meta.effort = options.effort.clone()
+    let prefix = SavedPrefix {}
+    if record.meta.mode == .Local { publish_history(record.dir, mut prefix) ?? fail RpcError {} }
+    save_meta(record, UsageTotals {}) ?? fail RpcError {}
+    Lane { record: move record, books: notebooks(), prefix, usage: UsageTotals {}, socket: .None, context: context.clone() }
+}

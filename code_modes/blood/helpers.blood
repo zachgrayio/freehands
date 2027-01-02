@@ -1,0 +1,306 @@
+/// Foreground helpers. The worker never hands its protocol descriptors to a
+/// command. Only request_job can request a host-owned, cross-cell process.
+namespace blood.repl
+
+@derive(std.Json)
+priv struct HelperLaunch { priv pid: u32, priv program: str, priv command: str }
+priv struct Capture { priv code: i32, priv out: str, priv err: str = "", priv pid: u32 = 0 }
+priv const stream_limit: u64 = 4 << 20
+priv const text_limit: u64 = 16 << 20
+
+priv fn read_helper(path: str) -> str needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let fd = std.sys.Fs.open(path, .Read) ?? fail gap("Opening $path")
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let data = std.bytes.Bytes.new()
+    while (std.sys.Fs.read_some(fd, mut data) ?? fail gap("Reading $path")) != 0 {
+        if data.len() > text_limit { fail gap("File exceeds 16 MiB; use read_lines") }
+    }
+    std.bytes.Bytes.into_str(move data) ?? fail gap("stream did not contain valid UTF-8")
+}
+
+/// Like code_modes/protocol/src/worker/batch.rs: skipped lines need not be
+/// UTF-8 and must not count towards the memory limit for the selected range.
+priv fn read_range(input: str) -> str needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let fields = input.split("\x00")
+    if fields.len() != 3 { fail gap("Expected path, start and count") }
+    let path = fields[0]
+    let start = std.num.parse_u64(fields[1]) ?? fail gap("Invalid first line")
+    let count = std.num.parse_u64(fields[2]) ?? fail gap("Invalid line count")
+    if start == 0 { fail gap("read_lines: start >= 1 and count >= 0") }
+    let fd = std.sys.Fs.open(path, .Read) ?? fail gap("Opening $path")
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let skip = start-1
+    let data = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while count != 0 {
+        chunk.clear()
+        if (std.sys.Fs.read_some(fd, mut chunk) ?? fail gap("Reading $path")) == 0 { break }
+        let bytes = chunk.view_of()
+        let first = 0u64
+        let last = bytes.len()
+        for i in 0..bytes.len() {
+            if bytes[i] != 10 { continue }
+            if skip != 0 { skip -= 1; first = i+1; continue }
+            count -= 1
+            if count == 0 { last = i+1; break }
+        }
+        if skip != 0 { continue }
+        if data.len() + last-first > text_limit { fail gap("read_lines exceeds 16 MiB") }
+        data.push_bytes(bytes[first..last])
+    }
+    let text = std.bytes.Bytes.into_str(move data) ?? fail gap("stream did not contain valid UTF-8")
+    if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    text
+}
+
+/// Printed output is bounded across the whole cell, including loops and files.
+priv fn emit(mut host: Host, text: str) fails { blood.eval.Gap } {
+    if text.len() > stream_limit - host.printed.len() {
+        host.printed = ""
+        fail gap("Cell output exceeds 4 MiB")
+    }
+    host.printed.push(text)
+}
+
+priv fn read_many_helper(mut host: Host, arg: str) needs { std.sys.Fs } fails { blood.eval.Gap } {
+    let paths = std.json.decode<Vec<str>>(arg) ?? fail gap("Expected JSON array of paths")
+    for path in paths {
+        emit(mut host, "--- $path ---\n")?
+        let result = match try read_helper(path) { .Ok(text) => text, .Err(e) => e.what }
+        emit(mut host,result)?
+        if !result.ends_with("\n") { emit(mut host,"\n")? }
+    }
+}
+
+priv fn command_args(input: str) -> Vec<str> fails { blood.eval.Gap } {
+    let args = if input.trim().starts_with("[") {
+        std.json.decode<Vec<str>>(input) ?? fail gap(r#"Expected JSON argv like ["git","status"]; use shell(script) for shell syntax"#)
+    } else { input.split_whitespace() }
+    if args.is_empty() { fail gap("Expected a command") }
+    args
+}
+
+priv fn worker_image() -> str needs { std.os.Libc } fails { blood.eval.Gap } {
+    if std.os.linux() { "/proc/${std.os.current_pid()}/exe" } else { std.os.self_path() ?? fail gap("Missing worker path") }
+}
+
+priv fn rg_prelude() -> str needs { std.os.Libc } fails { blood.eval.Gap } {
+    let exe = worker_image()?
+    let quote = exe.replace("'", "'\\''")
+    rg_asset.replace(r#""$FREEHANDS_EXE""#, "'$quote'")
+}
+
+priv fn bash_script(program: str, flag: str) -> bool {
+    let name = std.path.file_name(program) ?? ""
+    let bash = name == "bash" || std.os.target() is .Windows && (name.lower() == "bash" || name.lower() == "bash.exe")
+    bash && (flag == "-c" || flag == "-lc" || flag == "-cl")
+}
+
+priv fn resolve_argv(args: Vec<str>) -> std.sys.Command needs { std.os.Libc, std.sys.Fs, std.sys.Env } fails { blood.eval.Gap } {
+    if args.is_empty() { fail gap("parallel: empty command") }
+    let cmd = std.sys.command(args[0])
+    let first = 1u64
+    if cmd.program == "rg" {
+        if std.sys.which("rg", .BinaryOnly) is .None {
+            cmd.program = worker_image()?
+            cmd.args.push("rg")
+        } else { cmd.args.push("--no-require-git") }
+    }
+    if args.len() >= 3 && bash_script(cmd.program, args[1]) {
+        let prelude = rg_prelude()?
+        cmd.args.push(args[1].clone())
+        cmd.args.push("$prelude${args[2]}")
+        first = 3
+    }
+    for i in first..args.len() { cmd.args.push(args[i].clone()) }
+    cmd
+}
+
+priv fn foreground(args: Vec<str>, changes: Vec<(str, str)>) -> std.sys.Command needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { blood.eval.Gap } {
+    let cmd = resolve_argv(args)?
+    if changes.is_empty() { return cmd }
+    let entries: Vec<str> = []
+    let seen = Map.new<str, bool>()
+    let values = std.sys.Env.vars()
+    for pair in changes { values.push(pair.clone()) }
+    for i in 0..values.len() {
+        let (key, value) = values[values.len()-1-i]
+        let name = if std.os.target() is .Windows { key.lower() } else { key.clone() }
+        if seen.contains_str(name) { continue }
+        seen.put(name, true)
+        entries.push("$key=$value")
+    }
+    cmd.env = .Some(entries)
+    cmd
+}
+
+priv fn record_launch(mut host: Host, cmd: std.sys.Command, pid: u32) needs { std.os.Libc } {
+    if pid == 0 || host.launches.len() >= 64 { return }
+    let words: Vec<str> = [cmd.program.clone()]
+    let label = ""
+    // The launch hint describes the user's command, not the fallback shell
+    // function that resolves rg. Keep the actual argv intact for execution.
+    for i in 0..cmd.args.len() {
+        let arg = cmd.args[i]
+        if i == 1 && bash_script(cmd.program, cmd.args[0]) && (try rg_prelude()) is .Ok(prelude) && arg.starts_with(prelude) {
+            words.push(arg[prelude.len..arg.len].clone())
+        } else { words.push(arg.clone()) }
+    }
+    for word in words {
+        if label.len + word.len > 2048 { label = ""; break }
+        if !label.is_empty() { label.push(" ") }
+        if word.is_empty() || word.contains("\"") || word.split_whitespace().len() != 1 || word.trim() != word {
+            label.push(std.text.fmt_quoted(word.clone()))
+        } else { label.push(word) }
+    }
+    if label.len > 2048 { label = "" }
+    let end = cmd.program.floor_char_boundary(256)
+    host.launches.push(HelperLaunch { pid, program: cmd.program[0..end].clone(), command: label })
+}
+
+/// Alternate streams while both are open. The short read budget just yields
+/// to the sibling pipe; there is no command deadline here. Drain past overflow
+/// so a writer can finish, but never pass truncated text to an edit.
+priv fn drain_output(mut child: std.sys.IoChild, merged: bool) -> (str, str) fails { blood.eval.Gap } {
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let stdout = true
+    let stderr = !merged
+    let overflow = false
+    let wait = 0u64
+    while stdout || stderr {
+        let before = out.len() + err.len()
+        if stdout {
+            stdout = try {
+                if stderr { child.read_stdout_within(mut out, wait)? != 0 }
+                else { child.read_stdout_some(mut out)? != 0 }
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true
+                _ => fail gap("Reading stdout")
+            }
+        }
+        if stderr {
+            stderr = try {
+                if stdout { child.read_stderr_within(mut err, 0)? != 0 }
+                else { child.read_stderr_some(mut err)? != 0 }
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true
+                _ => fail gap("Reading stderr")
+            }
+        }
+        wait = if out.len() + err.len() == before { 10_000_000u64 } else { 0u64 }
+        if out.len() > stream_limit || err.len() > stream_limit {
+            overflow = true
+            out.consume(out.len())
+            err.consume(err.len())
+        }
+    }
+    if overflow { fail gap("Command output exceeded 4 MiB per stream; filter output or redirect it to a file") }
+    (out.into_str_lossy(), err.into_str_lossy())
+}
+
+priv fn capture_command(cmd: std.sys.Command, merged: bool) -> Capture needs { std.sys.Process } fails { blood.eval.Gap } {
+    let io = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: if merged { .MergeStdout } else { .Capture }, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, io)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } if merged => return Capture { code: 127, out: "${cmd.program}: command not found\n" }
+        std.sys.IoError { kind, .. } => fail gap("Cannot run ${cmd.program}: $kind")
+    }
+    let pid = child.pid()
+    let (out, err) = drain_output(mut child, merged) catch {
+        blood.eval.Gap { what } => { std.sys.IoChild.abort(move child); fail gap(what) }
+    }
+    let status = std.sys.IoChild.wait(move child) ?? fail gap("Waiting for ${cmd.program}")
+    let code = match status { .Code { code } => code.to_i32(), _ => -1i32 }
+    Capture { pid, code, out, err }
+}
+
+priv fn capture_one(move cmd: std.sys.Command) -> Result<Capture, blood.eval.Gap> needs { std.sys.Process } {
+    try capture_command(cmd, true)
+}
+
+priv fn batch(mut host: Host, args: Vec<Vec<str>>, op: str) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Threads, std.sys.Process } fails { blood.eval.Gap } {
+    for argv in args { if argv.is_empty() { fail gap("parallel: empty command") } }
+    let results: Vec<str> = []
+    let total = 0u64
+    let at = 0u64
+    while at < args.len() {
+        let stop = std.num.min(args.len(), at + 8)
+        let cmds: Vec<std.sys.Command> = []
+        for i in at..stop { cmds.push(foreground(args[i], host.env)?) }
+        let threads = Vec.new_linear<std.sys.Thread<Result<Capture, blood.eval.Gap>>>()
+        for cmd in cmds {
+            match std.sys.Thread.spawn(cmd.clone(), std.sys.Thread.Options {}, capture_one) {
+                .Ok(t) => threads.push_linear(move t)
+                .Err(_) => break
+            }
+        }
+        let done: Vec<Result<Capture, blood.eval.Gap>> = []
+        for thread in move threads { done.push(std.sys.Thread.join(move thread)) }
+        if done.len() != cmds.len() { fail gap("Cannot start all commands") }
+        for i in 0..done.len() {
+            let result = done[i]
+            if result is .Err(e) { fail gap(e.what) }
+            if result is .Ok(r) {
+                record_launch(mut host, cmds[i], r.pid)
+                total += r.out.len
+                if total > text_limit { fail gap("Parallel commands exceed 16 MiB combined output") }
+                if op == "fh_capture" {
+                    // Length-prefix in bytes: output may contain NUL and arbitrary UTF-8.
+                    results.push("${r.code}:${r.out.len}:${r.out}")
+                } else if op == "parallel" || op == "fh_parallel" {
+                    let nl = if r.out.is_empty() || r.out.ends_with("\n") { "" } else { "\n" }
+                    let text = "[${at+i+1}: exit ${r.code}]\n${r.out}$nl"
+                    if op == "fh_parallel" { emit(mut host, text)? } else { results.push(text) }
+                } else {
+                    results.push("[${r.code},${std.json.encode(r.out)}]")
+                }
+            }
+        }
+        at = stop
+    }
+    if op == "parallel_capture" { "[${std.text.join(results, ",")}]" } else { std.text.join(results, "") }
+}
+
+priv fn helper(mut host: Host, op: str, arg: str) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } fails { blood.eval.Gap } {
+    match op {
+        "read" => read_helper(arg)?
+        "fh_read_lines" => read_range(arg)?
+        "fh_read_many" => { read_many_helper(mut host,arg)?; "" }
+        "fh_quote" => std.json.encode(arg)
+        "print" => { emit(mut host,arg)?; emit(mut host,"\n")?; "" }
+        "fh_field" => {
+            if arg.contains("\x00") { fail gap("NUL in path or timeout") }
+            "$arg\x00"
+        }
+        "fh_write" => {
+            let i = arg.find("\x00") ?? fail gap("Expected path and text")
+            let path = arg[0..i]
+            let fd = std.sys.Fs.open(path, .Truncate) ?? fail gap("Writing $path")
+            let written = try std.sys.Fs.write_all(fd, arg[i+1..arg.len])
+            std.sys.Fs.close(move fd) ?? fail gap("Closing $path")
+            if written is .Err(_) { fail gap("Writing $path") }
+            if host.writes.len() < 32 && (try std.sys.Fs.resolve(path.clone())) is .Ok(name) && name.len() <= 4096 {
+                host.writes.push(name.clone())
+                let text = arg[i+1..arg.len]
+                host.fingerprints.push(if text.len <= 256 << 10 { "${std.hash.fnv1a(text)}" } else { "" })
+            } else { host.truncated = true }
+            ""
+        }
+        "run" | "shell" | "capture" => {
+            let argv: Vec<str> = if op != "shell" { command_args(arg)? } else if std.os.target() is .Windows {
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", arg.clone()]
+            } else { ["bash", "-c", arg.clone()] }
+            let cmd = foreground(argv, host.env)?
+            let result = capture_command(cmd, op == "capture")?
+            record_launch(mut host, cmd, result.pid)
+            if op == "capture" { return "[${result.code},${std.json.encode(result.out)}]" }
+            if result.code != 0 { fail gap("exit ${result.code}: ${result.out}${result.err}") }
+            result.out
+        }
+        "parallel" | "parallel_capture" | "fh_parallel" | "fh_capture" => {
+            let args = std.json.decode<Vec<Vec<str>>>(arg) ?? fail gap(r#"Expected JSON argv lists like [["git","status"],["ls"]]; escape backslashes as \\ and newlines as \n"#)
+            batch(mut host, args, op)?
+        }
+        _ => request_job(op, arg)?
+    }
+}

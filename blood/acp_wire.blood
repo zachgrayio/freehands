@@ -1,0 +1,101 @@
+/// ACP v1, one JSON-RPC frame per line. Drain oversize frames without
+/// accumulating their tails. All replies and updates use one stdout owner.
+namespace freehands
+
+priv const ACP_FRAME: u64 = 16 << 20
+
+priv fn rpc_reply(id: str, reply: Result<str, RpcError>) -> str {
+    let body = match reply {
+        .Ok(value) => "\"result\":$value"
+        .Err(e) => {
+            let data = if e.session is .Some(sid) { ",\"data\":{\"sessionId\":${std.json.encode(sid)}}" } else { "" }
+            "\"error\":{\"code\":${e.code},\"message\":${std.json.encode(e.reason)}$data}"
+        }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,$body}\n"
+}
+
+priv linear struct EditorWriter {
+    priv lines: std.sync.Channel<TurnEvent>
+    priv progress: std.sync.Sink<()>
+}
+
+priv linear struct EditorWatch {
+    priv home: str
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>>
+    priv writing: std.sync.Channel<()>
+    priv stop: std.sync.Sink<TurnEvent>
+}
+
+/// There is no portable way to interrupt a blocking stdout pipe write on
+/// all three hosts. Stop producers first so turn cleanup can save history.
+/// The final hard stop applies only to the dedicated ACP process.
+priv fn watch_editor(move task: EditorWatch) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let EditorWatch { home, writing, stop, priority } = move task
+    defer std.sync.Shared.release_mutex(move priority)
+    defer std.sync.Channel.release(move writing)
+    defer std.sync.Sink.release(move stop)
+    while (try writing.recv()) is .Ok(_) {
+        match writing.recv_timeout(10_000_000_000) {
+            .Ok(_) => continue
+            .Err(.Closed) => break
+            .Err(.Timeout) => {
+                priority.with_mutex(|mut q: Priority| { q.stalled = true })
+                stop.close()
+                if writing.recv_timeout(15_000_000_000) is .Err(.Timeout) {
+                    // Unlike normal shutdown this bypasses join_turn. A single-use
+                    // refresh may already be in flight; drain its bounded exchange
+                    // and atomic publication. Keep the lock through process exit.
+                    if !home.is_empty() && (try auth_guard(home)) is .Ok(lock) {
+                        defer release(move lock)
+                        std.os.exit(1)
+                    } else { std.os.exit(1) }
+                }
+                break
+            }
+        }
+    }
+}
+
+priv fn write_editor(move task: EditorWriter) needs { std.sys.Stdio } {
+    let EditorWriter { lines, progress } = move task
+    write_frames(move lines, .Some(move progress))
+}
+
+priv fn write_frames(move lines: std.sync.Channel<TurnEvent>, move progress: Option<std.sync.Sink<()>>) needs { std.sys.Stdio } {
+    defer { if move progress is .Some(s) { std.sync.Sink.release(move s) } }
+    defer std.sync.Channel.release(move lines)
+    defer lines.close()
+    loop {
+        let event = lines.recv() ?? break
+        if event is .Frame { line } {
+            if progress is .Some(s) && s.send(()) is .Err(_) { break }
+            let written = std.sys.Stdio.write_out_or_broken_pipe(line) ?? false
+            if progress is .Some(s) && s.send(()) is .Err(_) { break }
+            if !written { break }
+        }
+    }
+}
+
+priv fn acp_line(mut bytes: std.bytes.Bytes, mut eof: bool) -> Option<Result<std.json.Value, RpcError>> needs { std.sys.Stdio } {
+    let draining = false
+    let start = 0u64
+    loop {
+        let end = std.bytes.find_byte(bytes.view_of(), start, bytes.len(), 10)
+        let next = if end < bytes.len() { end + 1 } else { end }
+        if eof && end == 0 && !draining && bytes.len() == 0 { return .None }
+        if eof || end < bytes.len() {
+            let value: Result<std.json.Value, RpcError> = if draining || next > ACP_FRAME { .Err(bad_request()) }
+                else { match try std.json.Value.parse_bytes(bytes.view_of()[0..end]) {
+                    .Ok(msg) => .Ok(msg)
+                    .Err(_) => .Err(RpcError { code: -32700, reason: "Parse error" })
+                } }
+            bytes.consume(next)
+            return .Some(value)
+        }
+        if bytes.len() > ACP_FRAME { draining = true }
+        if draining { bytes.consume(bytes.len()) }
+        start = bytes.len()
+        eof = (std.sys.Stdio.read_in_max(mut bytes, 65536) ?? 0) == 0
+    }
+}

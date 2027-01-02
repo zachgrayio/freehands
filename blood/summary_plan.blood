@@ -1,0 +1,91 @@
+/// src/session/compaction/mod.rs: cut only at a complete task or assistant
+/// group. Never separate calls from results, including parallel batches.
+namespace freehands
+
+priv struct SummaryPlan {
+    priv prompts: Vec<SummaryPrompt> = []
+    priv pinned: u64
+    priv cut: u64
+    priv split: bool
+}
+
+priv fn prior_summary(text: str) -> Option<str> {
+    if text.starts_with(SUMMARY_PREFIX) && text.ends_with(SUMMARY_SUFFIX) && text.len() >= SUMMARY_PREFIX.len() + SUMMARY_SUFFIX.len() {
+        return .Some(text[SUMMARY_PREFIX.len()..text.len() - SUMMARY_SUFFIX.len()].clone())
+    }
+    (try std.text.strip_prefix(text, SUMMARY_LEGACY_PREFIX)).ok()
+}
+
+priv fn plan_summary(items: Vec<std.json.Value>, keep: u64) -> Option<SummaryPlan> {
+    if items.is_empty() { return .None }
+    let pinned = if field(items[0], "role") == "developer" { 1u64 } else { 0u64 }
+    if pinned == items.len() { return .None }
+    let previous = prior_summary(part_text(items[pinned], "content"))
+    let start = if previous is .Some(_) { pinned + 1 } else { pinned }
+    let remaining = keep
+    let target = items.len()
+    while target > start {
+        target -= 1
+        remaining = remaining.saturating_sub(quarters(content_chars(items[target])))
+        if remaining == 0 { break }
+    }
+    if target <= start { return .None }
+    let pending = std.Set.new<str>()
+    let assistant = false
+    let boundary: Option<(u64, u64)> = .None
+    let user = start
+    for i in 0..items.len() {
+        let v = items[i]
+        let kind = field(v, "type")
+        let role = field(v, "role")
+        let output = kind == "function_call" || kind == "reasoning" || role == "assistant"
+        let user_start = false
+        if i >= start && role == "user" {
+            let content = part_text(v, "content")
+            user_start = !content.starts_with("[harness]") && !content.starts_with(SUMMARY_PREFIX)
+            if user_start { user = i }
+        }
+        if i > start && i <= target && pending.is_empty() && (user_start || output && !assistant) {
+            boundary = .Some((i, user))
+        }
+        assistant = output
+        if kind == "function_call" || kind == "function_call_output" {
+            let raw = v.get_view("call_id") ?? return .None
+            let id = raw.as_str() ?? return .None
+            if kind == "function_call" {
+                if !pending.insert(id) { return .None }
+            } else if !pending.remove(id) { return .None }
+        }
+    }
+    if !pending.is_empty() { return .None }
+    let (cut, focus) = boundary ?? return .None
+    let plan = SummaryPlan { pinned, cut, split: focus < cut }
+    if focus > start || previous is .Some(_) {
+        plan.prompts.push(summary_prompt(items, start, focus, previous, false))
+    }
+    if plan.split { plan.prompts.push(summary_prompt(items, focus, cut, .None, true)) }
+    .Some(plan)
+}
+
+priv fn finish_summary(plan: SummaryPlan, items: Vec<std.json.Value>, move notes: Vec<str>) -> Option<Vec<std.json.Value>> {
+    if notes.len() != plan.prompts.len() || notes.is_empty() { return .None }
+    if plan.split {
+        let last = notes.len() - 1
+        let early = "## Current Task (Early Messages)\n"
+        early.push(notes[last])
+        notes[last] = early
+    }
+    let text = SUMMARY_PREFIX.clone()
+    text.push(std.text.join(notes, "\n\n"))
+    text.push(SUMMARY_SUFFIX)
+    let hidden = 0u64
+    for i in plan.pinned..plan.cut {
+        if items[i].get_view("encrypted_content") is .Some(v) && v.as_str_view() is .Some(s) { hidden += s.len() }
+    }
+    let next: Vec<std.json.Value> = []
+    if plan.pinned == 1 { next.push(items[0].clone()) }
+    next.push(message("user", text))
+    append_from(mut next, items, plan.cut)
+    if estimated_tokens(next) >= estimated_tokens(items) + hidden / 4 { return .None }
+    .Some(move next)
+}

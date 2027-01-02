@@ -1,0 +1,123 @@
+namespace freehands
+
+test "ignored edits show metadata by default and never grant restore rights" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        let patch = capture_version(p, mut turn, "local.tmp", "private")?
+        assert patch.text == "Ignored: local.tmp · Created · 7 B\n"
+        assert patch.actions.is_empty() && patch.previews.is_empty()
+        let b = command_boundary(mut turn, ["local.tmp"])?
+        std.sys.Fs.remove(child_path(p.repo.root, "local.tmp"))?
+        let deleted = verify_command(mut turn, b, ["local.tmp"])?.patch
+        assert deleted.text == "Ignored: local.tmp · Deleted · 7 B\n" && deleted.previews.is_empty()
+        assert finish_checkpoint(move turn)?.patch.text == "Ignored: local.tmp · Created then deleted\n"
+    }
+}
+
+priv fn capture_helper(p: UndoFixture, mut turn: SnapshotTurn, path: str, text: str, prior: Option<str> = .None) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let start = command_boundary(mut turn, [path.clone()])?
+    std.sys.write_text(child_path(p.repo.root,path), text)?
+    let helper = prior ?? text.clone()
+    let writes = WriteLog { paths: [child_path(p.repo.root,path)], fingerprints: ["${std.hash.fnv1a(helper)}"] }
+    verify_command(mut turn, start, [path.clone()], false, writes)?.patch
+}
+
+test "ignored previews share ordinary file rows but never grant Undo; turn combines repeated edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
+        std.sys.write_text(child_path(p.repo.root, "local.tmp"), "private old\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
+        let patch = capture_helper(p, mut turn, "local.tmp", "middle\n")?
+        assert patch.text == "Ignored: local.tmp · Modified · -5 B\n" && patch.previews.len() == 1
+        let _ = capture_helper(p, mut turn, "local.tmp", "private final\n")?
+        let done = finish_checkpoint(move turn)?.patch
+        assert done.text == "Ignored: local.tmp · Modified · +2 B\n" && done.actions.is_empty()
+        assert !std.sys.Fs.read_text(child_path(p.dir, "snapshots.json"))?.contains("private")
+        let worker: Option<std.sys.Thread<()>> = .None
+        provide { std.sys.Threads.Live } { prepare_ignored(mut done, mut worker) }
+        if move worker is .Some(t) { std.sys.Thread.join(move t) }
+        let peer = ChatFeed {}
+        feed_diff(mut peer,"",done.text,true,false,done.actions,done.private_rows)
+        assert peer.diffs[0].files[0].body.is_empty()
+        let f = ChatFeed {}
+        feed_diff(mut f,"",done.text,false,true,done.actions,done.private_rows)
+        let rows: Vec<str> = []
+        feed_layout(mut f,true,72,mut rows)
+        let screen = std.text.join(rows,"\n")
+        assert screen.contains("1 file · +1 −1") && screen.contains("▸ M local.tmp · Ignored")
+        assert screen.contains("-private old") && screen.contains("+private final") && !screen.contains("middle")
+        assert !screen.contains("Undo") && !done.text.contains("private")
+        assert feed_input(mut f,drawer_mouse(9,2,terminal.MOUSE_PRESS))
+        rows.clear()
+        feed_layout(mut f,true,72,mut rows)
+        assert f.diffs[0].files[0].expanded
+    }
+}
+
+test "declarations alone, build overwrites and sensitive names never reveal ignored text" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n.env.local\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
+        assert "${std.hash.fnv1a("π\n")}" == "9369087135432606672"
+        assert capture_version(p, mut turn, "build.tmp", "log")?.previews.is_empty()
+        assert capture_helper(p, mut turn, "overwrite.tmp", "built", .Some("draft"))?.previews.is_empty()
+        assert capture_helper(p, mut turn, ".env.local", "secret")?.previews.is_empty()
+        assert capture_helper(p, mut turn, "ctrl.tmp", "a\x01b")?.previews.is_empty()
+        assert finish_checkpoint(move turn)?.patch.previews.is_empty()
+    }
+}
+
+test "ignored previews skip binary, oversize and over-budget images" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
+        assert capture_helper(p, mut turn, "binary.tmp", "a\0b")?.previews.is_empty()
+        assert capture_helper(p, mut turn, "big.tmp", "a".repeat((256 << 10)+1))?.previews.is_empty()
+        turn.ignored_budget = .Some(4)
+        assert capture_helper(p, mut turn, "a.tmp", "four")?.previews.len() == 1
+        assert capture_helper(p, mut turn, "b.tmp", "x")?.previews.is_empty()
+        turn.ignored_budget = .Some(4)
+        let b = command_boundary(mut turn, ["a.tmp"])?
+        assert turn.ignored_budget == .Some(0)
+        std.sys.Fs.remove(child_path(p.repo.root, "a.tmp"))?
+        let deleted = verify_command(mut turn, b, ["a.tmp"])?.patch
+        assert deleted.text == "Ignored: a.tmp · Deleted · 4 B\n" && deleted.previews.is_empty()
+    }
+}
+
+test "ignored turn preview never spans a change between commands" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "*.tmp\n")?
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        turn.ignored_budget = .Some(IGNORED_TURN_BYTES)
+        let _ = capture_helper(p, mut turn, "local.tmp", "one")?
+        std.sys.write_text(child_path(p.repo.root, "local.tmp"), "outside")?
+        assert capture_helper(p, mut turn, "local.tmp", "two")?.previews.len() == 1
+        assert finish_checkpoint(move turn)?.patch.previews.is_empty()
+    }
+}
+
+test "unavailable ignored diff worker falls back to metadata" {
+    let patch = InlineDiff { text: "Ignored: a.tmp" }
+    patch.previews.put(patch.text.clone(), IgnoredPreview { name: "a.tmp", status: "M", before: "private", after: "changed" })
+    let worker: Option<std.sys.Thread<()>> = .None
+    provide { std.sys.Threads.Denied } { prepare_ignored(mut patch, mut worker) }
+    if move worker is .Some(t) { std.sys.Thread.join(move t) }
+    assert patch.private_rows.is_empty() && patch.previews.is_empty() && patch.text == "Ignored: a.tmp"
+}

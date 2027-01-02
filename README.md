@@ -72,6 +72,8 @@ Run `freehands code_mode list` to see installed and pending [code mode providers
 
 ### Build from source
 
+This branch builds the [Blood host](blood/README.md) with Phosphor Red as its default theme. Saved theme preferences take precedence. The Rust host remains available as a reference for tests and benchmarks.
+
 Building from source uses Bazel. Install [Bazelisk and the native prerequisites](docs/getting-started.md#build-from-source), then run from the repository root:
 
 ```sh

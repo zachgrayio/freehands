@@ -1,0 +1,152 @@
+namespace freehands
+
+priv const TEST_PNG: str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+test "self edit cannot remove the call that writes it" {
+    let user = message("user", "clean context")
+    let call = std.json.Value.parse(CALL)?
+    let result = std.json.Value.parse(RESULT)?
+    let before: Vec<std.json.Value> = [user, call, result]
+    let prefix = SavedPrefix { items: before.clone(), saved: 2 }
+    let edit = std.bytes.of_str(std.json.encode<Vec<std.json.Value>>([message("user", "summary")]))
+    assert adopt_edit(mut prefix, edit.view_of()) is .Invalid
+    assert prefix.items == before && prefix.edits == 0 && !rollback_edit(mut prefix)
+}
+
+test "successive edits keep one recovery history with new input" {
+    provide { std.sys.MemFs } {
+        let user = message("user", "original")
+        let call = std.json.Value.parse(CALL)?
+        let result = std.json.Value.parse(RESULT)?
+        let follow = message("user", "follow-up")
+        let replacement = message("user", "replacement")
+        let prefix = SavedPrefix { items: [user.clone(), call.clone(), result.clone()], saved: 2 }
+        assert adopt_edit(mut prefix, std.bytes.of_str(std.json.encode<Vec<std.json.Value>>([call.clone()])).view_of()) is .Loaded
+        publish_history("/", mut prefix)?
+        prefix.items.push(follow.clone())
+        assert adopt_edit(mut prefix, std.bytes.of_str(std.json.encode<Vec<std.json.Value>>([replacement.clone()])).view_of()) is .Loaded
+        assert prefix.items == [replacement, follow.clone()] && prefix.edits == 2
+        publish_history("/", mut prefix)?
+        let recovered = resume_prefix("/")?
+        assert rollback_edit(mut prefix) && rollback_edit(mut recovered)
+        assert prefix.items == [user, call, result, follow] && prefix.items == recovered.items
+        assert !rollback_edit(mut prefix)
+        let bytes = std.sys.Fs.read_text("/last_good.json")?
+        assert document(std.bytes.of_str(bytes).view_of())?.items == prefix.items
+    }
+}
+
+test "interrupted tool after an accepted edit recovers the full edited base only once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let writer = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "hi")?
+        defer close_recording(move writer)
+        let prefix = begin_save(writer, "hi")?
+        let path = std.path.join(writer.dir, "transcript.json")
+        let edited = message("user", "new prefix")
+        std.sys.write_text(path, std.json.encode<Vec<std.json.Value>>([edited.clone()]))?
+        assert apply_edits(writer.dir, mut prefix)?
+        publish_history(writer.dir, mut prefix)?
+        let response = model_output(MODEL_CALL)?
+        let accepted = envelope(response, [])?
+        begin_response(writer, mut prefix, response, accepted, true)?
+        let pending = std.path.join(writer.dir, "pending.json")
+        let batch = std.json.decode<Pending>(std.sys.Fs.read_text(pending)?)?
+        assert batch.full && batch.through == 2 && batch.items[0] == edited && batch.items.len() == 3
+        let recovered = resume_prefix(writer.dir)?
+        assert recovered.items[0] == edited && recovered.fallback is .None && recovered.items.len() == 4
+        assert field(recovered.items[3], "output") == "[interrupted before completion]"
+        assert !apply_edits(writer.dir, mut recovered)? && std.sys.Fs.exists(pending)?
+        publish_history(writer.dir, mut recovered)?
+        assert !std.sys.Fs.exists(pending)? && resume_prefix(writer.dir)?.items == recovered.items
+    }
+}
+
+test "invalid live edit restores paired history with a warning and no rollback" {
+    provide { std.sys.MemFs } {
+        let prefix = SavedPrefix { items: [message("user", "q")] }
+        publish_history("/", mut prefix)?
+        std.sys.write_text("/transcript.json", "[$RESULT]")?
+        assert !apply_edits("/", mut prefix)?
+        assert prefix.edits == 0 && prefix.items.len() == 2 && !rollback_edit(mut prefix)
+        assert std.json.encode(prefix.items[1]).contains("Invalid transcript;")
+        publish_history("/", mut prefix)?
+        assert resume_prefix("/")?.items == prefix.items
+    }
+}
+
+test "edit rollback requires a definitive first-event rejection without generation or overflow" {
+    let error = r#"{"type":"error","status":400}"#
+    let state = StreamState {}
+    assert (try model_event(mut state, error)) is .Err(ModelError.Http { status: 400, issue: .Other })
+    for other in [r#"{"type":"response.created"}"#, r#"{"type":"unknown"}"#, r#"{"type":"response.output_text.delta","delta":"text"}"#] {
+        let s = StreamState {}
+        let _ = model_event(mut s, other)?
+        assert (try model_event(mut s, error)) is .Err(ModelError.Failed { .. })
+    }
+    for data in [r#"{"type":"error","status":422,"response":{"id":"abc"}}"#,
+        r#"{"type":"error","status":400,"response":{"output":[{}]}}"#,
+        r#"{"type":"response.failed","status":400,"response":{"usage":{"output_tokens":1}}}"#,
+        r#"{"type":"error","status":400,"error":{"code":"context_length_exceeded"}}"#,
+        r#"{"type":"error","status":400,"message":"Maximum context length is 123"}"#,
+        r#"{"type":"error","status":500}"#] {
+        let fresh = StreamState {}
+        assert (try model_event(mut fresh, data)) is .Err(ModelError.Failed { .. })
+    }
+}
+
+test "switch refreshes both edited and rollback headers without dropping extension fields" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        let meta = metadata("/home/sessions", FIRST) ?? fail Usage {}
+        let context = "<context>\n<environment>new</environment>\nignored\n</context>"
+        let original = "<context>\n<environment>old</environment>\nsaved\n<mcp_servers>old</mcp_servers>\n</context>"
+        let edited = std.json.Value.parse(r#"{"role":"developer","content":[{"text":"<context>\n<environment>old</environment>\nchanged\n</context>","extra":7},{"text":"second"}],"extension":true}"#)?
+        let backup = std.json.Value.parse("{\"role\":\"developer\",\"content\":${std.json.encode(original)}}")?
+        let prefix = SavedPrefix { items: [edited], fallback: .Some(Fallback { items: [backup], tail: 1 }) }
+        assert begin_context(mut prefix, meta, context, "bash", 1)
+        let parts = prefix.items[0].get_view("content") ?? fail Usage {}
+        let first = parts.at_view(0) ?? fail Usage {}
+        let second = parts.at_view(1) ?? fail Usage {}
+        assert field(first, "text") == context.replace("ignored", "changed")
+        assert count(first, "extra") == .Some(7) && field(second, "text") == "second"
+        assert (prefix.items[0].get_view("extension") ?? fail Usage {}).as_bool() == .Some(true)
+        assert !begin_context(mut prefix, meta, context, "bash", 1)
+        assert rollback_edit(mut prefix)
+        assert field(prefix.items[0], "content") == context.replace("ignored", "saved")
+    }
+}
+
+test "invalid image edit and offline resume retain last good history with followups" {
+    provide { std.sys.MemFs } {
+        let prefix = SavedPrefix { items: [message("user", "first"), message("user", "retry")] }
+        publish_history("/", mut prefix)?
+        for url in ["", "data:image/png;base64,?", "data:image/jpeg;base64,", "data:image/jpeg;base64,/9j/", "data:image/jpeg;base64,YWJj", "data:image/png,abc", "file:///private"] {
+            let items: Vec<std.json.Value> = [prefix.items[0].clone(), message("user", "sheet.jpg", [url.clone()]), prefix.items[1].clone()]
+            std.sys.write_text("/transcript.json", std.json.encode(items))?
+            assert !apply_edits("/", mut prefix)?
+            assert prefix.edits == 0 && prefix.items.len() == 3 && std.json.encode(prefix.items[2]).contains("Invalid transcript image")
+            prefix.items.truncate(2)
+            let resumed = resume_prefix("/")?
+            assert resumed.items == prefix.items && resumed.fallback is .None
+        }
+        assert valid_image_part(std.json.Value.parse(r#"{"type":"input_image","file_id":"file-123"}"#)?)
+        assert valid_image_part(std.json.Value.parse(r#"{"type":"input_image","image_url":"https://example.org/photo.jpg"}"#)?)
+        let bad = std.json.Value.parse(r#"{"type":"function_call_output","output":[{"type":"input_image","image_url":"data:image/jpeg;base64,"}]}"#)?
+        assert (try validate_images(bad)) is .Err(Broken.Image)
+    }
+}
+
+test "camera trailers follow the primary JPEG scan, not a thumbnail or stuffed byte" {
+    let scan = b"\xff\xd8\xff\xe1\0\x06\xff\xd8\xff\xd9\xff\xda\0\x08\x01\x01\0\0\x3f\0\xff\0\xd9"
+    assert !valid_image_data("image/jpeg", std.enc.base64_str(scan, .Standard))
+    assert !jpeg_envelope(b"\xff\xd8\xff\xe1\0\x01\xff\xd9")
+    assert !jpeg_envelope(b"\xff\xd8\xff\xe1\0\x05\xff\xd9")
+    assert !jpeg_envelope(b"\xff\xd8\xff\xda\0\x02\xff")
+    assert jpeg_envelope(b"\xff\xd8\xff\xda\0\x02\xff\xd0\xff\xc4\0\x04\xff\xd9\xff\xda\0\x02\xff\xd9\0")
+    let photo = std.bytes.Bytes.new()
+    photo.push_bytes(scan)
+    photo.push_bytes(b"\xff\xd9\0\0")
+    assert valid_image_data("image/jpeg", std.enc.base64_str(photo.view_of(), .Standard))
+    photo.push_bytes(b"\0\x18ftypmp42")
+    assert valid_image_data("image/jpeg", std.enc.base64_str(photo.view_of(), .Standard))
+}

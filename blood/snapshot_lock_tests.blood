@@ -1,0 +1,192 @@
+/// src/session/undo/tests/repository.rs: private index.lock recovery.
+namespace freehands
+
+test "snapshot lock recovers abandoned indexes and preserves legacy Windows writers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let file = child_path(p.repo.root, "a")
+        std.sys.write_text(file, "before")?
+        let stale = child_path(p.repo.dir, "index.lock")
+        {
+            let lock = snapshot_lock(p.repo)?
+            defer release(move lock)
+            std.sys.write_text(stale, "pending")?
+            // Check contention without waiting for the production deadline.
+            let path = child_path(p.repo.dir, "freehand.lock")
+            let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(e) && e.kind == .WouldBlock
+            assert std.sys.Fs.exists(stale)?
+        }
+        if std.os.target() is .Windows {
+            release(snapshot_lock(p.repo)?)
+            assert std.sys.Fs.exists(stale)?
+            let writer = std.sys.Fs.open(stale, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move writer)
+            std.sys.Fs.set_times_fd(writer, .Omit, .At { value: std.time.Timestamp { ns: 1_000_000_000 } })?
+            release(snapshot_lock(p.repo)?)
+            assert std.sys.Fs.exists(stale)?
+        }
+        let turn = begin_snapshot(p.repo.clone(), p.dir, FIRST, "edit")?
+        assert !std.sys.Fs.exists(stale)?
+        assert turn.row.commit == snapshot_git(p.repo, ["rev-parse", "HEAD"])?.trim()
+        std.sys.write_text(file, "after")?
+        let _ = finish_edit(move turn, ["a"])?
+        if !(std.os.target() is .Windows) { std.sys.write_text(stale, "interrupted")? }
+        let plan = preview_undo(p.repo, p.dir, FIRST)?
+        assert undo_turn(p.repo, p.dir, FIRST, plan, false)? is .None
+        assert std.sys.Fs.read_text(file)? == "before"
+    }
+}
+
+test "read-only boundaries have distinct commits; tracked modifications and deletions still reach patches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let empty = snapshot_commit(p.repo, "unborn")?
+        std.sys.write_text(child_path(p.repo.root, "a"), "first\n")?
+        std.sys.write_text(child_path(p.repo.root, "b"), "second\n")?
+        let created = snapshot_commit(p.repo, "created")?
+        let read = snapshot_commit(p.repo, "read")?
+        assert created != read && same_snapshot_tree(p.repo.dir, git.Oid.parse(created)?, git.Oid.parse(read)?)
+        assert snapshot_parts(p.repo, created, read)?.is_empty()
+        assert snapshot_parts(p.repo, empty, created)?.len() == 2
+        std.sys.write_text(child_path(p.repo.root, "a"), "third\n")?
+        std.sys.Fs.remove(child_path(p.repo.root, "b"))?
+        let changed = snapshot_commit(p.repo, "changed")?
+        let parts = snapshot_parts(p.repo, read, changed)?
+        assert parts.len() == 2 && parts[0].status == "M" && parts[0].text.contains("+third") && parts[1].status == "D"
+        assert snapshot_git(p.repo, ["rev-list", "--count", "HEAD"])?.trim() == "4"
+    }
+}
+
+test "command fast path requires a clean private tree and no intervening peer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let a = child_path(p.repo.root, "a")
+        std.sys.write_text(a, "before")?
+        let base = snapshot_commit(p.repo, "base")?
+        let first = command_commit(p.repo, .None)?
+        assert base != first && clean_parent(p.repo) == .Some(git.Oid.parse(first)?)
+        assert command_commit(p.repo, .Some(first.clone()))? == first
+        let peer = snapshot_commit(p.repo, "peer")?
+        let end = command_commit(p.repo, .Some(first.clone()))?
+        assert peer != end && first != end
+        std.sys.write_text(a, "change")?
+        assert clean_parent(p.repo) is .None
+        let changed = command_commit(p.repo, .Some(end.clone()))?
+        assert snapshot_parts(p.repo, end, changed)?[0].text.contains("+change")
+        std.sys.write_text(child_path(p.repo.root, "b"), "added")?
+        assert clean_parent(p.repo) is .None
+        let _ = snapshot_git(p.repo, ["add", "b"])?
+        assert clean_parent(p.repo) is .None
+        let added = command_commit(p.repo, .None)?
+        assert snapshot_parts(p.repo, changed, added)?[0].status == "A"
+        std.sys.Fs.remove(a)?
+        assert clean_parent(p.repo) is .None
+        let deleted = command_commit(p.repo, .Some(added.clone()))?
+        assert snapshot_parts(p.repo, added, deleted)?[0].status == "D"
+        assert snapshot_git(p.repo, ["fsck", "--strict"])?.trim().is_empty()
+    }
+}
+
+test "retry only transient private staging errors" {
+    assert vanished_during_add("add", "fatal: unable to stat 'case1/adapter0.sh.new': No such file or directory")
+    assert vanished_during_add("add", "error: open(\"temp\"): No such file or directory\nfatal: adding files failed")
+    assert !vanished_during_add("commit", "fatal: unable to stat 'temp': No such file or directory")
+    assert !vanished_during_add("add", "fatal: unable to stat 'locked': Permission denied")
+    assert !vanished_during_add("add", "fatal: Unable to create 'index.lock': File exists")
+}
+
+test "command boundary ignores only artifacts excluded by the private Git repository" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        std.sys.write_text(child_path(p.repo.root, ".gitignore"), "target/\n*.pyc\ncache/*\n!cache/save.txt\n")?
+        std.sys.write_text(child_path(p.repo.root, "a"), "before")?
+        let base = snapshot_commit(p.repo, "base")?
+        for folder in ["target", "cache", "__pycache__"] {
+            std.sys.Fs.make_dir_all(child_path(p.repo.root, folder))?
+            std.sys.write_text(child_path(p.repo.root, "$folder/temp.pyc"), "ignored")?
+        }
+        let excludes = child_path(p.repo.dir, "info/exclude")
+        let current = std.sys.Fs.read_text(excludes)?
+        std.sys.write_text(excludes, "$current\nprivate.tmp\n")?
+        std.sys.write_text(child_path(p.repo.root, "private.tmp"), "ignored")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        let first = command_commit(p.repo, .None)?
+        assert command_commit(p.repo, .Some(first.clone()))? == first
+        std.sys.write_text(child_path(p.repo.root, "cache/save.txt"), "not ignored")?
+        assert clean_parent(p.repo) is .None
+        let saved = command_commit(p.repo, .Some(first.clone()))?
+        let parts = snapshot_parts(p.repo, first, saved)?
+        assert parts.len() == 1 && parts[0].path == "cache/save.txt"
+        std.sys.write_text(child_path(p.repo.root, "a"), "after!")?
+        assert clean_parent(p.repo) is .None
+    }
+}
+
+test "Git confirms clean CRLF checkouts without hiding real edits or untracked paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        let _ = snapshot_git(p.repo, ["config", "core.autocrlf", "true"])?
+        let a = child_path(p.repo.root, "a.txt")
+        std.sys.write_text(a, "line\r\n")?
+        let base = snapshot_commit(p.repo, "base")?
+        assert snapshot_git(p.repo, ["show", "HEAD:a.txt"])? == "line\n"
+        std.sys.write_text(a, "line\r\n")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        assert git_clean(p.repo)
+        std.sys.write_text(a, "edit\r\n")?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        std.sys.write_text(a, "line\r\n")?
+        std.sys.write_text(child_path(p.repo.root, "untracked"), "new")?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        let _ = snapshot_git(p.repo, ["add", "untracked"])?
+        assert !git_clean(p.repo) && clean_parent(p.repo) is .None
+        std.sys.write_text(child_path(p.repo.root, ".gitattributes"), "*.txt text eol=crlf\n")?
+        let attrs = snapshot_commit(p.repo, "attributes")?
+        assert command_commit(p.repo, .Some(attrs.clone()))? == attrs
+        std.sys.write_text(a, "edit\r\n")?
+        assert clean_parent(p.repo) is .None
+    }
+}
+
+test "over-budget private trees can reuse a clean boundary but not a stale one" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let p = undo_fixture()?
+        defer cleanup_fixture(p)
+        let lock = snapshot_lock(p.repo)?
+        defer release(move lock)
+        snapshot_init(p.repo)?
+        // A tracked file can grow past the untracked-file size limit.
+        let file = child_path(p.repo.root, "large")
+        std.sys.write_text(file, "small")?
+        let _ = snapshot_commit(p.repo, "small")?
+        {
+            let fd = std.sys.Fs.open(file, .ReadWriteCreateNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.truncate(fd, (32 << 20) + 1)?
+        }
+        let base = snapshot_commit(p.repo, "grown")?
+        assert clean_parent(p.repo) == .Some(git.Oid.parse(base)?)
+        assert command_commit(p.repo, .Some(base.clone()))? == base
+        std.sys.Fs.remove(file)?
+        assert clean_parent(p.repo) is .None
+    }
+}

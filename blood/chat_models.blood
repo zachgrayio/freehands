@@ -1,0 +1,62 @@
+/// ui/chat/mod.rs: let the current model and free-form entry work while
+/// /models is outstanding. Session changes invalidate even queued replies.
+namespace freehands
+
+priv linear struct ModelLookup {
+    priv id: u64
+    priv sid: str
+    priv endpoint: ApiEndpoint
+    priv mode: Mode
+    priv cancel: std.sync.Channel<()>
+    priv output: std.sync.Sink<TurnEvent>
+}
+
+priv fn release_lookup(move t: ModelLookup) {
+    let ModelLookup { cancel, output, .. } = move t
+    std.sync.Channel.release(move cancel)
+    std.sync.Sink.release(move output)
+}
+
+priv fn fetch_models(move t: ModelLookup) needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc,
+} {
+    defer release_lookup(move t)
+    let result = try discover_models(t.endpoint, t.mode, || t.cancel.is_closed())
+    let msg = TurnEvent.Models { id: t.id, sid: t.sid.clone(), result }
+    while !t.cancel.is_closed() {
+        match t.output.try_send(move msg) {
+            .Ok | .Err(.Closed { .. }) => return
+            .Err(.Full { item }) => { msg = move item; let _ = t.cancel.recv_timeout(10_000_000) }
+        }
+    }
+}
+
+priv fn cancel_discovery(mut e: Dispatcher) {
+    if move e.discovery.take() is .Some(job) {
+        e.discovery_id += 1
+        stop_task(move job)
+    }
+}
+
+priv fn discover_for_chat(mut e: Dispatcher, mut s: Chat) needs {
+    std.sys.Threads, rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc,
+} {
+    cancel_discovery(mut e)
+    let signal = std.sync.Channel.new<()>(1)
+    let stop = signal.sink()
+    let mode = e.ready.view_linear()[0].record.meta.mode
+    let t = ModelLookup { id: e.discovery_id, sid: s.sid.clone(), mode, endpoint: e.defaults.endpoint.clone(),
+        cancel: move signal, output: e.output.share() }
+    match std.sys.Thread.spawn(move t, std.sys.Thread.Options {}, fetch_models) {
+        .Ok(thread) => {
+            let job = ChatTask { stop: move stop, thread: move thread }
+            if move std.mem.replace(mut e.discovery, .Some(move job)) is .Some(old) { stop_task(move old) }
+        }
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            release_lookup(move arg)
+            std.sync.Sink.release(move stop)
+            feed_push(mut s.feed, "Cannot load models: discovery unavailable")
+        }
+    }
+}

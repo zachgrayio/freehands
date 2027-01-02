@@ -1,0 +1,408 @@
+/// src/peer/roster/gate/worker.rs. The owner alone operates on the
+/// roster and ports. A Windows listener task delivers only coalesced hints.
+/// Neither transport loans nor locks cross this boundary.
+namespace freehands.peer
+
+priv enum Request {
+    View
+    Fence(Option<std.Uuid>)
+    Writers(u64)
+    Publish(Update)
+    Observe(Policy)
+    Admit { seen: Observation, id: u64, paths: Paths }
+    Complete { id: u64, changed: Option<Paths> }
+}
+
+@derive(Show, Copy, Eq)
+pub enum Failure { Unavailable, Interrupted, Unsettled, Invalid, Disconnected, Storage, Register, Board(i32), Wake(i32), Bus(i32), Cleanup(i32) }
+
+priv enum Reply {
+    Done
+    Failed(Failure)
+    View(PeerView)
+    Observed { seen: Observation, view: PeerView }
+    Pending
+    Decision(Decision)
+    Writers(std.SharedRwHandle)
+}
+
+priv linear struct OwnerTask {
+    priv vars: Vec<(str, str)>
+    priv home: str
+    priv root: str
+    priv session: std.Uuid
+    priv poll: std.sys.Poller
+    priv requests: std.sync.Channel<Request>
+    priv replies: std.sync.Sink<Reply>
+    priv timeline: bool
+    priv watch: Option<std.sync.Sink<PeerView>>
+}
+
+/// The unique client is moved into the turn and back. The lane issues one
+/// synchronous request at a time. No other thread holds a sender.
+pub linear struct Client {
+    priv session: std.Uuid
+    priv wake: std.sys.Waker
+    priv requests: std.sync.Sink<Request>
+    priv replies: std.sync.Channel<Reply>
+    priv owner: std.sys.Thread<()>
+}
+
+priv fn dispatch(mut ep: Endpoint, r: Request) -> Reply needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads } fails { iceoryx2.Error, Invalid, WireError, std.sys.IoError } {
+    match r {
+        .View => {
+            drain(mut ep)?
+            .View(ep.view.clone())
+        }
+        .Fence(own) => {
+            // The editor may have departed during the last liveness scan.
+            // Recheck that inconclusive scan now, not on the next wake. A
+            // missing monitor, a writer or another revision still fails closed.
+            if ep.peer.uncertain && sweep(mut ep.peer)? != .Healthy { fail Invalid.Busy }
+            fence(ep.peer, own)?
+            .Done
+        }
+        .Writers(id) => {
+            if id == 0 || ep.peer.state.command != id { fail Invalid.Command }
+            match ep.writers {
+                .Some(.Unix(map)) => .Writers(map.handle())
+                .Some(.Windows { .. }) => .Writers(std.SharedRwHandle.empty())
+                .None => fail iceoryx2.Error.Layout
+            }
+        }
+        .Publish(change) => { update(mut ep, change)?; .Done }
+        .Observe(policy) => {
+            if !reconcile(mut ep.peer)? { return .Pending }
+            let seen = try { watermark(ep.peer, policy)? } catch { Invalid.Pending => return Reply.Pending, _ => ? }
+            drain(mut ep)?
+            .Observed { seen, view: ep.view.clone() }
+        }
+        .Admit { seen, id, paths } => {
+            if ep.peer.state.command != 0 { fail Invalid.Busy }
+            let tracked = id >> 56 == TRACKED >> 56
+            if tracked {
+                let group = new_writers(ep.peer.state.session, id)?
+                release_writers(std.mem.replace(mut ep.writers, .Some(move group)), 0)
+            }
+            errdefer { if ep.peer.state.command == 0 { release_writers(ep.writers.take(), id) } }
+            let result = try_claim(mut ep.peer, seen, id, paths)?
+            if result == .Clear || result == .Revalidated {
+                refresh_local(mut ep)
+                let _: Option<()> = try signal(ep.wake, ep.peer, CLAIMED)
+            } else { release_writers(ep.writers.take(), id) }
+            .Decision(result)
+        }
+        .Complete { id, changed } => {
+            try { finish_claim(mut ep.peer, id, changed)? } catch { iceoryx2.Error.Busy => return Reply.Pending, _ => ? }
+            release_writers(ep.writers.take(), id)
+            refresh_local(mut ep)
+            let _: Option<()> = try signal(ep.wake, ep.peer, RELEASED)
+            .Done
+        }
+    }
+}
+
+priv fn service_endpoint(mut ep: Endpoint, mut next: u64, relay: Option<PeerWait>) needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random,
+} fails { Invalid, iceoryx2.Error, WireError, std.sys.IoError } {
+    let hints = if relay is .Some(r) { take_hints(r) } else { poll_hints(ep.wake)? }
+    let now = std.sys.Clock.now()
+    let due = now >= next
+    if !due && !hints.changed && !hints.incoming { return }
+    let r = directory(ep.peer)?
+    let i = position(r, ep.peer.state.instance)?
+    let joining = r.members[i].membership == .Joining
+    let retry = false
+    if due || hints.changed || joining || ep.peer.readers.len_linear() + 1 != r.members.len() {
+        retry = !reconcile(mut ep.peer)?
+        if joining && !retry { let _: Option<()> = try signal(ep.wake, ep.peer, JOINED) }
+    }
+    let _: Option<()> = try drain(mut ep)
+    if due { next = now.saturating_add(2_000_000_000) }
+    if (hints.lifecycle || due) && (r.members.len() > 1 || ep.peer.uncertain) {
+        match sweep(mut ep.peer)? {
+            .Healthy => ()
+            .Retired => { let _: Option<()> = try signal(ep.wake, ep.peer, LEFT); retry = true }
+            .Retry | .Interrupted(_) => next = now.saturating_add(100_000_000)
+        }
+    }
+    if retry { next = now.saturating_add(20_000_000) }
+}
+
+priv fn start_endpoint(t: OwnerTask) -> Endpoint needs {
+    WriterSys, Iox, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random,
+} fails { Failure } {
+    let start = std.sys.Clock.now()
+    loop {
+        let ep = try { endpoint(t.home, t.root, t.session, t.vars)? } catch {
+            iceoryx2.Error.Create(1) => { retry_open(start, false) ?? fail Failure.Unsettled; continue }
+            iceoryx2.Error.Interrupted => fail Failure.Interrupted
+            iceoryx2.Error.Unavailable => fail Failure.Unavailable
+            // The three Iceoryx builders use unrelated numeric error enums.
+            iceoryx2.Error.Open(code) => fail Failure.Board(code)
+            iceoryx2.Error.Wake(code) => fail Failure.Wake(code)
+            iceoryx2.Error.Bus(code) => fail Failure.Bus(code)
+            iceoryx2.Error.Cleanup(code) => fail Failure.Cleanup(code)
+            std.sys.IoError { .. } => fail Failure.Storage
+            _ => fail Failure.Invalid
+        }
+        errdefer drop_endpoint(move ep)
+        register_endpoint(mut ep) ?? fail Failure.Register
+        return move ep
+    }
+}
+
+priv fn retire(mut ep: Endpoint) needs { Iox, WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now().saturating_add(2_000_000_000)
+    let id = ep.peer.state.command
+    // The caller has dropped all grants. A cancelled command has no reliable
+    // diff: wait for its writers, then invalidate the entire workspace.
+    if id != 0 && std.os.target() is .Windows && ep.writers is .Some(.Windows { session, .. }) {
+        let _ = WriterSys.terminate(session, 1)
+    }
+    while std.sys.Clock.now() < deadline {
+        if ep.peer.state.command != 0 {
+            if ep.writers is .Some(_) && !(quiet(id, ep.peer.state.session) ?? false) {
+                std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+                continue
+            }
+            try { finish_claim(mut ep.peer, id, .Some(workspace()))? } catch {
+                iceoryx2.Error.Busy => { std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 }); continue }
+                _ => return
+            }
+            release_writers(ep.writers.take(), id)
+        }
+        try { leave_endpoint(mut ep)?; return } catch {
+            iceoryx2.Error.Busy => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+            _ => return
+        }
+    }
+}
+
+priv fn drop_task(move t: OwnerTask) needs { std.sys.Poll } {
+    let OwnerTask { requests, replies, watch, poll, .. } = move t
+    let _ = try std.sys.Poll.close(mut poll)
+    if move watch is .Some(s) { s.close(); std.sync.Sink.release(move s) }
+    replies.close()
+    std.sync.Sink.release(move replies)
+    std.sync.Channel.release(move requests)
+}
+
+/// The descriptor is borrowed from the listener, which the owner outlives.
+/// On Windows an iceoryx PAL descriptor isn't a Blood socket table index.
+priv fn watch_peer(wake: Wake, mut poll: std.sys.Poller) -> bool needs { Iox, std.sys.Poll } {
+    if std.os.target() is .Windows { return false }
+    let fd = match wake {
+        .Darwin { socket, .. } => socket.borrow().raw_fd()
+        .Events { listener, .. } => {
+            listener.with_mutex(|mut rx| iceoryx2.descriptor(rx)) ?? return false
+        }
+    }
+    (try std.sys.Poll.register(mut poll,fd,std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))) is .Ok(_)
+}
+
+priv fn run_owner(move t: OwnerTask) needs { std.sys.Poll, Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random } {
+    defer drop_task(move t)
+    // Iceoryx changes umask while binding sockets. Isolate only this thread.
+    if std.os.linux() && (try WriterSys.unshare(0x200)) is .Err(_) { // CLONE_FS
+        let _ = t.replies.send(.Failed(.Unavailable))
+        return
+    }
+    let ep = try { start_endpoint(t)? } catch { e => { let _ = t.replies.send(.Failed(e)); return } }
+    defer drop_endpoint(move ep)
+    defer retire(mut ep)
+    // A stalled observer must not delay a reservation, release or reply.
+    // Start with the current value. A full channel coalesces further changes
+    // until the subscriber is ready to receive the latest one.
+    let shown = PeerView {}
+    let revision = 0u64
+    if t.watch is .Some(watch) {
+        shown = ep.view.clone()
+        let _ = watch.try_send(shown.clone())
+    }
+    let relay: Option<PeerWait> = if std.os.target() is .Windows { peer_wait(ep.wake,mut t.poll) } else { .None }
+    defer stop_peer_wait(move relay,ep.wake)
+    if t.replies.send(.Done) is .Err { return }
+    let next = 0u64
+    let events: Vec<std.sys.PollEvent> = []
+    let registered = watch_peer(ep.wake,mut t.poll)
+    loop {
+        if relay is .Some(r) && r.thread.is_finished() {
+            stop_peer_wait(relay.take(),ep.wake)
+            next = 0 // A listener failure needs a fresh authoritative scan.
+        }
+        let served: Option<()> = try service_endpoint(mut ep, mut next,relay)
+        if served is .None {
+            ep.peer.uncertain = true
+            next = std.sys.Clock.now().saturating_add(100_000_000)
+        }
+        if t.watch is .Some(watch) && (shown != ep.view || t.timeline && revision != ep.history.seq) {
+            let update = ep.view.clone()
+            if t.timeline && revision != ep.history.seq { update.archive = .Some(ep.history.clone()) }
+            if watch.try_send(move update) is .Ok(_) { shown = ep.view.clone(); revision = ep.history.seq }
+        }
+        // Senders publish to the queue *before* waking this poller. A
+        // concurrent send between try_recv and wait leaves a pending wake.
+        match t.requests.try_recv() {
+            .Err(.Closed) => break
+            .Err(.Empty) => {
+                let ns = next.saturating_sub(std.sys.Clock.now())
+                if !registered && relay is .None { ns = std.num.min(ns,50_000_000) }
+                if t.watch is .Some(_) && (shown != ep.view || t.timeline && revision != ep.history.seq) { ns = std.num.min(ns,20_000_000) }
+                if (try std.sys.Poll.wait(mut t.poll,mut events,.Some(ns))) is .Err(_) { registered = false }
+            }
+            .Ok(request) => {
+                let result = dispatch(mut ep, request) ?? Reply.Failed(.Invalid)
+                if t.replies.send(move result) is .Err { break }
+            }
+        }
+    }
+}
+
+pub fn disconnect(move client: Client) {
+    let Client { requests, replies, owner, wake, .. } = move client
+    requests.close()
+    wake.wake()
+    std.sys.Waker.release(move wake)
+    std.sync.Sink.release(move requests)
+    std.sync.Channel.release(move replies)
+    std.sys.Thread.join(move owner)
+}
+
+pub fn connect(home: str, root: str, session: std.Uuid, move watch: Option<std.sync.Sink<PeerView>> = .None, timeline: bool = false) -> Client needs {
+    std.sys.Poll, Iox, WriterSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { Failure } {
+    let poll = std.sys.Poll.open() ?? { if move watch is .Some(s) { std.sync.Sink.release(move s) }; fail Failure.Unavailable }
+    let wake = poll.waker(std.sys.Token { raw: 2 }) ?? {
+        let _ = try std.sys.Poll.close(mut poll)
+        if move watch is .Some(s) { std.sync.Sink.release(move s) }
+        fail Failure.Unavailable
+    }
+    let requests = std.sync.Channel.new<Request>(1)
+    let replies = std.sync.Channel.new<Reply>(1)
+    let sink = requests.sink()
+    let task = OwnerTask { poll: move poll, timeline, watch: move watch, vars: std.sys.Env.vars(), home: home.clone(), root: root.clone(), session, requests: move requests, replies: replies.sink() }
+    let owner = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_owner) {
+        .Ok(thread) => thread
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            std.sys.Waker.release(move wake)
+            drop_task(move arg)
+            std.sync.Sink.release(move sink)
+            std.sync.Channel.release(move replies)
+            fail Failure.Disconnected
+        }
+    }
+    let client = Client { wake: move wake, session, requests: move sink, replies: move replies, owner: move owner }
+    errdefer disconnect(move client)
+    match client.replies.recv() ?? fail Failure.Disconnected {
+        .Done => move client
+        .Failed(error) => fail error
+        _ => fail Failure.Invalid
+    }
+}
+
+priv fn exchange_request(c: Client, move request: Request) -> Reply fails { Failure } {
+    if c.requests.send(move request) is .Err { fail Failure.Disconnected }
+    c.wake.wake()
+    let reply = c.replies.recv() ?? fail Failure.Disconnected
+    if reply is .Failed(e) { fail e }
+    reply
+}
+
+pub fn exclusive(c: Client, own: Option<std.Uuid> = .None) fails { Failure } {
+    let _ = exchange_request(c, .Fence(own))?
+}
+
+pub fn view(c: Client) -> PeerView fails { Failure } {
+    if exchange_request(c, .View)? is .View(v) { return v.clone() }
+    fail Failure.Invalid
+}
+
+pub fn status(c: Client, title: str, phase: str, task: str, outbox: str, share: bool, excerpts: Vec<str>) fails { Failure } {
+    let info = Snapshot { title: title.clone(), phase: phase.clone(), task: task.clone(), outbox_md: .Some(outbox.clone()), share_transcript: share }
+    let _ = exchange_request(c, .Publish(.Status { info, excerpts: if share { excerpts.clone() } else { [] } }))?
+}
+
+pub fn say(c: Client, text: str) fails { Failure } {
+    if text.trim_view().is_empty() || text.len() > 1024 { fail Failure.Invalid }
+    let _ = exchange_request(c, .Publish(.Say { to: .None, text: text.clone() }))?
+}
+
+pub fn edited(c: Client, files: Vec<str>, before: str, after: str, summary: str) fails { Failure } {
+    let _ = exchange_request(c, .Publish(.Edited { files: files.clone(), before: before.clone(), after: after.clone(), summary: summary.clone() }))?
+}
+
+pub fn prepare(c: Client, fixed: bool = false) -> (Observation, PeerView) needs { std.sys.Clock } fails { Failure } {
+    let limit = if std.os.target() is .Windows { 15_000_000_000u64 } else { 2_000_000_000u64 }
+    let deadline = std.sys.Clock.now().saturating_add(limit)
+    loop {
+        match exchange_request(c, .Observe(if fixed { .Fixed } else { .Tool }))? {
+            .Observed { seen, view } => return (seen, view)
+            .Pending => {
+                if std.sys.Clock.now() >= deadline { fail Failure.Unsettled }
+                std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+            }
+            _ => fail Failure.Invalid
+        }
+    }
+}
+
+/// A tagged command requires a Unix writer map or pre-resume Windows jobs.
+pub fn command_id() -> u64 needs { std.sys.Random } fails { Failure } {
+    let id = std.Uuid.v4() ?? fail Failure.Invalid
+    let bits = id.lo & 0x00ff_ffff_ffff_ffff
+    TRACKED | bits
+}
+
+/// Only the owner holds the mapping or job open. Each inspection receives
+/// its own slot in the same grant, never the owner's request channel.
+@derive(Copy)
+pub struct Grant {
+    pub session: std.Uuid
+    pub command: u64
+    priv writers: std.SharedRwHandle
+}
+
+pub fn grant(c: Client, command: u64) -> Grant fails { Failure } {
+    let writers = if command == 0 { std.SharedRwHandle.empty() } else {
+        match exchange_request(c, .Writers(command))? {
+            .Writers(map) => map
+            _ => fail Failure.Invalid
+        }
+    }
+    Grant { session: c.session, command, writers }
+}
+
+/// The interpreter is already a session leader when it reports this PID.
+/// Publish it before writing an execute frame, including on reuse.
+pub fn attach(g: Grant, slot: u64, leader: u32) fails { Failure } {
+    if g.command == 0 { return }
+    if leader < 2 || slot >= 1024 { fail Failure.Invalid }
+    if std.os.target() is .Windows { return } // Assigned before ResumeThread.
+    let pin = g.writers.try_pin() ?? fail Failure.Disconnected
+    defer std.SharedRwPin.release(move pin)
+    let offset = 4 * slot
+    if pin.load_u32_le(offset) != 0 || !pin.store_u32_le(offset, leader) { fail Failure.Invalid }
+}
+
+pub fn alone(seen: Observation) -> bool { seen.others.is_empty() }
+
+pub fn claim(c: Client, seen: Observation, id: u64, paths: Paths) -> Decision fails { Failure } {
+    if exchange_request(c, .Admit { seen: seen.clone(), id, paths: paths.clone() })? is .Decision(result) { return result }
+    fail Failure.Invalid
+}
+
+pub fn settle_claim(c: Client, id: u64, changed: Option<Paths>) needs { std.sys.Clock } fails { Failure } {
+    if id == 0 && changed is .None { return }
+    let budget = if std.os.target() is .Windows { 15_000_000_000u64 } else { 2_000_000_000u64 }
+    let deadline = std.sys.Clock.now().saturating_add(budget)
+    loop {
+        if std.sys.Clock.now() >= deadline { fail Failure.Unsettled }
+        match exchange_request(c, .Complete { id, changed: changed.clone() })? {
+            .Done => return
+            .Pending => std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+            _ => fail Failure.Invalid
+        }
+    }
+}

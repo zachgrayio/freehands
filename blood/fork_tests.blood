@@ -1,0 +1,144 @@
+/// src/session/tests/fork.rs. Exercise actual OS locks, links and rename.
+namespace freehands
+
+priv fn fork_fixture(home: str) -> Recording needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    create_recording(home, NewSession { id: FIRST.clone(), cwd: home.clone(), model: "model" }, "Original")?
+}
+
+test "fork survives parent removal without inheriting spend or undo" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let child = {
+            let s = fork_fixture(home)?
+            defer close_recording(move s)
+            s.meta.code_mode = .Some("bash")
+            let prefix = begin_save(s, "Original")?
+            let folder = child_path(s.dir, "outputs")
+            let path = child_path(folder, "t001_c0.txt")
+            std.sys.write_text(path, "large output")?
+            let note = "[123 truncated; full output: $path]"
+            append_row(s, DisplayRow { role: "tool", ts: 1, text: "", tool: "bash", command: "ls", output: note.clone() })?
+            prefix.items[0] = message("user", "Original", [TEST_PNG.clone()])
+            prefix.items.push(std.json.Value.parse(r#"{"type":"function_call","call_id":"call"}"#)?)
+            prefix.items.push(tool_output("call", note))
+            let usage = UsageTotals { calls: 3, context: 900, cost: 2.5, input: 70, cached: 20, output: 50 }
+            finish_response(s, mut prefix, usage)?
+            std.sys.write_text(child_path(s.dir, "snapshots.json"), "private")?
+            std.sys.write_text(child_path(s.dir, "outbox.md"), "not shared")?
+            std.sys.write_text(child_path(folder, "diff-$SECOND.patch"), "[\"summary\",{\"private\":true}]\npatch")?
+            let m = fork_session(home, s.meta)?
+            assert m.id != FIRST && m.forked_from == .Some(FIRST) && m.title == "Original (fork)"
+            assert m.input == 0 && m.cached == 0 && m.output == 0 && m.calls == 0 && m.context == 900
+            assert m.cost == 0.0 && !m.cost_unknown && m.code_mode == .Some("bash")
+            let dir = child_path(child_path(home, "sessions"), m.id)
+            let saved = resume_prefix(dir)?
+            assert saved.items[0] == prefix.items[0] && field(saved.items[2], "output").contains(m.id)
+            assert !std.sys.Fs.exists(child_path(dir, "snapshots.json"))? && !std.sys.Fs.exists(child_path(dir, "outbox.md"))?
+            assert std.sys.Fs.read_text(child_path(child_path(dir, "outputs"), "diff-$SECOND.patch"))? == "[\"summary\",null]\npatch"
+            saved.items.push(message("user", "new"))
+            publish_history(dir, mut saved)?
+            assert resume_prefix(s.dir)?.items.len() == 3
+            dir
+        }
+        std.sys.Fs.remove_tree(child_path(child_path(home, "sessions"), FIRST))?
+        assert resume_prefix(child)?.items.len() == 4
+        assert std.sys.Fs.read_text(child_path(child_path(child, "outputs"), "t001_c0.txt"))? == "large output"
+        assert !std.sys.Fs.read_text(child_path(child, "journal.jsonl"))?.contains(FIRST)
+    }
+}
+
+test "fork during tool call uses prior turn, outputs and journal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let s = fork_fixture(home)?
+        defer close_recording(move s)
+        let prefix = begin_save(s, "complete")?
+        let folder = child_path(s.dir, "outputs")
+        std.sys.write_text(child_path(folder, "earlier"), "saved")?
+        let _ = {
+            let pin = pin_turn(s, UsageTotals {})?
+            defer unpin_turn(move pin)
+            std.sys.write_text(child_path(folder, "running"), "partial")?
+            append_row(s, DisplayRow { role: "user", ts: 1, text: "unfinished" })?
+            prefix.items.push(message("user", "unfinished"))
+            publish_history(s.dir, mut prefix)?
+            let call = std.json.Value.parse(r#"{"type":"function_call","call_id":"pending"}"#)?
+            stage_calls(s.dir, prefix, [call.clone()])?
+            let m = fork_session(home, s.meta)?
+            let dir = child_path(child_path(home, "sessions"), m.id)
+            assert resume_prefix(dir)?.items == [message("user", "complete")]
+            assert !std.sys.Fs.exists(child_path(dir, "pending.json"))?
+            assert std.sys.Fs.exists(child_path(child_path(dir, "outputs"), "earlier"))?
+            assert !std.sys.Fs.exists(child_path(child_path(dir, "outputs"), "running"))?
+            assert !std.sys.Fs.read_text(child_path(dir, "journal.jsonl"))?.contains("unfinished")
+            assert std.sys.Fs.exists(child_path(s.dir, "pending.json"))?
+            prefix.items.push(call)
+            prefix.items.push(tool_output("pending", "result"))
+            publish_history(s.dir, mut prefix)?
+        }
+        assert active_boundary(s.dir)? is .None
+        let child = fork_session(home, s.meta)?
+        assert resume_prefix(child_path(child_path(home, "sessions"), child.id))?.items == prefix.items
+    }
+}
+
+test "API fork branches only from clean response and ignores abandoned leases" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let s = fork_fixture(home)?
+        defer close_recording(move s)
+        s.meta.mode = .Api
+        s.meta.clean = .Some("clean")
+        s.meta.clean_context = .Some(123)
+        save_meta(s, UsageTotals { context: 123 })?
+        let pin = pin_turn(s, UsageTotals { context: 123 })?
+        let PinnedTurn { lease, .. } = move pin
+        defer release(move lease)
+        s.meta.clean = .Some("later")
+        s.meta.clean_context = .Some(456)
+        save_meta(s, UsageTotals { context: 456 })?
+        let child = fork_session(home, s.meta)?
+        assert child.clean == .Some("clean") && child.context == 123
+        std.sys.Fs.lock(lease, .Unlock)?
+        assert active_boundary(s.dir)? is .None
+        assert fork_session(home, s.meta)?.clean == .Some("later")
+    }
+}
+
+test "invalid history does not publish even a staged child" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let s = fork_fixture(home)?
+        defer close_recording(move s)
+        let _ = begin_save(s, "original")?
+        std.sys.write_text(child_path(s.dir, "journal.jsonl"), "{partial")?
+        assert (try fork_session(home, s.meta)) is .Err(_)
+        assert std.sys.Fs.list(child_path(home, "sessions"))?.len() == 1
+    }
+}
+
+test "first-turn fork opens without manufacturing history and recreates missing outputs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Random.Live, std.sys.Clock.Live, rustls.Native, std.sys.SystemProcess, std.sys.Poll.Live, std.sys.Net.Live } {
+        let home = std.os.temp_dir(std.sys.temp_dir(), "fork")?
+        defer { let _ = try std.sys.Fs.remove_tree(home) }
+        let s = fork_fixture(home)?
+        defer close_recording(move s)
+        save_meta(s, UsageTotals {})?
+        let pin = pin_turn(s, UsageTotals {})?
+        defer unpin_turn(move pin)
+        let _ = begin_save(s, "in progress")?
+        let child = fork_session(home, s.meta)?
+        let dir = child_path(child_path(home, "sessions"), child.id)
+        for name in ["last_good.json", "transcript.json", "pending.json"] { assert !std.sys.Fs.exists(child_path(dir, name))? }
+        std.sys.Fs.remove_tree(child_path(dir, "outputs"))?
+        let lane = reopen(home, child.id, home, "", std.json.object().finish())?
+        defer release_lane(move lane)
+        assert lane.prefix.items.is_empty()
+        let next = pin_turn(lane.record, UsageTotals {})?
+        unpin_turn(move next)
+    }
+}

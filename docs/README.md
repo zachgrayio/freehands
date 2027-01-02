@@ -9,12 +9,13 @@ Start with [Getting started](getting-started.md) to install Freehands, sign in a
 - [Working context](getting-started.md#shared-context): review and remove items from the model's next request without changing chat history. See [model settings](models.md) for reasoning effort and context budgets.
 - [Peering](peering.md): coordinate overlapping edits in one checkout and understand how Freehands detects stale writes.
 - [Claude via CLIProxyAPI](cliproxyapi-setup.md): use Claude models with an Anthropic API key.
-- [Desktop](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
+- [Blood desktop](../blood/README.md), [Rust reference](../gui/README.md) and [ACP editors](acp.md): open sessions outside the terminal.
 
 ## Extend and evaluate Freehands
 
 - [Pluggable code mode protocol](code-mode-protocol.md): architecture, wire protocol v1, registering a third-party worker, and [protocol benchmarks](code-mode-protocol.md#protocol-benchmarks) (see [code_modes/](../code_modes/README.md) for the bundled providers and [Optional code modes & mise](optional-code-modes-mise.md) for installing optional or third-party providers).
 - [Bazel builds and tests](../bazel/README.md) and [development workflow](getting-started.md#development). See the [UI source map](../src/bin/freehands/ui/README.md) for frontend code and the [Buildkite guide](../.buildkite/README.md) for maintainer CI.
+- [Rust and Blood host measurements](../evals/host-benchmarks.md): compare cold Bazel builds, executable sizes, terminal readiness, CPU and memory with the same local fixtures.
 - [Benchmark results](benchmarks.md): compare coding modes with Codex, [SQL on DABstep](benchmarks.md#dabstep), and [peering on vs off](benchmarks.md#peering-on-vs-off).
 - [Notebook reuse](what-the-model-doin.md): model-defined helpers and retained results across benchmark cells.
 - [Harbor](../evals/README.md) and [PeerBench](../evals/peerbench/README.md): reproduce the analyses, run offline checks or plan live trials.

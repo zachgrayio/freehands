@@ -1,0 +1,109 @@
+/// src/session/undo/migration.rs::seed and preserve_evidence. Import only
+/// session-referenced private commits; project history stays in the project.
+namespace freehands
+
+priv fn add_root(mut roots: std.Set<git.Oid>, hex: str) fails { std.sys.IoError } {
+    let id = git.Oid.try_from_hex(hex) ?? fail provider_error("Invalid snapshot ID")
+    let _ = roots.insert(id)
+}
+
+priv fn migration_roots(dir: str, rows: Vec<PeerCheckpoint>) -> Vec<git.Oid> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let roots = std.Set.new<git.Oid>()
+    for row in rows {
+        add_root(mut roots, row.commit)?
+        if row.end is .Some(end) { add_root(mut roots, end)? }
+        if row.evidence is .Some(ev) {
+            if ev.git_base is .Some(id) { add_root(mut roots, id)? }
+            for i in ev.intervals { add_root(mut roots, i.before)?; add_root(mut roots, i.after)? }
+        }
+    }
+    // Mixed Git disclosures and intermediate pulls may name overlay commits
+    // other than the final restore base. Preserve them for read-only replay.
+    let updates: Vec<GitUpdate> = []
+    replay(dir, |entry, _| {
+        if entry.role == "git_update" && (try std.json.decode<GitUpdate>(entry.text)).ok() is .Some(update) {
+            updates.push(update)
+        }
+        true
+    })?
+    for update in updates { add_root(mut roots, update.before)?; add_root(mut roots, update.after)? }
+    let output = child_path(dir, "outputs")
+    if std.sys.Fs.exists(output)? {
+        if std.sys.Fs.lstat(output)?.kind != .Dir { fail provider_error("Invalid outputs directory") }
+        for file in std.sys.Fs.list(output)? {
+            if !file.name.starts_with("diff-") || !file.name.ends_with(".patch") { continue }
+            let path = child_path(output, file.name)
+            if std.sys.Fs.lstat(path)?.kind != .File { continue }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 64 << 20)?
+            if bytes.is_empty() || bytes.view_of()[0] != 91 { continue }
+            let end = std.bytes.find_byte(bytes.view_of(), 0, bytes.len(), 10)
+            if end > 32 << 20 { fail provider_error("Oversized patch header") }
+            let header = std.json.Value.parse_bytes(bytes.view_of()[0..end]) ?? fail provider_error("Invalid patch header")
+            if !header.is_array() || header.len() != 2 || !((header.at(0) ?? .Null) is .Str { .. }) { fail provider_error("Invalid patch header") }
+            let actions = header.at(1) ?? fail provider_error("Missing patch references")
+            if actions.is_null() { continue }
+            let map = std.json.decode<Map<str, Restore>>(std.json.encode(actions)) ?? fail provider_error("Invalid patch references")
+            for (_, item) in map.entries() {
+                add_root(mut roots, item.turn)?
+                add_root(mut roots, item.before)?
+                add_root(mut roots, item.after)?
+            }
+        }
+    }
+    roots.items()
+}
+
+priv fn seed_worktree(from: Snapshots, to: Snapshots, dir: str, history: Vec<PeerCheckpoint>) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock,
+} fails { std.sys.IoError } {
+    if from.dir == to.dir { fail provider_error("Cannot move a legacy session-specific snapshot repository") }
+    let lock = snapshot_lock(to)?
+    defer release(move lock)
+    snapshot_init(to)?
+    let _ = snapshot_commit(to, "worktree handoff")?
+    let roots = migration_roots(dir, history)?
+    if roots.is_empty() { return }
+    let format = roots[0].format()
+    let source = git.object.Store.open_dir(child_path(from.dir, "objects"), format) ?? fail provider_error("Missing source history")
+    let dest = git.object.Store.open_dir(child_path(to.dir, "objects"), format) ?? fail provider_error("Missing destination history")
+    dest.import_graph(mut source, roots) ?? fail provider_error("Snapshot object transfer failed")
+    for id in roots {
+        let _ = dest.read_commit(id) ?? fail provider_error("Invalid snapshot commit")
+        let hex = id.to_hex()
+        let _ = snapshot_git(to, ["update-ref", "refs/freehand/import/$hex", hex])?
+    }
+}
+
+priv fn handoff(mut lane: Lane, from: Snapshots, dest: str, returning: Option<str>) -> Snapshots needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let dir = std.os.physical_path(lane.record.dir) ?? fail provider_error("Missing session")
+    let to = workspace_snapshots(dest, dir, std.sys.Env.vars()) ?? fail provider_error("Snapshots unavailable in destination")
+    let history = session_history(dir)?
+    seed_worktree(from, to, dir, history)?
+    if !history.is_empty() {
+        for i in 0..history.len() { history[i].label = "" }
+        let archive = child_path(child_path(from.dir, "departures"), lane.record.meta.id)
+        std.sys.Fs.make_dir_all(archive)?
+        std.sys.Fs.write_atomic(child_path(archive, "snapshots.json"), std.json.encode(history))?
+    }
+    // The metadata rename is the commit point. The lock and open journal
+    // must survive the move, including a resumed session's extension fields.
+    let old = lane.record.meta.clone()
+    if old.cwd != from.root && (std.os.physical_path(old.cwd) ?? "") != from.root { fail provider_error("Workspace changed") }
+    if returning is .Some(branch) && old.title.is_empty() && lane.usage.calls == 0 && std.sys.Fs.stat_fd(lane.record.journal)?.len == 0 {
+        lane.record.meta.title = branch.clone()
+    }
+    lane.record.meta.cwd = dest.clone()
+    errdefer { lane.record.meta = old }
+    save_meta(lane.record, lane.usage, .Some(old.cwd.clone()))?
+    let fresh = notebooks()
+    fresh.notes = lane.books.notes.clone()
+    close_books(std.mem.replace(mut lane.books, move fresh))
+    if move lane.socket.take() is .Some(socket) { abort_socket(move socket) }
+    if move lane.pool.take() is .Some(pool) { release_pool(move pool) }
+    lane.socket_state = SocketState {}
+    close_peer(std.mem.replace(mut lane.peering, Peering {}))
+    if move lane.notices.take() is .Some(watch) { std.sys.Thread.join(move watch) }
+    to
+}

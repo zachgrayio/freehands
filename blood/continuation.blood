@@ -1,0 +1,61 @@
+/// src/agent/transport/continuation.rs. Only the socket owns a SELF parent.
+/// The corresponding prefix stays complete on disk. An edit advances edits
+/// even when the new history has the same length as the accepted history.
+namespace freehands
+
+priv struct Parent {
+    priv signature: [u8; 32]
+    priv edits: u64
+    priv through: u64
+    priv id: str
+}
+
+priv fn request_signature(meta: Meta, prompt: str, instructions: str, tools: Vec<std.json.Value>) -> [u8; 32] {
+    let header: Vec<str> = [meta.model.clone(), meta.effort.clone(), prompt.clone(), instructions.clone()]
+    let fields = std.json.encode(header)
+    fields.push(std.json.encode(tools))
+    std.crypto.sha256(fields)
+}
+
+priv fn select_parent(mut socket: SocketState, signature: [u8; 32], prefix: SavedPrefix, enabled: bool) -> (str, u64) {
+    // Each submission consumes the parent, even on rejection or interruption.
+    if socket.parent.take() is .Some(p) && enabled && p.signature == signature &&
+        p.edits == prefix.edits && p.through < prefix.items.len() {
+        return (move p.id, p.through)
+    }
+    ("", 0)
+}
+
+priv fn reproducible(response: std.json.Value, route: Route) -> bool {
+    let output = response.get_view("output") ?? return false
+    if !output.is_array() { return false }
+    for i in 0..output.len() {
+        let item = output.at_view(i) ?? return false
+        match field(item, "type") {
+            "message" => {
+                let parts = item.get_view("content") ?? return false
+                if field(item, "role") != "assistant" || !parts.is_array() { return false }
+            }
+            "function_call" => {
+                let name = field(item, "name")
+                let args = item.get_view("arguments") ?? return false
+                if args.as_str_view() is .None { return false }
+                let found = false
+                for mode in route.modes { if mode.name == name { found = true; break } }
+                if !found { return false }
+            }
+            "reasoning" => { if field(item, "encrypted_content").is_empty() { return false } }
+            _ => return false
+        }
+    }
+    true
+}
+
+priv fn parent_miss(event: std.json.Value) -> bool {
+    if field(event, "type") != "error" || count(event, "status") != .Some(400) { return false }
+    if event.get_view("response_id") is .Some(_) || event.get_view("response") is .Some(_) { return false }
+    let error = event.get_view("error") ?? return false
+    if field(error, "code") != "previous_response_not_found" { return false }
+    if error.get_view("param") is .Some(param) { return param.as_str() == .Some("previous_response_id") }
+    true
+}

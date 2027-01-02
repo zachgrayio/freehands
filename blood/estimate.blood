@@ -1,0 +1,113 @@
+/// src/session/compaction/estimate.rs. Hash all fields but estimate only
+/// visible content. An edited signature still invalidates a measurement.
+namespace freehands
+
+@derive(std.Json)
+priv struct MeasuredInput {
+    priv count: u64
+    priv tokens: u64
+    priv prefix: Vec<u8>
+    priv request: Vec<u8>
+}
+
+priv struct LocalContext {
+    priv overhead: u64
+    priv request: Vec<u8>
+}
+
+priv fn content_chars(v: std.json.Value) -> u64 {
+    let n = 0u64
+    match v {
+        .Str { value } => return value.char_count()
+        .List { items } => { for i in 0..items.len() { n += content_chars(items[i]) } }
+        .Object { keys, values } => {
+            match field(v, "type") { "image" | "input_image" | "image_url" => return 4800, _ => () }
+            for i in 0..keys.len() {
+                match keys[i] {
+                    "id" | "signature" | "encrypted_content" | "thought_signature" => ()
+                    _ => n += content_chars(values[i])
+                }
+            }
+        }
+        _ => ()
+    }
+    n
+}
+
+priv fn quarters(n: u64) -> u64 { (n + 3) / 4 }
+
+priv fn estimated_tokens(items: Vec<std.json.Value>, start: u64 = 0) -> u64 {
+    let n = 0u64
+    for i in start..items.len() { n += content_chars(items[i]) }
+    quarters(n)
+}
+
+/// JSON with sorted object keys and spaces after commas and colons. Stream
+/// directly into the digest instead of serializing a second transcript.
+priv fn hash_value(mut h: std.crypto.Sha256, v: std.json.Value) {
+    match v {
+        .List { items } => {
+            h.update("[")
+            for i in 0..items.len() {
+                if i != 0 { h.update(", ") }
+                hash_value(mut h, items[i])
+            }
+            h.update("]")
+        }
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by(|a,b| keys[a].cmp(keys[b]))
+            h.update("{")
+            for j in 0..order.len() {
+                if j != 0 { h.update(", ") }
+                let i = order[j]
+                h.update(std.json.encode(keys[i]))
+                h.update(": ")
+                hash_value(mut h, values[i])
+            }
+            h.update("}")
+        }
+        _ => h.update(std.json.encode(v))
+    }
+}
+
+priv fn prefix_digest(items: Vec<std.json.Value>, through: u64) -> Vec<u8> {
+    let h = std.crypto.Sha256.new()
+    h.update("[")
+    for i in 0..through {
+        if i != 0 { h.update(", ") }
+        hash_value(mut h, items[i])
+    }
+    h.update("]")
+    let digest = h.finish()
+    digest[0..32].to_vec()
+}
+
+priv fn local_context(model: str, prompt: str, runner: str, tools: Vec<std.json.Value>) -> LocalContext {
+    let fields: Vec<str> = [model.clone(), "openai-responses", prompt.clone(), runner.clone()]
+    let h = std.crypto.Sha256.new()
+    h.update(std.json.encode(fields))
+    let values = std.buf.new<std.json.Value>()
+    for tool in tools { values.push(tool.clone()) }
+    let schema = std.json.Value.List { items: move values }
+    let overhead = quarters(prompt.char_count()) + quarters(content_chars(schema))
+    if !runner.is_empty() { overhead += quarters(content_chars(message("developer", runner))) }
+    let digest = prefix_digest([move schema], 1)
+    h.update(digest[0..digest.len()])
+    let request = h.finish()
+    LocalContext { overhead, request: request[0..32].to_vec() }
+}
+
+priv fn measured_input(c: LocalContext, items: Vec<std.json.Value>, tokens: u64) -> Option<MeasuredInput> {
+    if tokens == 0 { return .None }
+    .Some(MeasuredInput { count: items.len(), tokens, request: c.request.clone(), prefix: prefix_digest(items, items.len()) })
+}
+
+priv fn context_size(c: LocalContext, items: Vec<std.json.Value>, usage: Option<MeasuredInput>) -> u64 {
+    if usage is .Some(u) && u.tokens > 0 && u.request == c.request && u.count <= items.len() &&
+        u.prefix == prefix_digest(items, u.count) {
+        return u.tokens.saturating_add(estimated_tokens(items, u.count))
+    }
+    c.overhead + estimated_tokens(items)
+}

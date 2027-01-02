@@ -1,0 +1,183 @@
+/// src/workspace/delete.rs and session/discovery.rs::TrashBatch. A dialog
+/// grants permission for one directory identity and one set of histories,
+/// not for whatever happens to match the current browser filter later.
+namespace freehands
+
+priv struct Cleanup {
+    priv root: str
+    priv rows: Map<str,str> = Map.new()
+    priv folder: bool
+    priv linked: Option<str> = .None
+    priv reviewed: Option<EmptyCheckout> = .None
+    priv choice: Confirmation = Confirmation {}
+}
+
+priv fn in_cleanup(p: Cleanup, path: str) -> bool {
+    if p.folder { under_root(p.root, path) } else { path == p.root }
+}
+
+priv fn check_deletion(home: str, root: str) -> Option<str> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let profile = std.os.physical_path(home) ?? fail provider_error("Cannot verify Freehands data folder")
+    let parent = std.path.parent_in(std.path.host_flavor(), root) ?? fail provider_error("Cannot delete a root")
+    if parent == root || std.sys.Fs.lstat(root)?.kind != .Dir || (std.os.physical_path(root) ?? "") != root {
+        fail provider_error("Choose a real folder, not a root, link or redirected path")
+    }
+    let managed = (std.path.parent_in(std.path.host_flavor(), parent) ?? "") == child_path(profile, "worktrees")
+    if under_root(root, profile) || under_root(profile, root) && !managed { fail provider_error("Cannot delete Freehands data folders") }
+    let launch = std.os.physical_path(".") ?? fail provider_error("Cannot verify launch folder")
+    if under_root(root, launch) { fail provider_error("Launch Freehands outside this folder before deleting it") }
+    let env = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    if std.sys.Env.var_non_empty(env) is .Some(user) {
+        let path = std.os.physical_path(user) ?? fail provider_error("Cannot verify home directory")
+        if under_root(root, path) { fail provider_error("Cannot delete your home directory or its parents") }
+    }
+    for part in root.replace("\\", "/").split("/") {
+        if part.lower() == ".git" { fail provider_error("Cannot delete Git administrative directories") }
+    }
+    if std.sys.Fs.exists(child_path(root, ".git"))? {
+        let layout = checkout_layout(root)?
+        if layout.current != root { fail provider_error("Git checkout changed") }
+        let repo = git_checkout(root)?
+        if layout.main != root {
+            verify_checkout(layout.main, root)?
+            if worktree_dirty(repo)? { fail provider_error("Commit or move worktree changes before removing it") }
+            return .Some(layout.main.clone())
+        }
+        let registrations = child_path(repo.common_dir, "worktrees")
+        if std.sys.Fs.exists(registrations)? && !std.sys.Fs.list(registrations)?.is_empty() {
+            fail provider_error("Remove linked worktrees before deleting the main checkout")
+        }
+    }
+    .None
+}
+
+priv fn verify_pinned(fd: std.os.Fd, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = std.sys.Fs.stat_fd(fd)?.file_id() ?? fail provider_error("Directory identity not available")
+    let current = std.sys.Fs.lstat(root)?
+    if current.kind != .Dir || current.file_id() != .Some(id) { fail provider_error("Folder changed; confirm again") }
+}
+
+priv fn close_pin(move pin: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if move pin is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+}
+
+priv fn plan_cleanup(mut e: Dispatcher, s: Chat, root: str, folder: bool) -> Cleanup needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    inspect_cleanup(e.defaults.home, mut e.deletion, root, folder, s.sid, s.cwd)?
+}
+
+priv fn inspect_cleanup(home: str, mut deletion: Option<std.os.Fd>, root: str, folder: bool, sid: str, cwd: str) -> Cleanup needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    if !absolute_dir(root) || terminal.sanitize(root) != root || single(root) != root { fail provider_error("Cannot safely display this path for confirmation") }
+    let p = Cleanup { root: root.clone(), folder }
+    for m in inventory(home, .None)? {
+        if in_cleanup(p, m.cwd) { p.rows.put(m.id.clone(), m.cwd.clone()) }
+    }
+    if !sid.is_empty() && (in_cleanup(p, cwd) || p.rows.get_cloned_str(sid) is .Some(_)) {
+        fail provider_error("Switch out of this workspace before deleting it")
+    }
+    if !folder && p.rows.len() == 0 { fail provider_error("No sessions in this folder") }
+    if folder {
+        let dir = std.os.DirFd.open_dir_nofollow(root) ?? fail provider_error("Cannot open workspace folder")
+        let pin = std.os.from_raw(std.os.DirFd.into_raw(move dir))
+        errdefer std.sys.Fs.close_quiet(move pin)
+        p.linked = check_deletion(home, root)?
+        verify_pinned(pin, root)?
+        close_pin(std.mem.replace(mut deletion, .Some(move pin)))
+    }
+    p
+}
+
+priv fn clear_workspace_trust(home: str, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = acquire(child_path(home, "config.lock"), .Exclusive)?
+    defer release(move lock)
+    let cfg = config(home)?
+    if cfg.get_view("projects") is .Some(projects) && projects is .Object { keys, values } {
+        let kept = std.json.object()
+        for i in 0..keys.len() { if !under_root(root, keys[i]) { kept.push(keys[i], values[i]) } }
+        let next = replace_key(cfg, "projects", .Some(kept.finish()))
+        std.sys.Fs.write_atomic(child_path(home, "config.json"), std.json.encode_pretty(next))?
+    }
+}
+
+priv linear struct TrashBatch {
+    priv locks: Vec<std.os.Fd> = []
+    priv paths: Vec<(str,str)> = []
+}
+
+priv fn release_batch(move batch: TrashBatch) needs { std.sys.Fs } {
+    let TrashBatch { locks, .. } = move batch
+    for lock in move locks { release(move lock) }
+}
+
+priv fn claim_batch(home: str, p: Cleanup) -> TrashBatch needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let batch = TrashBatch {}
+    errdefer release_batch(move batch)
+    let root = child_path(home, "sessions")
+    let trash = child_path(home, "trash")
+    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .Shared)?) } else { .None }
+    defer { if move gate is .Some(fd) { release(move fd) } }
+    for row in inventory(home, .None)? {
+        if !in_cleanup(p, row.cwd) { continue }
+        if p.rows.get_cloned_str(row.id) != .Some(row.cwd.clone()) { fail provider_error("Sessions changed; confirm again") }
+        batch.locks.push_linear(claim(root, row)?)
+        if batch.paths.is_empty() {
+            std.sys.Fs.make_dir_all(trash)?
+            if std.sys.Fs.lstat(trash)?.kind != .Dir { fail provider_error("Invalid session trash folder") }
+        }
+        let dest = child_path(trash, row.id)
+        if std.sys.Fs.exists(dest)? { dest.push("-${(std.Uuid.v4() ?? fail provider_error("Trash UUID")).text()}") }
+        batch.paths.push((child_path(root, row.id), dest))
+    }
+    move batch
+}
+
+priv fn trash_batch(home: str, move batch: TrashBatch) needs { std.sys.Fs } fails { std.sys.IoError } {
+    defer release_batch(move batch)
+    let gate: Option<std.os.Fd> = if std.os.target() is .Windows { .Some(acquire(child_path(home, "sessions.lock"), .Exclusive)?) } else { .None }
+    defer { if move gate is .Some(fd) { release(move fd) } }
+    for i in 0..batch.paths.len() {
+        let j = batch.paths.len() - 1 - i
+        if std.os.target() is .Windows { release(batch.locks.pop_linear() ?? fail provider_error("Missing session lock")) }
+        let (dir, dest) = batch.paths[j]
+        std.sys.Fs.rename(dir, dest)?
+    }
+}
+
+priv fn execute_cleanup(home: str, p: Cleanup, move pin: Option<std.os.Fd>) needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env, std.os.Libc,
+} fails { std.sys.IoError } {
+    defer close_pin(move pin)
+    if !p.folder { trash_batch(home, claim_batch(home, p)?)?; return }
+    let leases = freehands.peer.acquire_leases(home, [p.root.clone()])?
+    {
+        errdefer { let _ = try freehands.peer.release_leases(move leases) }
+        freehands.peer.fence_root(leases, p.root) ?? fail provider_error("Workspace in use by Freehands")
+        if !active_under(home, p.root, inventory(home, .None)?).is_empty() { fail provider_error("End sessions in other windows first") }
+        let batch = claim_batch(home, p)?
+        {
+            errdefer release_batch(move batch)
+            if check_deletion(home, p.root)? != p.linked { fail provider_error("Folder changed; confirm again") }
+            if p.reviewed is .Some(c) && (p.linked != .Some(c.main.clone()) || !p.rows.is_empty() || inspect_empty(home, p.root)? != c) {
+                fail provider_error("Worktree changed; confirm again")
+            }
+            if pin is .Some(fd) { verify_pinned(fd, p.root)? } else { fail provider_error("Missing directory identity") }
+            // A trust update must not fail after irreversible deletion.
+            // If deletion subsequently fails, the surviving folder is untrusted.
+            clear_workspace_trust(home, p.root)?
+            if pin is .Some(fd) { verify_pinned(fd, p.root)? }
+            close_pin(pin.take())
+            if p.linked is .Some(main) {
+                let runner = ProjectGit { writers: freehands.peer.grants(leases) ?? fail provider_error("Missing worktree reservation") }
+                remove_checkout(mut runner, home, main, p.root, false)?
+            } else { std.sys.Fs.remove_tree(p.root)? }
+            if std.sys.Fs.exists(p.root)? { fail provider_error("Folder still exists; histories were kept") }
+        }
+        trash_batch(home, move batch)?
+    }
+    freehands.peer.release_leases(move leases) ?? fail provider_error("Releasing folder reservation")
+}

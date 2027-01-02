@@ -1,0 +1,170 @@
+/// src/bin/freehands/ui/chat/feed/links.rs and prompt/mentions.rs. Build
+/// exact and unique basename maps just once per checkout directory scan.
+namespace freehands
+
+priv struct ProjectLinks {
+    priv prefix: str = ""
+    // The completion list owns the original spelling. Index it rather than
+    // keeping another two copies of each path. Zero means ambiguous.
+    priv files: Vec<Candidate> = []
+    priv paths: Map<str,u64> = Map.new()
+    priv names: Map<str,u64> = Map.new()
+}
+
+priv fn link_key(path: str) -> str {
+    let normal = normalized_link(path.replace("\\", "/"), std.os.target() is .Windows)
+    if std.os.target() is .Windows { std.text.ascii_lower_str(normal) } else { normal }
+}
+
+priv fn index_links(mut f: ChatFeed, cwd: str, move files: Vec<Candidate>, trusted: bool) {
+    let idx = ProjectLinks {}
+    if trusted {
+        let root = link_key(cwd)
+        idx.prefix = if root.ends_with("/") { root } else { "$root/" }
+        for i in 0..files.len() {
+            let file = files[i]
+            let key = link_key(file.path)
+            let base = if (try key.rfind("/")).ok() is .Some(i) { key[i+1..key.len()].clone() } else { key.clone() }
+            let unique = if idx.names.lookup_str(base) is .Some(_) { 0u64 } else { i+1 }
+            idx.names.put(base, unique)
+            idx.paths.put(key, i)
+        }
+    }
+    idx.files = move files
+    f.project = move idx
+    f.reflow = true
+    f.dirty_messages.clear()
+    for i in 0..f.lines.len() {
+        if f.lines[i] is .Answer { .. } || f.lines[i] is .Prompt { .. } || f.lines[i] is .Text { .. } { f.dirty_messages.push(i) }
+    }
+}
+
+priv fn indexed_file(idx: ProjectLinks, text: str, explicit: bool, exact: bool) -> Option<str> {
+    if text.is_empty() || idx.prefix.is_empty() { return .None }
+    let key = link_key(text)
+    if !key.contains("/") {
+        let entry = idx.names.get_cloned_str(key) ?? return .None
+        if entry == 0 { return .None }
+        let path = idx.files[entry-1].path
+        if !explicit && !key.contains(".") {
+            if !exact || path != text && !path.ends_with("/$text") { return .None }
+        }
+        return .Some(path.clone())
+    }
+    let at = if key.starts_with(idx.prefix) { idx.prefix.len() } else { 0u64 }
+    while at+2 <= key.len() && key.byte(at) == '.' && key.byte(at+1) == '/' { at += 2 }
+    let i = idx.paths.get_cloned_str(key[at..key.len()]) ?? return .None
+    .Some(idx.files[i].path.clone())
+}
+
+priv fn link_boundary(b: u8) -> bool {
+    match b {
+        '"' | 39 | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '=' | '|' => true
+        _ => std.text.is_ascii_space(b)
+    }
+}
+
+/// URL punctuation is not a path boundary. Keep balanced parentheses,
+/// IPv6 brackets, ports, query parameters and line fragments intact.
+priv fn web_token_end(raw: str) -> u64 {
+    let end = 0u64
+    let round = 0u64
+    let square = 0u64
+    while end < raw.len() {
+        let c = raw.byte(end)
+        if std.text.is_ascii_space(c) || c == '"' || c == 39 || c == '`' || c == '<' || c == '>' || c == '|' { break }
+        if c == '(' { round += 1 }
+        if c == '[' { square += 1 }
+        if c == ')' { if round == 0 { break }; round -= 1 }
+        if c == ']' { if square == 0 { break }; square -= 1 }
+        end += 1
+    }
+    while end > 0 {
+        match raw.byte(end-1) { '.' | ':' | ',' | ';' | '!' | '?' => end -= 1, _ => break }
+    }
+    end
+}
+
+priv fn file_token_end(raw: str) -> u64 {
+    let end = raw.len()
+    while end > 0 {
+        match raw.byte(end-1) { '.' | ':' | '!' | '?' => end -= 1, _ => break }
+    }
+    for _ in 0..2 {
+        let pos = raw[0..end].rfind(":") ?? break
+        let _ = std.num.parse_u64(raw[pos+1..end]) ?? break
+        end = pos
+    }
+    if (try raw[0..end].rfind("#L")).ok() is .Some(i) {
+        let line: Option<u64> = try std.num.parse_u64(raw[i+2..end])
+        if line is .Some(_) { end = i }
+    }
+    end
+}
+
+/// Split only the ink, never the underlying message. Explicit destinations
+/// win even if the label names another file. Fenced code is inert.
+priv fn mark_files(mut b: Body, idx: ProjectLinks) {
+    if b.text.is_empty() { return }
+    let old = std.mem.replace(mut b.spans, [])
+    let at = 0u64
+    for span in old {
+        let begin = at
+        at = span.end
+        if span.ink.link != 0 || span.ink.fenced { b.spans.push(span); continue }
+        let text = b.text[begin..at]
+        if indexed_file(idx, text, false, true) is .Some(path) {
+            let ink = span.ink
+            ink.link = keep_link(mut b, path)
+            b.spans.push(InkRange { end: at, ink })
+            continue
+        }
+        let i = begin
+        let from = begin
+        while i < at {
+            let byte = b.text.byte(i)
+            let left = i
+            let right = i
+            let target: Option<str> = .None
+            if b.text[i..at].starts_with("https://") || b.text[i..at].starts_with("http://") {
+                i += web_token_end(b.text[i..at])
+                right = i
+                if web_link(b.text[left..right]) { target = .Some(b.text[left..right].clone()) }
+            } else if link_boundary(byte) {
+                i += 1
+                if (byte == '"' || byte == 39 || byte == '`') && (left == begin || link_boundary(b.text.byte(left-1))) {
+                    let stop = std.bytes.find_byte(b.text, i, at, byte)
+                    if stop < at && indexed_file(idx, b.text[i..stop], false, true) is .Some(path) {
+                        left = i
+                        right = stop
+                        i = stop + 1
+                        target = .Some(path)
+                    }
+                }
+            } else {
+                while i < at && !link_boundary(b.text.byte(i)) { i += 1 }
+                let explicit = byte == '@'
+                if explicit { left += 1 }
+                let token = b.text[left..i]
+                right = left+file_token_end(token)
+                let name = b.text[left..right]
+                if name.contains("://") && web_link(name) { target = .Some(name.clone()) }
+                else { target = indexed_file(idx, name, explicit, false) }
+            }
+            let path = target ?? continue
+            if from < left { b.spans.push(InkRange { end: left, ink: span.ink }) }
+            let ink = span.ink
+            ink.link = keep_link(mut b, path)
+            b.spans.push(InkRange { end: right, ink })
+            from = right
+        }
+        if from < at { b.spans.push(span) }
+    }
+}
+
+priv fn literal_body(text: str, idx: ProjectLinks) -> Body {
+    let b = Body {}
+    ink_text(mut b, terminal.sanitize(text))
+    mark_files(mut b, idx)
+    b
+}

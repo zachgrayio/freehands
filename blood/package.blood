@@ -1,0 +1,39 @@
+Package {
+    name: "freehands"
+    entry: "freehands.main"
+    caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
+    test_caps: [.Env, .Fs, .Stdio, .Process, .Tty, .Scheduler, .Clock, .Net, .Random]
+    ffi: Ffi {
+        symbols: ["socket", "sendto", "bind", "fcntl", "recv", "shm_open", "shm_unlink", "kill", "CreateJobObjectW", "SetLastError", "OpenJobObjectW", "GetLastError", "QueryInformationJobObject", "CloseHandle", "memcpy", "prctl", "getppid", "unshare", "TerminateJobObject", "dup2", "fflush", "_pipe", "_dup", "_dup2", "_close", "_read", "_write", "_get_osfhandle", "SetHandleInformation", "GetStdHandle", "SetStdHandle", "getrusage", "sysctl", "proc_listpgrppids", "proc_listchildpids", "proc_pidinfo", "sysconf", "mach_timebase_info"]
+    }
+    test_deps: [Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.io", caps: [.Fs, .Net] }]
+    deps: [
+        Dep { name: "bgrep", caps: [.Env, .Fs, .Stdio, .Process, .Scheduler, .Clock], allow_ffi: true }
+        Dep { name: "iceoryx2", caps: [.Fs], allow_ffi: true }
+        Dep { name: "rkyv" }
+        Dep { name: "rustls", caps: [.Net], allow_ffi: true }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "diff" }
+        Dep { name: "git", caps: [.Env, .Fs] }
+        Dep { name: "watch", caps: [.Env, .Fs, .Clock], allow_ffi: true }
+        Dep { name: "walk", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "toml" }
+        Dep { name: "config", caps: [.Env, .Fs] }
+        Dep { name: "yaml" }
+        Dep { name: "terminal", caps: [.Env], allow_ffi: true }
+        Dep { name: "tui", caps: [.Env], allow_ffi: true }
+        Dep { name: "tui.gpu", caps: [.Env] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.desktop", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "md" }
+        Dep { name: "latex" }
+        Dep { name: "lz4" }
+        Dep { name: "mermaid" }
+        Dep { name: "syntax" }
+        Dep { name: "image" }
+        Dep { name: "svg" }
+        Dep { name: "xml" }
+    ]
+}

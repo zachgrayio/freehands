@@ -1,0 +1,130 @@
+namespace freehands
+
+test "matches parent across sessions and counts reaped children" {
+    let stat = b"44 (child ) \xff) S 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 77"
+    assert child_stat(stat, 40) == .Some(ChildStat { total_ticks: 14, own_ticks: 5, rss: 77, created: 22 })
+    assert child_stat(stat, 41) is .None && child_stat(stat, 42) is .None
+    assert child_stat(b"44 (done) Z 40 41 42 7 8 9 10 11 12 13 2 3 4 5 18 19 20 21 22 23 0", 40) is .None
+    assert child_stat(b"4 (truncated) S 40", 40) is .None
+}
+
+priv fn observed(pid: u32, created: u64, bytes: u64) -> ProcessMember {
+    ProcessMember { pid, created, bytes, parent: .None, image: .Some("app") }
+}
+
+test "member updates distinguish reused PIDs and retain the last valid reading" {
+    let history = Samples {}
+    update_history(mut history, .Some(0.25), .None, [observed(7, 1, 10)])
+    update_history(mut history, .None, .Some(0.5), [observed(7, 1, 20)])
+    update_history(mut history, .None, .None, [observed(7, 2, 30)])
+    assert history.members.len() == 2 && history.members[0].bytes == 20
+    assert !history.members[0].running && history.members[1].running && history.members[1].bytes == 30
+    assert history.cpu == .Some(0.25) && history.ram == .Some(0.5)
+}
+
+test "member history caps new identities but refreshes known ones" {
+    let h = Samples {}
+    let rows: Vec<ProcessMember> = []
+    for i in 1..MEMBER_LIMIT+1 { rows.push(observed(i.to_u32(), 1, 1)) }
+    update_history(mut h, .None, .None, move rows)
+    update_history(mut h, .None, .None, [observed(MEMBER_LIMIT.to_u32()+1, 1, 2), observed(1, 1, 3)])
+    assert h.members.len() == MEMBER_LIMIT
+    assert h.members[0].running && h.members[0].bytes == 3 && !h.members[1].running
+}
+
+test "a retained sampler cannot update a replacement job, meter signals coalesce" {
+    let old = std.sync.Shared.new_mutex<Samples>(Samples {})
+    defer std.sync.Shared.release_mutex(move old)
+    let next = std.sync.Shared.new_mutex<Samples>(Samples {})
+    defer std.sync.Shared.release_mutex(move next)
+    let changed = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(move changed)
+    let s = sampler(0, old.share(), changed.sink())
+    defer close_meter(move s)
+    apply_sample(mut s, 1_000_000_000, .Some(Reading { cpu: 0.1 }))
+    apply_sample(mut s, 2_000_000_000, .Some(Reading { cpu: 0.5 }))
+    assert changed.len() == 1 && latest(old).cpu == .Some(40.0) && latest(next).cpu is .None
+}
+
+// tests/protocol/notebook/jobs.rs::measured_tree. Reuse its exact lease,
+// process tree and busy setsid leaf. Only the in-process sampler is replaced.
+priv fn measure_tree(mode: str) needs { CensusSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError } {
+    let exe = std.sys.Env.var_non_empty("FH_TEST_HOST") ?? fail std.sys.io(.Invalid, "missing test host")
+    let helper = std.sys.Env.var_non_empty("FH_TEST_TREE") ?? fail std.sys.io(.Invalid, "missing tree fixture")
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "meter") ?? fail std.sys.io(.Invalid, "meter directory")
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    std.sys.write_text(std.path.join(dir, "fixture-mode"), mode)?
+    let lease = acquire(std.path.join(dir, "lease"), .Exclusive)?
+    defer release(move lease)
+    let cmd = std.sys.command(helper)
+    cmd.args = ["--ignored", "--exact", "notebook::jobs::tree_fixture"]
+    cmd.cwd = dir.clone()
+    cmd.timeout_ns = 120_000_000_000
+    let output = std.path.join(dir, "log")
+    let events = std.sync.Channel.new<TurnEvent>(32)
+    defer std.sync.Channel.release(move events)
+    let view = WatchFeed { sid: "test", sink: events.sink() }
+    let job = start_job(1, "ocaml", dir, move exe, move cmd, output.clone(), .Some(move view)) ?? fail std.sys.io(.Invalid, "launch")
+    let pid = {
+        defer end_job(move job)
+        if (job.status.recv() ?? -1) != 0 { fail std.sys.io(.Invalid, "startup") }
+        loop {
+            job.changed.recv() ?? fail std.sys.io(.Invalid, "job exited before sampling: ${std.sys.Fs.read_text(output) ?? ""}")
+            let s = latest(job.history)
+            if (s.ram ?? 0.0) <= 0.0 || (s.cpu ?? 0.0) <= 0.0 { continue }
+            if !(std.sys.Fs.exists(std.path.join(dir, "leaf-ready")) ?? false) { continue }
+            let id = std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "leaf-pid")) ?? "") ?? continue
+            let found = false
+            for row in s.members { if row.running && row.pid.to_u64() == id { found = true } }
+            if !found { continue }
+            let visible = false
+            while events.try_recv() is .Ok(event) {
+                if event is .Foreground { sample } {
+                    assert sample.id == "test:log" && !sample.finished && !sample.command.contains("tree_fixture")
+                    for p in sample.report.members { if p.running && p.pid.to_u64() == id { visible = true } }
+                }
+            }
+            if visible { break id }
+        }
+    }
+    let finished = false
+    while events.try_recv() is .Ok(event) {
+        if event is .Foreground { sample } && sample.finished {
+            assert sample.id == "test:log" && sample.status == "cancelled"
+            for p in sample.report.members { assert !p.running }
+            finished = true
+        }
+    }
+    assert finished
+    let lock = acquire(std.path.join(dir, "leaf-lock"), .Shared)?
+    release(move lock)
+    let text = std.sys.Fs.read_text(std.path.join(dir, "events.jsonl")) ?? fail std.sys.io(.Invalid, "job history")
+    let event = std.json.Value.parse(text) ?? fail std.sys.io(.Invalid, text)
+    assert field(event, "kind") == "notebook_job" && !text.contains("tree_fixture")
+    let data = event.get_view("data") ?? fail std.sys.io(.Invalid, text)
+    assert field(data, "reason") == "cancelled" && field(data, "output_file") == output
+    for name in ["cpu", "ram", "cpu_seconds"] {
+        let n = data.get_view(name) ?? fail std.sys.io(.Invalid, text)
+        assert (n.as_f64() ?? 0.0) > 0.0
+    }
+    let peak = if std.os.target() is .Windows { "peak_job_commit_bytes" } else { "max_child_rss_bytes" }
+    assert (count(data, peak) ?? 0) > 0
+    let members = data.get_view("members") ?? fail std.sys.io(.Invalid, text)
+    let rows = std.json.decode<Vec<ProcessMember>>(std.json.encode(members)) ?? fail std.sys.io(.Invalid, text)
+    let saved = false
+    for row in rows { if row.pid.to_u64() == pid && row.created > 0 { saved = true } }
+    assert saved
+}
+
+test "turn end drains and measures uncollected jobs" {
+    provide { CensusSys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Threads.Live } {
+        measure_tree("finish")?
+    }
+}
+
+test "job samples a busy grandchild in another session" {
+    if !std.os.linux() { return }
+    provide { CensusSys, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Threads.Live } {
+        measure_tree("sample")?
+    }
+}

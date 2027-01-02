@@ -1,0 +1,273 @@
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
+load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//code_modes:providers.bzl", "BLOOD_PLATFORM", "NATIVE_MODES")
+load(":build.bzl", "blood_build", "executable_name")
+
+exports_files(["settings.json"], visibility = ["//src/bin:__pkg__"])
+
+alias(
+    name = "seed",
+    visibility = ["//code_modes/blood:__pkg__"],
+    actual = select({
+        "//bazel:linux_x86_64": "@blood_seed_linux//file",
+        "//bazel:macos_aarch64": "@blood_seed_macos//file",
+        "//bazel:windows_x86_64": "@blood_seed_windows//file",
+    }),
+)
+
+alias(
+    name = "clang",
+    actual = "@llvm//tools:clang",
+)
+
+# Giving Clang a LIB path disables Windows Kits auto-discovery. Provide both
+# the SDK and the CRT from the same toolchain that builds the C++ worker.
+copy_to_directory(
+    name = "windows_sdk",
+    srcs = ["@llvm//runtimes/msvc:winsdk_" + component for component in [
+        "shared_include",
+        "um_include",
+        "ucrt_include",
+        "um_lib",
+        "ucrt_lib",
+    ]],
+    include_external_repositories = ["**"],
+    root_paths = ["**/c/Include/*", "**/x64/c"],
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+CRT = [
+    "@llvm//runtimes/msvc:msvc_common_support_libraries",
+    "@llvm//runtimes/msvc:msvc_dynamic_runtime_libraries",
+    "@llvm//runtimes/msvc:msvc_vcruntime_headers_source",
+    ":windows_sdk",
+]
+
+WINDOWS_CRT = select({
+    "@platforms//os:windows": CRT,
+    "//conditions:default": [],
+})
+
+TOOLS = [":clang", "@llvm//tools:llvm-ar"] + select({
+    "@platforms//os:windows": ["@llvm//tools:lld-link"],
+    "//conditions:default": ["@llvm//tools:ld.lld", "@llvm//tools:ld64.lld"],
+})
+
+# Only the stage-0 action needs a platform launcher. Everything after it,
+# including the test runner, is a native Blood executable.
+genrule(
+    name = "driver",
+    srcs = glob(["driver/*.blood"]) + [":seed", "driver/bootstrap.cmd"],
+    # genrule.outs is not configurable. Stage 0 always runs on the host.
+    outs = ["build_driver.exe" if BLOOD_PLATFORM == "//bazel:windows_x86_64" else "build_driver"],
+    cmd_bash = """
+        work=$$(mktemp -d)
+        trap 'rm -rf "$$work"' EXIT
+        tar -xf $(location :seed) -C "$$work"
+        export BLOOD_CC="$$PWD/$(location :clang)" BLOOD_JOBS=4 BLOOD_OFFLINE=1 BLOOD_DAEMON=0
+        export HOME="$$work" BLOOD_CACHE_DIR="$$work/cache"
+        out="$$PWD/$@"
+        mkdir "$$work/src"
+        cp blood/driver/*.blood "$$work/src"
+        cd "$$work/src"
+        "$$work/blood" build --dev driver.main -o "$$out"
+    """,
+    cmd_bat = 'call "$(location driver/bootstrap.cmd)" "$(location :seed)" "$(location :clang)" "$@" ' + " ".join(['"$(location %s)"' % f for f in CRT]),
+    executable = True,
+    tools = TOOLS + WINDOWS_CRT,
+)
+
+blood_build(
+    name = "compiler",
+    out = executable_name("blood"),
+    compiler = ":seed",
+    mode = "compiler",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+)
+
+blood_build(
+    name = "worker",
+    out = executable_name("freehands_blood"),
+    compiler = ":compiler",
+    mode = select({
+        ":release": "worker-release",
+        "//conditions:default": "worker",
+    }),
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    srcs = ["//code_modes/blood:sources"],
+    visibility = ["//code_modes/blood:__pkg__"],
+)
+
+SOURCES = glob(["*.blood"])
+HOST_SOURCES = [src for src in SOURCES if not src.endswith("_tests.blood")]
+
+[alias(
+    name = "rustls_" + item,
+    actual = select({
+        "//bazel:linux_x86_64": "@rustls_ffi_linux//:" + item,
+        "//bazel:macos_aarch64": "@rustls_ffi_macos//:" + item,
+        "//bazel:windows_x86_64": "@rustls_ffi_windows//:" + item,
+    }),
+    visibility = ["//tools/distribution:__pkg__"],
+) for item in ["static", "licenses"]]
+
+pkg_files(
+    name = "webgpu_headers",
+    srcs = ["@blood_wgpu_linux//:headers"],
+    prefix = "pkg/ui/linux/webgpu",
+)
+
+pkg_files(
+    name = "text_headers",
+    srcs = ["@blood_harfbuzz//:headers"],
+    prefix = "pkg/ui/linux",
+)
+
+# Desktop systems have the runtime SONAME without the -dev symlink.
+genrule(
+    name = "harfbuzz_link",
+    outs = ["libharfbuzz.so"],
+    cmd = "echo 'INPUT ( libharfbuzz.so.0 )' >$@",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_files(
+    name = "gpu_libs",
+    srcs = ["@blood_wgpu_linux//:wgpu_native", ":harfbuzz_link"],
+    prefix = "pkg/ui/linux/lib",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+pkg_tar(
+    name = "desktop_sdk",
+    srcs = [":webgpu_headers", ":text_headers", ":gpu_libs"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+NATIVE = [":rustls_static", "@iceoryx2_src//:iceoryx2_ffi_c"] + select({
+    "//bazel:linux_x86_64": [":desktop_sdk"],
+    "//conditions:default": [],
+})
+
+config_setting(
+    name = "release",
+    values = {"compilation_mode": "opt"},
+)
+
+blood_build(
+    name = "host",
+    out = executable_name("freehands"),
+    compiler = ":compiler",
+    mode = select({
+        ":release": "--release",
+        "//conditions:default": "--dev",
+    }),
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    native_libs = NATIVE,
+    srcs = HOST_SOURCES + ["//src:request_templates", "//src:session/models.json", "settings.json"],
+    visibility = ["//tools/distribution:__pkg__", "//src/bin:__pkg__"],
+)
+
+# A separate entry point, never linked into the packaged host. Rust drives
+# the same Group, model, barriers and assertions against this participant.
+blood_build(
+    name = "stress_participant",
+    testonly = True,
+    out = executable_name("stress-participant"),
+    compiler = ":compiler",
+    mode = "--dev",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    native_libs = NATIVE,
+    srcs = [src for src in HOST_SOURCES if src != "entry.blood"] + ["stress/participant.blood", "//src:request_templates", "//src:session/models.json", "settings.json"],
+    visibility = ["//src/bin:__pkg__"],
+)
+
+alias(
+    name = "freehands",
+    actual = "//src/bin:freehands",
+    visibility = ["//visibility:public"],
+)
+
+# Upstream deliberately compiles a no-window stub when headers are missing.
+# Release strips the static symbol table. Check the dynamic text and X11
+# imports and the glyph shader embedded only by the real WebGPU backend.
+genrule(
+    name = "desktop_link_check",
+    srcs = [":host"],
+    outs = ["desktop_symbols.txt"],
+    cmd = """
+        LC_ALL=C grep -aFq 'fn glyph_vs(@builtin(vertex_index)' $< || { echo "Missing Linux WebGPU glyph shader" >&2; exit 1; }
+        $(location @llvm//tools:llvm-nm) --dynamic $< >$@
+        for symbol in hb_shape xcb_create_window_aux_checked; do
+            grep -w "$$symbol" $@ >/dev/null || { echo "Missing Linux desktop symbol: $$symbol" >&2; exit 1; }
+        done
+    """,
+    tools = ["@llvm//tools:llvm-nm"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+native_test(
+    name = "test",
+    out = executable_name("test"),
+    size = "medium",
+    args = ["test"] + ["$(rlocationpath %s)" % f for f in ["@blood_source//file", ":compiler", ":clang", "//tools/distribution:archive"]] + select({
+        "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath :rustls_static)", "$(rlocationpath @iceoryx2_src//:iceoryx2_ffi_c)"] + select({
+        "//bazel:linux_x86_64": ["$(rlocationpath :desktop_sdk)"],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath //tests:tree_fixture)", ",".join(sorted(NATIVE_MODES)), "$(rlocationpath //src:peer/archive.hex)", "$(rlocationpath //src:core_test)", "$(rlocationpath //src/bin:freehands-rust)"] + ["$(rlocationpath %s)" % f for f in SOURCES] + ["$(rlocationpaths //src:request_templates)", "$(rlocationpath //src:session/models.json)", "$(rlocationpath :settings.json)"],
+    data = ["@blood_source//file", ":compiler", "//tools/distribution:archive", "//tests:tree_fixture", "//src:peer/archive.hex", "//src:core_test", "//src/bin:freehands-rust"] + NATIVE + select({
+        "//bazel:linux_x86_64": [":desktop_link_check"],
+        "//conditions:default": [],
+    }) + TOOLS + WINDOWS_CRT + SOURCES + ["//src:request_templates", "//src:session/models.json", "settings.json"],
+    src = ":driver",
+)
+
+# The same Blood compilation checks the typed worker results and the live
+# package. Keep the focused label without a second compiler or extraction.
+test_suite(
+    name = "workers_test",
+    tests = [":test"],
+)
+
+# Small build-time utilities share the prebuilt std-only compiler and linker.
+_DIST = ["//tools/distribution:" + src for src in [
+    "package.blood",
+    "install.blood",
+    "main.blood",
+    "verify.blood",
+]]
+
+blood_build(
+    name = "distribution",
+    out = executable_name("distribution"),
+    compiler = ":seed",
+    mode = "tool",
+    entry = "distribution.main",
+    link_tools = TOOLS,
+    crt = WINDOWS_CRT,
+    srcs = _DIST,
+    visibility = ["//tools/distribution:__pkg__"],
+)
+
+_DIST_TEST = _DIST + ["//tools/distribution:install_tests.blood"]
+
+native_test(
+    name = "distribution_test",
+    out = executable_name("distribution_test"),
+    size = "small",
+    args = ["tool-test", "distribution.main", "$(rlocationpath :seed)", "$(rlocationpath :clang)", "-"] + select({
+        "@platforms//os:windows": ["$(rlocationpath %s)" % f for f in CRT],
+        "//conditions:default": [],
+    }) + ["$(rlocationpath %s)" % f for f in _DIST_TEST],
+    data = [":seed"] + TOOLS + WINDOWS_CRT + _DIST_TEST,
+    src = ":driver",
+    visibility = ["//tools/distribution:__pkg__"],
+)

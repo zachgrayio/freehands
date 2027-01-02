@@ -50,6 +50,7 @@ struct Job {
 }
 
 struct Completed {
+    writes: freehands_code_mode::WriteLog,
     job: Job,
     out: String,
     code: i32,
@@ -253,7 +254,17 @@ impl<R: shell::Runner> Agent<R> {
             // Solo exec deliberately omits editing declarations from the schema.
             // An empty *peer* declaration must still never claim a workspace edit.
             let scope = (!self.solo_exec()).then_some(declared.as_slice());
-            let run = run_wave(&self.runner, &self.session, wave, limit, c);
+            if let Some(activity) = &mut self.activity {
+                activity.start(&self.session, &declared).await;
+            }
+            let run = run_wave(
+                &self.runner,
+                &self.session,
+                wave,
+                limit,
+                c,
+                self.activity.as_ref().map(|a| a.root.as_path()),
+            );
             let run = async {
                 match &guard {
                     Some(g) => g.track(run).await,
@@ -261,7 +272,7 @@ impl<R: shell::Runner> Agent<R> {
                 }
             };
             let run = self.transport.during_tools(run);
-            let done = match live.as_deref_mut() {
+            let mut done = match live.as_deref_mut() {
                 Some(w) => w.during(run, c, commands, scope).await,
                 None => run.await,
             };
@@ -283,7 +294,13 @@ impl<R: shell::Runner> Agent<R> {
             // Verify before journaling the tool, but keep the inline disclosure
             // after its tool row. Release reservations before any editor I/O.
             let verified = match live.as_deref_mut() {
-                Some(w) => w.verify(c, true, scope).await,
+                Some(w) => {
+                    let writes = match done.as_mut_slice() {
+                        [one] if commands == 1 => std::mem::take(&mut one.writes),
+                        _ => Default::default(),
+                    };
+                    w.verify(c, true, scope, writes).await
+                }
                 None => None,
             };
             let (mut diff, observation) = verified.unzip();
@@ -308,6 +325,9 @@ impl<R: shell::Runner> Agent<R> {
             }
             if let (Some(w), Some(diff)) = (live.as_deref_mut(), diff) {
                 w.save(&self.session, c, diff, commands).await;
+            }
+            if let Some(activity) = &mut self.activity {
+                activity.flush(&self.session, c, false).await;
             }
             released?;
             if let Some(p) = &mut self.peer {
@@ -409,6 +429,7 @@ async fn run_wave(
     wave: Vec<Job>,
     limit: usize,
     c: &Control,
+    activity: Option<&std::path::Path>,
 ) -> Vec<Completed> {
     let mut results: Vec<_> = (0..wave.len()).map(|_| None).collect();
     let mut running = stream::iter(wave.into_iter().enumerate())
@@ -435,6 +456,7 @@ async fn run_wave(
                 .await
                 .unwrap_or_else(|e| (format!("Failed to execute: {e}"), -1));
             let duration_s = start.elapsed().as_secs_f32();
+            let writes = tracking.take_writes();
             let processes = tracking.finish(s).await;
             let summary = format!("{title} · exit {code} · {duration_s:.1}s");
             if c.has_display() {
@@ -447,9 +469,13 @@ async fn run_wave(
                 })
                 .await;
             }
+            if let Some(root) = activity.filter(|_| !writes.empty()) {
+                super::activity::helper(s, c, root, &job.path, args.tool(), writes.clone()).await;
+            }
             (
                 i,
                 Some(Completed {
+                    writes,
                     job,
                     out,
                     code,
@@ -479,6 +505,7 @@ async fn record(
         code,
         duration_s,
         summary,
+        ..
     } in done
     {
         let edits = edits.take();

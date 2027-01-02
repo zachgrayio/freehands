@@ -1,0 +1,18 @@
+namespace freehands.peer
+
+priv fn open_node(root: str, prefix: str, name: str, transient: bool = false) -> iceoryx2.Node needs { Iox } fails { iceoryx2.Error } {
+    // Keep dead-node evidence for authoritative services; only temporary wake nodes opt in.
+    iceoryx2.open_node(iceoryx2.Config { root: root.clone(), prefix: prefix.clone(), cleanup: transient, history: 32, capacity: 32 }, name)?
+}
+
+priv fn layout(kind: BoardKind) -> iceoryx2.Layout {
+    iceoryx2.Layout { name: board_type(kind), size: board_size(kind), require_capacity: kind == .Roster }
+}
+
+priv fn create_board(node: iceoryx2.Node, name: str, kind: BoardKind, initial: std.bytes.Bytes) -> iceoryx2.Board needs { Iox } fails { iceoryx2.Error } {
+    iceoryx2.create_board(node, name, layout(kind), initial)?
+}
+
+priv fn open_board(node: iceoryx2.Node, name: str, kind: BoardKind) -> iceoryx2.Board needs { Iox } fails { iceoryx2.Error } {
+    iceoryx2.open_board(node, name, layout(kind))?
+}

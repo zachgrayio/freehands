@@ -1,0 +1,89 @@
+/// Binary terminal image protocols. Only fixed controls, decimal numbers and
+/// encoded, decoded-in-process pixels reach the host; never paths or markup.
+namespace freehands
+
+@derive(Copy, Eq)
+priv enum Raster { Blocks, Kitty, Iterm, Sixel }
+
+/// One direct RGBA transfer. Kitty accepts at most 4096 base64 bytes per
+/// chunk. Each subsequent packet may specify only m and q.
+priv fn kitty_upload(mut out: std.bytes.Bytes, id: u32, img: image.Image, cols: u64, rows: u64) {
+    let rgba = img.pixels.view_of()
+    let offset = 0u64
+    while offset < rgba.len {
+        let end = std.num.min(offset+3072, rgba.len)
+        out.push_str("\u{1b}_G")
+        if offset == 0 {
+            out.push_str("a=T,f=32,t=d,i=$id,s=${img.w},v=${img.h},c=$cols,r=$rows,C=1,")
+        }
+        out.push_str(if end < rgba.len { "q=2,m=1;" } else { "q=2,m=0;" })
+        out.push_str(std.enc.base64_str(rgba[offset..end], .Standard))
+        out.push_str("\u{1b}\\")
+        offset = end
+    }
+}
+
+priv fn iterm_upload(mut out: std.bytes.Bytes, img: image.Image, cols: u64, rows: u64) -> bool {
+    let png = (try image.png_encode(img)).ok() ?? return false
+    out.push_str("\u{1b}]1337;File=inline=1;width=$cols;height=$rows;preserveAspectRatio=0:")
+    out.push_str(std.enc.base64_str(png.view_of(), .Standard))
+    out.push_byte(7)
+    true
+}
+
+priv fn sixel_run(mut out: std.bytes.Bytes, count: u64, bits: u8) {
+    if count < 4 { for _ in 0..count { out.push_byte(63 + bits) } }
+    else { out.push_byte('!'); out.push_u64(count); out.push_byte(63 + bits) }
+}
+
+/// Paint one six-row band at a time. Sparse column lists bound scratch to
+/// one entry per pixel or less, even with every palette entry in every band.
+priv fn sixel_upload(mut out: std.bytes.Bytes, img: image.Image, base: ui.tokens.PackedColor) {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    out.push_str("\u{1b}P0;1;0q\"1;1;$w;$h")
+    let palette: [bool; 216] = [false; 216]
+    let planes: Vec<Vec<(u64,u8)>> = []
+    for _ in 0..216 { planes.push([]) }
+    let y = 0u64
+    while y < h {
+        if y != 0 { out.push_byte('-') }
+        let n = std.num.min(h-y,6u64)
+        for x in 0..w {
+            for row in 0..n {
+                let rgb = thumbnail_pixel(img, x, y+row, base).raw().to_u64()
+                let k = (((rgb>>16) & 255)+25)/51*36 + (((rgb>>8) & 255)+25)/51*6 + ((rgb & 255)+25)/51
+                let end = planes[k].len()
+                let bit = 1u8 << row.to_u8()
+                if end > 0 && planes[k][end-1].0 == x {
+                    planes[k][end-1] = (x, planes[k][end-1].1 | bit)
+                } else { planes[k].push((x,bit)) }
+            }
+        }
+        for k in 0..216 {
+            if planes[k].is_empty() { continue }
+            out.push_str("$$#$k")
+            if !palette[k] {
+                out.push_str(";2;${k/36*20};${k/6%6*20};${k%6*20}")
+                palette[k] = true
+            }
+            let pos = 0u64
+            let bits = 0u8
+            let count = 0u64
+            for (x,mask) in planes[k] {
+                if x != pos || mask != bits {
+                    sixel_run(mut out, count, bits)
+                    sixel_run(mut out, x-pos, 0)
+                    count = 0
+                    bits = mask
+                }
+                count += 1
+                pos = x+1
+            }
+            sixel_run(mut out, count, bits)
+            planes[k].clear()
+        }
+        y += n
+    }
+    out.push_str("\u{1b}\\")
+}

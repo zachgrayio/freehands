@@ -1,0 +1,182 @@
+/// src/acp/servers.rs::execute. One authenticated loopback listener per
+/// execute frame. The frame holds no server specs. End the lease and join
+/// in-flight calls before returning control to the model.
+namespace freehands
+
+priv linear struct Bridge {
+    priv endpoint: str
+    priv wake: std.sys.Waker
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<()>
+}
+
+priv linear struct BridgeListener {
+    priv listener: std.os.Fd
+    priv port: u16
+    priv poll: std.sys.Poller
+    priv stop: std.sync.Channel<()>
+    priv key: str
+    priv slots: Vec<McpSlot>
+    priv cwd: str
+    priv env: Vec<(str,str)>
+}
+
+priv linear struct BridgeRequest {
+    priv wire: std.os.Fd
+    priv stop: std.sync.Receiver<()>
+    priv key: str
+    priv slots: Vec<McpSlot>
+    priv cwd: str
+    priv env: Vec<(str,str)>
+}
+
+priv fn bridge_read(wire: std.os.Fd, mut poll: std.sys.Poller, stop: std.sync.Receiver<()>, key: str) -> McpQuery needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+    let end = http.read_deadline(std.sys.Clock.now(),110_000)
+    while input.len() <= 1 << 20 {
+        let slice = mcp_step(end,{ => stop.is_closed() })?
+        if std.sys.Poll.wait(mut poll,mut events,.Some(slice))? == 0 { continue }
+        let at = input.len()
+        if std.sys.Net.recv_upto(wire,mut input,65536)? == 0 { fail mcp_error() }
+        let nl = std.bytes.find_byte(input.view_of(),at,input.len(),10)
+        if nl < input.len() {
+            if nl+1 != input.len() || nl > 1 << 20 { fail mcp_error() }
+            let line = input.into_str() ?? fail mcp_error()
+            return bridge_query(key,line) ?? fail mcp_error()
+        }
+    }
+    fail mcp_error()
+}
+
+priv fn bridge_reply(task: BridgeRequest) -> std.json.Value needs { rustls.Native, std.sys.Dns,
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process,
+} fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll, task.wire.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let q = bridge_read(task.wire,mut poll,task.stop,task.key)?
+    // Exactly one request per socket. Extra input or EOF cancels the call.
+    let events: Vec<std.sys.PollEvent> = []
+    pooled_call(task.slots,q,task.cwd,task.env,{ =>
+        task.stop.is_closed() || (std.sys.Poll.wait(mut poll,mut events,.Some(0)) ?? 1) != 0
+    })?
+}
+
+priv fn serve_bridge_request(move task: BridgeRequest) needs { rustls.Native, std.sys.Dns,
+    std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process,
+} {
+    let result = try bridge_reply(task)
+    let BridgeRequest { wire, stop, slots, .. } = move task
+    defer release_slots(move slots)
+    defer std.sync.Receiver.release(move stop)
+    let conn = http.Socket.from_fd(move wire) ?? return
+    defer http.Socket.close(move conn)
+    if stop.is_closed() { return }
+    let response = match move result {
+        .Ok(data) => "{\"Ok\":${std.json.encode(data)}}\n"
+        .Err(err) => {
+            let reason = if err.path == "Server busy" || err.path == "Missing server" || err.path.starts_with("MCP error ") { err.path } else { "Editor MCP request failed" }
+            "{\"Err\":${std.json.encode(reason)}}\n"
+        }
+    }
+    if response.len() > 16 << 20 { return }
+    conn.write_all(response,http.read_deadline(std.sys.Clock.now(),5000)) ?? return
+}
+
+priv fn close_listener(move task: BridgeListener) needs { std.sys.Net, std.sys.Poll } {
+    let BridgeListener { listener, poll, slots, stop, .. } = move task
+    let _ = try std.sys.Poll.close(mut poll)
+    std.sys.Net.close_quiet(move listener)
+    release_slots(move slots)
+    std.sync.Channel.release(move stop)
+}
+
+priv fn serve_bridge(move task: BridgeListener) needs { rustls.Native, std.sys.Dns,
+    std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process,
+} {
+    defer close_listener(move task)
+    let stop = task.stop.with_receiver(|r| r.share())
+    defer std.sync.Receiver.release(move stop)
+    let active = Vec.new_linear<std.sys.Thread<()>>()
+    defer { task.stop.close(); for child in move active { std.sys.Thread.join(move child) } }
+    let events: Vec<std.sys.PollEvent> = []
+    while !task.stop.is_closed() {
+        if (std.sys.Poll.wait(mut task.poll,mut events,.None) ?? break) == 0 { continue }
+        if task.stop.is_closed() { break }
+        let i = active.len_linear()
+        while i > 0 {
+            i -= 1
+            if active.view_linear()[i].is_finished() { std.sys.Thread.join(active.swap_remove(i) ?? continue) }
+        }
+        if active.len_linear() >= 64 {
+            // Leave connections in the listen backlog until a slot is free.
+            let _ = stop.recv_timeout(INTERRUPT_SLICE)
+            continue
+        }
+        let fd = std.sys.Net.accept_nonblocking(task.listener) ?? continue
+        let call = BridgeRequest { wire: move fd, stop: stop.share(),
+            slots: share_slots(task.slots), key: task.key.clone(), cwd: task.cwd.clone(), env: task.env.clone() }
+        match std.sys.Thread.spawn(move call, std.sys.Thread.Options {}, serve_bridge_request) {
+            .Ok(handle) => active.push_linear(move handle)
+            .Err(error) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move error
+                let BridgeRequest { wire, stop, slots, .. } = move arg
+                std.sys.Net.close_quiet(move wire)
+                std.sync.Receiver.release(move stop)
+                release_slots(move slots)
+            }
+        }
+    }
+}
+
+priv fn open_listener(key: str, slots: Vec<McpSlot>, cwd: str, env: Vec<(str,str)>) -> BridgeListener needs {
+    std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { reuse_addr: false, backlog: 64 })?
+    errdefer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    std.sys.Net.set_nonblocking(listener,true)?
+    let poll = std.sys.Poll.open()?
+    errdefer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll,listener.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))?
+    BridgeListener { listener: move listener, port, poll, stop: std.sync.Channel.new<()>(1), key: key.clone(),
+        slots: share_slots(slots), cwd: cwd.clone(), env: env.clone() }
+}
+
+priv fn open_bridge(slots: Vec<McpSlot>, cwd: str, env: Vec<(str,str)>) -> Option<Bridge> needs { rustls.Native, std.sys.Dns,
+    std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Threads, std.sys.Process, std.sys.Clock,
+} fails { WireError } {
+    if slots.len_linear() == 0 { return .None }
+    let names: Vec<str> = []
+    for s in slots.view_linear() { names.push(s.spec.name.clone()) }
+    let key = (std.Uuid.v4() ?? fail WireError.Invalid).text()
+    let task = open_listener(key,slots,cwd,env) ?? fail WireError.Invalid
+    let port = task.port
+    let wake = task.poll.waker(std.sys.Token { raw: 2 }) ?? { close_listener(move task); fail WireError.Invalid }
+    let stop = task.stop.sink()
+    let thread = match std.sys.Thread.spawn(move task,std.sys.Thread.Options {},serve_bridge) {
+        .Ok(thread) => thread
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            close_listener(move arg)
+            std.sys.Waker.release(move wake)
+            std.sync.Sink.release(move stop)
+            fail WireError.Invalid
+        }
+    }
+    .Some(Bridge { endpoint: "$port:$key:${std.text.join(names,",")}", wake: move wake, stop: move stop, thread: move thread })
+}
+
+priv fn close_bridge(move bridge: Option<Bridge>) {
+    if move bridge is .Some(b) {
+        let Bridge { wake, stop, thread, .. } = move b
+        stop.close()
+        wake.wake()
+        std.sys.Thread.join(move thread)
+        std.sys.Waker.release(move wake)
+        std.sync.Sink.release(move stop)
+    }
+}

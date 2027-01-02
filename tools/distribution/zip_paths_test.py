@@ -6,8 +6,10 @@ from zipfile import ZipFile
 from python.runfiles import runfiles
 
 
-with ZipFile(runfiles.Create().Rlocation(sys.argv[1], source_repo="")) as archive:
-    names = archive.namelist()
+files = runfiles.Create()
+for path in sys.argv[1:]:
+    with ZipFile(files.Rlocation(path, source_repo="")) as archive:
+        names = archive.namelist()
     for name in names:
         parts = name.removesuffix("/").split("/")
         if "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):

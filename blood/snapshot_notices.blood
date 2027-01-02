@@ -1,0 +1,85 @@
+/// src/session/undo/peers.rs. A view change is only a cue to read a peer's
+/// finished turn. Filter the immutable net tree diff by the saved evidence;
+/// neither the advertised paths nor a transient reservation proves authorship.
+namespace freehands
+
+priv struct PeerTurns {
+    priv since: f64
+    priv seen: std.Set<str> = std.Set.new<str>()
+    priv retry: u64 = 0
+}
+
+priv fn completed_peers(mut cursor: PeerTurns, repo: Snapshots, view: freehands.peer.PeerView) -> Vec<PeerCheckpoint> needs { std.sys.Fs, std.os.Libc } {
+    let ids: Vec<str> = []
+    for p in view.peers { if p.phase == "idle" { ids.push(p.id.clone()) } }
+    for (_, id) in view.departures { if !ids.contains(id) { ids.push(id.clone()) } }
+    let pending: Vec<PeerCheckpoint> = []
+    let unfinished = false
+    for id in ids {
+        if id == view.local.id || (try std.Uuid.parse(id)) is .Err(_) { continue }
+        let dir = std.path.join(repo.sessions, id)
+        if !same_folder(dir, repo.root) { continue }
+        let rows = peer_entries(std.path.join(dir, "snapshots.json")) ?? continue
+        if rows.is_empty() { continue }
+        let last = rows[rows.len() - 1]
+        if last.end is .None && last.time > verified_until(std.path.join(dir, "verified-until.json")) { unfinished = true }
+        for row in move rows {
+            if row.owner != id || row.end is .None || (row.end_time ?? 0.0) <= cursor.since || row.evidence is .None { continue }
+            if !cursor.seen.contains("$id:${row.commit}") { pending.push(move row) }
+        }
+    }
+    // An idle phase can arrive before the final snapshots.json rename.
+    // Retry only that race; never scan an idle workspace on a timer.
+    cursor.retry = if unfinished && cursor.retry < 8 { cursor.retry + 1 } else { 0 }
+    pending.sort_by(|a,b| (a.end_time ?? 0.0).cmp(b.end_time ?? 0.0))
+    pending
+}
+
+priv fn visible_peer_paths(dir: str, row: PeerCheckpoint) -> Vec<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let e = row.evidence ?? return []
+    let end = row.end ?? return []
+    if row.ignored.is_empty() && (e.version != 1 || e.intervals.is_empty()) { return [] }
+    let start = git.Oid.parse(e.git_base ?? row.commit)?
+    let db = git.object.Store.open_dir(std.path.join(dir, "objects"), start.format())?
+    let before = db.read_commit(start)?.tree
+    let after = db.read_commit(git.Oid.parse(end)?)?.tree
+    let paths: Vec<str> = []
+    let changes = git.diff.diff_trees(mut db, .Some(before), .Some(after), git.diff.TreeDiffOptions {})?
+    for delta in changes {
+        let name = delta.path
+        let local = e.ownership.get_cloned_str(name) is .Some(owner) && owner.as_str() == .Some("Local")
+        if e.version == 1 && (local || e.display_only.contains(name)) && claimed_path(e, name) { paths.push(name.clone()) }
+    }
+    for name in row.ignored {
+        if !valid_edit_path(name) || paths.contains(name) { continue }
+        let tracked = false
+        for delta in changes { if delta.path == name { tracked = true; break } }
+        if !tracked { paths.push(name.clone()) }
+    }
+    paths
+}
+
+/// A passive patch is a display payload, never an action. Filter by original
+/// NUL-delimited names, not sanitized labels. Ignored paths are metadata only.
+priv struct PeerPatch { priv title: str, priv text: str }
+
+priv fn public_patch(row: PeerCheckpoint, paths: Vec<str>, parts: Vec<PatchPart>) -> Option<PeerPatch> {
+    let text = ""
+    for part in parts {
+        if paths.contains(part.path) && !row.ignored.contains(part.path) { text.push(part.text) }
+    }
+    for name in row.ignored {
+        if paths.contains(name) && valid_edit_path(name) { text.push("Ignored: $name\n") }
+    }
+    if text.is_empty() { return .None }
+    .Some(PeerPatch { title: "Peer ${row.owner[0..8]} · Turn changes", text })
+}
+
+priv fn peer_turn_patch(repo: Snapshots, row: PeerCheckpoint) -> Option<PeerPatch> needs { std.sys.Fs, std.sys.Process } {
+    let paths = visible_peer_paths(repo.dir, row) ?? return .None
+    if paths.is_empty() { return .None }
+    let ev = row.evidence ?? return .None
+    let end = row.end ?? return .None
+    let parts = snapshot_parts(repo, ev.git_base ?? row.commit, end) ?? return .None
+    public_patch(row, paths, parts)
+}

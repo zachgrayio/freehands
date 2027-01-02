@@ -1,0 +1,122 @@
+/// ui/chat/feed/fold/processes.rs. Reporting carries no worker/OS handles.
+/// An isolated inspection can update its own row but not the live editor.
+namespace freehands
+
+priv linear struct WatchFeed { priv sid: str, priv sink: std.sync.Sink<TurnEvent> }
+
+priv fn watch_feed(jobs: Jobs) -> Option<WatchFeed> {
+    if jobs.monitor is .Some(m) { return .Some(WatchFeed { sid: m.sid.clone(), sink: m.sink.share() }) }
+    if jobs.editor is .Some(u) && u.console { return .Some(WatchFeed { sid: u.sid.clone(), sink: u.out.share() }) }
+    .None
+}
+
+priv fn release_feed(move watch: Option<WatchFeed>) {
+    if move watch is .Some(m) {
+        let WatchFeed { sink, .. } = move m
+        std.sync.Sink.release(move sink)
+    }
+}
+
+priv fn feed_sample(mut f: ChatFeed, id: str, report: ProcessReport) {
+    for (key, index) in f.running {
+        if key == id { f.reflow = true; f.cells[index].resources = .Some(report.clone()); return }
+    }
+}
+
+priv fn member_name(image: str) -> str {
+    let path = image.replace("\\", "/")
+    let name = if (try path.rfind("/")).ok() is .Some(i) { path[i+1..path.len()].clone() } else { path }
+    if name.is_empty() { "process" } else { single(name) }
+}
+
+priv fn member_label(m: ProcessInfo) -> str {
+    let name = member_name(m.image)
+    if m.command is .Some(text) && !text.is_empty() {
+        if text == "[arguments hidden]" { return "$name $text" }
+        return single(text)
+    }
+    name
+}
+
+priv fn member_metrics(m: ProcessInfo, room: u64) -> Body {
+    let end = Body {}
+    let duration = if m.duration_s is .Some(n) { process_elapsed(n) } else { "" }
+    if room >= 30 && (m.cpu is .Some(_) || m.bytes is .Some(_)) {
+        let ram = if m.bytes is .Some(n) { process_memory(n) } else { "—" }
+        let cpu_ink = Ink { tone: if m.running && m.cpu is .Some(_) { .Number } else { .Comment }, frozen: !m.running && m.cpu is .Some(_) }
+        let ram_ink = Ink { tone: if m.running && m.bytes is .Some(_) { .Addition } else { .Comment }, frozen: !m.running && m.bytes is .Some(_) }
+        ink_text(mut end,"CPU ${process_number(utilization(m.cpu),5)}  ",cpu_ink)
+        ink_text(mut end,"RAM ${process_number(ram,6)}  ",ram_ink)
+    }
+    if room >= 7 && (!duration.is_empty() || !end.text.is_empty()) {
+        ink_text(mut end,process_number(duration,7),Ink { tone: .Comment })
+    }
+    end
+}
+
+priv fn draw_members(r: ProcessReport, open: bool, width: u64, mut rows: Vec<str>, mut styles: Vec<StyledRow>, owner: u64) {
+    let n = std.num.min(MEMBER_LIMIT, r.members.len())
+    if n == 0 { return }
+    let active = 0u64
+    for i in 0..n { if r.members[i].running { active += 1 } }
+    let mark = if open { "▾" } else { "▸" }
+    let detail = if active > 0 { " · $active running" } else if open { " · sampled" } else { "" }
+    let head = "  │  $mark Processes ($n)"
+    let style = cell_row(rows.len(),owner)
+    style.spans.push(InkRange { end: head.len(), ink: Ink { tone: .Comment } })
+    if !detail.is_empty() { style.spans.push(InkRange { end: head.len()+detail.len(), ink: Ink { tone: if active > 0 { .Type } else { .Comment } } }) }
+    styles.push(move style)
+    rows.push("$head$detail")
+    if !open { return }
+    for (index,indent,edge) in process_tree(r,n) {
+        let m = r.members[index]
+        let state = if m.running { "●" } else { " " }
+        let start = "  │  $indent$edge $state ${m.pid}  "
+        let space = width.saturating_sub(std.text.str_width(start))
+        let metrics = member_metrics(m, space.saturating_sub(12))
+        let label = tui.kit.status_label(member_label(m), space, std.text.str_width(metrics.text))
+        let style = cell_row(rows.len(),owner)
+        style.spans.push(InkRange { end: start.len(), ink: Ink { tone: if m.running { .Property } else { .Comment } } })
+        if !label.is_empty() { style.spans.push(InkRange { end: start.len()+label.len(), ink: Ink { tone: if m.running { .Plain } else { .Comment } } }) }
+        for span in metrics.spans { style.spans.push(InkRange { end: start.len()+label.len()+span.end, ink: span.ink }) }
+        styles.push(move style)
+        rows.push("$start$label${metrics.text}")
+    }
+}
+
+priv fn process_tree(r: ProcessReport,n: u64) -> Vec<(u64,str,str)> {
+    let nodes: Vec<(u64,str,str)> = []
+    // Sort indices, not argv. Looking only backwards for the most recent
+    // parent birth both disambiguates PID reuse and excludes cycles.
+    let order: Vec<u64> = []
+    let children: Vec<Vec<u64>> = [[]]
+    for i in 0..n { order.push(i); children.push([]) }
+    order.sort_by(|a,b| if r.members[a].created == r.members[b].created { r.members[a].pid.cmp(r.members[b].pid) }
+        else { r.members[a].created.cmp(r.members[b].created) })
+    for i in 0..n {
+        let child = r.members[order[i]]
+        let parent = n
+        if child.parent is .Some(pid) && pid != child.pid {
+            let prev = i
+            while prev > 0 {
+                prev -= 1
+                if r.members[order[prev]].pid == pid { parent = prev; break }
+            }
+        }
+        children[parent].push(i)
+    }
+    let stack: Vec<(u64, str, bool)> = [(n, "", true)]
+    while !stack.is_empty() {
+        let (i, indent, last) = stack.pop() ?? break
+        if i < n {
+            nodes.push((order[i],indent.clone(),if last { "└─" } else { "├─" }))
+            if indent.len() < 64 { indent.push(if last { "   " } else { "│  " }) }
+        }
+        let j = children[i].len()
+        while j > 0 {
+            j -= 1
+            stack.push((children[i][j], indent.clone(), j + 1 == children[i].len()))
+        }
+    }
+    nodes
+}

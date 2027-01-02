@@ -1,0 +1,210 @@
+/// As in src/acp/mod.rs, move a whole lane into a turn. The worker marks
+/// completion before enqueuing the reply, so the next request cannot race
+/// the handoff. Only a matching session/cancel closes the interrupt channel.
+namespace freehands
+
+priv linear struct ActiveTurn {
+    priv sid: str
+    priv cancel: std.sync.Sink<()>
+    priv done: std.sync.Channel<()>
+    priv thread: std.sys.Thread<Lane>
+}
+
+priv linear struct TurnTask {
+    priv http_pool: PlanPool
+    priv lane: Lane
+    priv id: str
+    priv done: std.sync.Sink<()>
+    priv output: std.sync.Sink<TurnEvent>
+    priv console: bool
+    priv jobs: Jobs
+    priv defaults: EditorDefaults
+    priv prompt: EditorPrompt
+}
+
+priv fn join_turn(move run: ActiveTurn) -> Lane {
+    let ActiveTurn { cancel, done, thread, .. } = move run
+    cancel.close()
+    std.sync.Sink.release(move cancel)
+    let lane = std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move done)
+    lane
+}
+
+priv fn editor_turn(pool: PlanPool, mut lane: Lane, mut jobs: Jobs, d: EditorDefaults, prompt: EditorPrompt) -> TurnResult needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    if stopping(jobs) { fail ModelError.Interrupted }
+    let pin = pin_turn(lane.record, lane.usage)?
+    defer unpin_turn(move pin)
+    let policy = model_policy(lane.record.meta.model, d.cfg)?
+    let stored = lane.record.meta.mode == .Api
+    reload_outbox(mut jobs)?
+    if !stored { let _ = apply_edits(lane.record.dir, mut lane.prefix)? }
+    if begin_context(mut lane.prefix, lane.record.meta, lane.context, route_name(d.modes), lane.usage.calls) {
+        lane.socket_state.parent = .None
+    }
+    for note in lane.books.notes { lane.prefix.items.push(message("developer", note)) }
+    if !stored { lane.books.notes.clear() }
+    lane.prefix.items.push(message("user", prompt.text, prompt.images, prompt.ends))
+    if !stored { publish_history(lane.record.dir, mut lane.prefix)? }
+    append_row(lane.record, DisplayRow { ts: now_ms() / 1000, role: "user", text: prompt.text.clone() }, prompt.images)?
+    save_meta(lane.record, lane.usage)?
+    let bearer = credentials(d.endpoint, lane.record.meta.mode)?
+    let conn = if move lane.socket.take() is .Some(old) {
+        if old.identity == bearer_id(bearer) {
+            if old.post { old.token = bearer.token.clone() }
+            move old
+        }
+        else {
+            abort_socket(move old)
+            authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, jobs, move bearer)?
+        }
+    } else { authenticated_socket(d.endpoint, lane.record, mut lane.socket_state, jobs, move bearer)? }
+    errdefer abort_socket(move conn)
+    let budget = editor_budget(lane.record.meta, d.options.window, d.cfg)
+    let result = run_model(pool, d.options, d.endpoint, policy, d.modes, mut lane.record, mut jobs, mut lane.books, mut lane.prefix, mut lane.usage, mut conn, mut lane.socket_state, budget, lane.instructions)?
+    lane.books.notes.clear()
+    conn.token = ""
+    let previous = std.mem.replace(mut lane.socket, .Some(move conn))
+    if move previous is .Some(old) { abort_socket(move old) }
+    result
+}
+
+priv fn stop_reason(reason: str) -> Result<str, RpcError> {
+    .Ok("{\"stopReason\":\"$reason\"}")
+}
+
+priv fn return_peer(mut lane: Lane, mut jobs: Jobs) needs { std.sys.Clock, std.sys.Fs } {
+    if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, true) }
+    let _ = try publish_session(mut jobs.peering, lane.record.meta, lane.prefix, "idle")
+    close_peer(std.mem.replace(mut lane.peering, std.mem.replace(mut jobs.peering, Peering {})))
+}
+
+priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} {
+    let TurnTask { http_pool, lane, jobs, id, output, console, done, defaults, prompt } = move task
+    defer close_plan_pool(move http_pool)
+    defer std.sync.Sink.release(move done)
+    defer std.sync.Sink.release(move output)
+    close_peer(std.mem.replace(mut jobs.peering, std.mem.replace(mut lane.peering, Peering {})))
+    if prompt.direct is .Some(request) {
+        jobs.next = lane.books.next_job
+        arm_snapshot(mut jobs, lane.record, "User REPL", false)
+        lane.record.snapshot_timeouts = jobs.snapshot_timeouts
+        let result: Option<i32> = try run_user_cell(mut lane, mut jobs, defaults.modes, request)
+        lane.books.next_job = jobs.next
+        finish_notebooks(mut lane.books, defaults.modes)
+        let stopped = stopping(jobs)
+        if jobs.checkpoint.take() is .Some(turn) {
+            if (try finish_checkpoint(move turn)) is .Err(err) { let _ = output.send(.Diagnostic { text: "Snapshots: ${err.path}" }) }
+        }
+        return_peer(mut lane, mut jobs)
+        close_jobs(move jobs)
+        let error = if stopped || result == .Some(0) { "" }
+            else if result is .None { "Cell failed. Check the worker and session logs." }
+            else if request.pop { "Could not pop cell" }
+            else { "Evaluation failed · draft retained" }
+        let _ = done.send(())
+        let _ = output.send(.Finished { error, stopped, final_text: "", updates: [], patch: InlineDiff {} })
+        return lane
+    }
+    jobs.preview_ignored = console
+    arm_snapshot(mut jobs, lane.record, prompt.text, console)
+    if !console && defaults.notices && jobs.checkpoint is .None {
+        notice(output, lane.record.meta.id, "Snapshots unavailable", "File changes cannot be verified for this turn.")
+    }
+    jobs.next = lane.books.next_job
+    let final_text = ""
+    let reply = try {
+        let answer = editor_turn(http_pool, mut lane, mut jobs, defaults, prompt)?
+        if console && !answer.streamed { final_text = answer.answer }
+        stop_reason(if answer.refused { "refusal" } else { "end_turn" })
+    } catch {
+        ModelError.Interrupted => stop_reason("cancelled")
+        ModelError.Filtered => stop_reason("refusal")
+        ModelError.Limit => stop_reason("max_tokens")
+        ModelError.Steps => stop_reason("max_turn_requests")
+        std.sys.IoError { .. } => .Err(RpcError { reason: "Turn failed. Check session logs." })
+        error => .Err(RpcError { reason: model_error_message(error, console) })
+    }
+    lane.books.next_job = jobs.next
+    finish_notebooks(mut lane.books, defaults.modes)
+    let stopped = stopping(jobs)
+    await_snapshot(mut jobs)
+    lane.record.snapshot_timeouts = jobs.snapshot_timeouts
+    let checkpoint = jobs.checkpoint.take()
+    let ignored_diff = std.mem.replace(mut jobs.ignored_diff, .None)
+    defer { if move ignored_diff is .Some(worker) { std.sys.Thread.join(move worker) } }
+    return_peer(mut lane, mut jobs)
+    close_jobs(move jobs)
+    let patch = InlineDiff {}
+    let updates: Vec<GitUpdate> = []
+    if checkpoint is .Some(turn) {
+        match try finish_checkpoint(move turn) {
+            .Ok(result) => {
+                if console {
+                    for update in result.updates {
+                        let row = DisplayRow { role: "git_update", text: std.json.encode(update), ts: now_ms() / 1000 }
+                        if (try append_row(lane.record, row)) is .Err(_) {
+                            let _ = output.send(.Diagnostic { text: "Snapshots: could not save Git changes" })
+                        }
+                    }
+                    updates = result.updates
+                }
+                if console && !result.patch.text.is_empty() {
+                    if (try save_diff(lane.record, result.patch, "Turn edits", false, "diff")) is .Ok(_) { patch = result.patch }
+                    else { let _ = output.send(.Diagnostic { text: "Snapshots: could not save turn edits" }) }
+                } else if defaults.notices { file_notice(output, lane.record.meta.id, "External changes to", result.external) }
+            }
+            .Err(err) => { if console { let _ = output.send(.Diagnostic { text: "Snapshots: ${err.path}" }) } }
+        }
+    }
+    prepare_ignored(mut patch, mut ignored_diff)
+    if lane.socket is .None { lane.socket_state = SocketState {} }
+    if stopped || reply is .Err(_) {
+        let reason = match reply { .Err(e) => e.reason.clone(), _ => "cancelled" }
+        if stopped { reply = stop_reason("cancelled") }
+        if (try save_interrupted(lane.record, mut lane.prefix, mut lane.usage, reason)) is .Err(_) { reply = .Err(RpcError {}) }
+    }
+    let _ = done.send(())
+    if console {
+        let error = match reply { .Err(e) => e.reason.clone(), .Ok(_) => "" }
+        let _ = output.send(.Finished { error, stopped, final_text, updates, patch })
+    } else { let _ = output.send(.Frame { line: rpc_reply(id, reply) }) }
+    lane
+}
+
+priv fn launch_turn(mut e: Dispatcher, index: u64, id: str, prompt: EditorPrompt) needs { rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Threads, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { RpcError } {
+    let lane = e.ready.swap_remove(index) ?? fail RpcError {}
+    let sid = lane.record.meta.id.clone()
+    let budget = editor_budget(lane.record.meta, e.defaults.options.window, e.defaults.cfg)
+    let done = std.sync.Channel.new<()>(1)
+    let stop = std.sync.Channel.new<()>(1)
+    let cancel = stop.sink()
+    let updates = Updates { priority: e.priority.share(), console: e.console, out: e.output.share(), sid: sid.clone(), budget }
+    let jobs = job_pool(.None, notebook_env(e.defaults.login), .Some(move stop), .Some(move updates), .Some(Inspectors { budget: e.permits.share() }))
+    jobs.home = e.defaults.home.clone()
+    if lane.pool is .Some(pool) { release_slots(std.mem.replace(mut jobs.slots, share_slots(pool.slots))) }
+    let task = TurnTask { http_pool: share_plan_pool(e.http_pool), lane: move lane, id: id.clone(), jobs: move jobs, defaults: e.defaults.clone(),
+        prompt: prompt.clone(), console: e.console, output: e.output.share(), done: done.sink() }
+    let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, run_editor_task) {
+        .Ok(handle) => handle
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let TurnTask { http_pool, lane: old, done: notify, output, jobs: unused, .. } = move arg
+            close_plan_pool(move http_pool)
+            e.ready.push_linear(move old)
+            close_jobs(move unused)
+            std.sync.Sink.release(move output)
+            std.sync.Sink.release(move notify)
+            std.sync.Sink.release(move cancel)
+            std.sync.Channel.release(move done)
+            fail RpcError {}
+        }
+    }
+    e.busy.push_linear(ActiveTurn { sid, thread: move thread, done: move done, cancel: move cancel })
+}

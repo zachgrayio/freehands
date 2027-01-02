@@ -1,0 +1,127 @@
+/// ui/inspector/notebook/tabs.rs. Bindings belong to a live interpreter;
+/// journal previews are display-only and never initialize that interpreter.
+namespace freehands
+
+priv struct SavedSheet {
+    priv count: u64 = 0
+    priv code: str = ""
+    priv output: str = ""
+}
+
+priv fn preview_chars(text: str, limit: u64) -> str {
+    let count = 0u64
+    for (at, _) in text.char_indices() {
+        if count == limit { return text[0..at].clone() }
+        count += 1
+    }
+    text.clone()
+}
+
+/// session/journal.rs::legacy_tool: old rows predate provider IDs.
+priv fn historical_tool(row: Entry) -> str {
+    if row.tool is .Some(name) { return name.clone() }
+    match last_status(row.output) {
+        "[new notebook 0]" | "[new notebook 1]" | "[cell 0]" | "[cell 1]" => "ocaml"
+        _ => "bash"
+    }
+}
+
+priv fn last_status(output: str) -> str {
+    let end = output.len()
+    if end > 0 && output.byte(end - 1) == 10 { end -= 1 }
+    if end > 0 && output.byte(end - 1) == 13 { end -= 1 }
+    let start = end
+    while start > 0 && output.byte(start - 1) != 10 { start -= 1 }
+    output[start..end].clone()
+}
+
+priv fn archive_sheet(mut saved: SavedSheet, row: Entry) {
+    saved.count += 1
+    saved.code = preview_chars(row.command, 512)
+    saved.output = preview_chars(row.output, 1024)
+}
+
+priv fn first_sheet(s: Chat) -> u64 {
+    if s.selected_sheet is .Some(i) && i < s.sheets.len() { return i }
+    for i in 0..s.sheets.len() { if s.sheets[i].evaluated { return i } }
+    for i in 0..s.sheets.len() { if s.sheets[i].reads != 0 { return i } }
+    for i in 0..s.sheets.len() { if s.sheets[i].saved.count != 0 { return i } }
+    0
+}
+
+priv struct LanguageTab { priv index: u64, priv label: str, priv width: u64 }
+
+priv fn sheet_mark(b: Sheet, p: Plugin) -> str {
+    if b.failed { return " !" }
+    if b.evaluated && p.capabilities.persistent { return " ● ${b.depth}" }
+    if b.cells.len() != 0 { return " ◇ ${b.cells.len()}" }
+    if b.saved.count != 0 { return " ↺ ${b.saved.count}" }
+    if p.capabilities.persistent { " ○" } else { " ›" }
+}
+
+/// Render and hit-test the same clipped range, including double-width labels.
+priv fn visible_tabs(s: Chat, modes: Route, active: u64, width: u64, height: u64) -> Vec<LanguageTab> {
+    let tabs: Vec<LanguageTab> = []
+    if width == 0 || height < 2 || modes.modes.len() < 2 { return tabs }
+    let used = 0u64
+    let start = 0u64
+    for i in 0..modes.modes.len() {
+        let p = modes.modes[i]
+        let label = " ${terminal.sanitize(provider_label(p))}${sheet_mark(s.sheets[i], p)} "
+        let size = std.text.str_width(label)
+        if i > active && used + size > width { break }
+        tabs.push(LanguageTab { index: i, label, width: std.num.min(width, size) })
+        used += tabs[i].width
+        while used > width && start < i { used -= tabs[start].width; start += 1 }
+    }
+    if start == 0 { return tabs }
+    let visible: Vec<LanguageTab> = []
+    for i in start..tabs.len() { visible.push(tabs[i].clone()) }
+    visible
+}
+
+priv fn tab_event(tabs: Vec<LanguageTab>, active: u64, count: u64, event: terminal.Event) -> Option<u64> {
+    if count < 2 { return .None }
+    let prev = (active + count - 1) % count
+    let next = (active + 1) % count
+    if event is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if mods == terminal.MOD_ALT && code >= 49 && code <= 57 { return .Some(code.to_u64() - 49) }
+        if mods == terminal.MOD_CTRL && code == terminal.KEY_PAGE_UP { return .Some(prev) }
+        if mods == terminal.MOD_CTRL && code == terminal.KEY_PAGE_DOWN { return .Some(next) }
+    }
+    if event is .Mouse { row: 0, kind, button, col, .. } && !tabs.is_empty() {
+        if kind == terminal.MOUSE_SCROLL_UP { return .Some(prev) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { return .Some(next) }
+        if kind == terminal.MOUSE_PRESS && button == 0 {
+            let end = 0u64
+            for tab in tabs { end += tab.width; if col.to_u64() < end { return .Some(tab.index) } }
+            return .Some(active)
+        }
+    }
+    .None
+}
+
+priv fn draw_tabs(tabs: Vec<LanguageTab>, count: u64, active: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    if tabs.is_empty() { return }
+    v.row(width: .Fill, height: .Fixed { cells: 1 }, background: t.raised) { mut v =>
+        let left = v.width().to_u64()
+        for tab in tabs {
+            let style = selection(t, tab.index == active)
+            if tab.index != active { style.foreground = t.quiet.foreground }
+            if tab.index == active && tab.width >= 3 {
+                v.text(" ")
+                style.width = .Fixed { cells: (tab.width-2).to_u16() }
+                v.text_untrusted(tab.label.trim(),style)
+                v.text(" ")
+            } else {
+                style.width = .Fixed { cells: tab.width.to_u16() }
+                v.text_untrusted(tab.label,style)
+            }
+            left = left.saturating_sub(tab.width)
+        }
+        if left >= 12 {
+            let cycle = if left >= 30 { " · Ctrl+PgUp/Dn" } else { "" }
+            v.text(grid_fit("Alt+1–${std.num.min(9u64, count)}$cycle ", left, true), foreground: t.quiet.foreground)
+        }
+    }
+}

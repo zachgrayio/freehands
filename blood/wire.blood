@@ -1,0 +1,268 @@
+/// Code-mode v1. Frames carry byte lengths, not Unicode scalar counts. A
+/// disposable probe never sends execute, grants a job, or enters the live pool.
+namespace freehands
+
+@derive(Show, Eq, Copy)
+priv enum WireError { Interrupted, Size, Invalid, Mismatch, Prompt, Diagnostics, Truncated, Io { kind: std.sys.IoKind } }
+
+@derive(std.Json)
+priv struct Prompt {
+    priv protocol: u32
+    priv name: str
+    priv instructions: str
+    priv jobs: str = ""
+}
+
+@derive(std.Json)
+priv struct Ready {
+    priv protocol: u32
+    priv name: str
+    priv capabilities: Capabilities
+    priv pid: Option<u32> = .None
+}
+
+priv fn frame(body: str) -> std.bytes.Bytes fails { WireError } {
+    if body.len() > 16 << 20 { fail WireError.Size }
+    let data = std.bytes.Bytes.new()
+    data.push_u32_be(body.len().to_u32())
+    data.push_str(body)
+    data
+}
+
+priv fn take_frame(mut data: std.bytes.Bytes) -> Option<std.json.Value> fails { WireError } {
+    if data.len() < 4 { return .None }
+    let n = std.bytes.load_u32_be(data.view_of(), 0).to_u64()
+    if n > 2_000_000 { fail WireError.Size }
+    if data.len() < n + 4 { return .None }
+    let response = std.json.decode_bytes<std.json.Value>(data.view_of()[4..n + 4]) ?? fail WireError.Invalid
+    if !response.is_object() { fail WireError.Invalid }
+    data.consume(n + 4)
+    .Some(response)
+}
+
+priv fn exchange(mut child: std.sys.IoChild, request: str, deadline: u64, stop: || -> bool) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
+    exchange_with(mut child, request, deadline, { _ => if stop() { 0u64 } else { INTERRUPT_SLICE } })?
+}
+
+// Give a live observer the actual borrowed handle between reads. Return the
+// next sampling interval, or zero to cancel. Never detach a sampler thread.
+priv fn exchange_with(mut child: std.sys.IoChild, request: str, deadline: u64, step: |std.sys.IoChild| -> u64) -> std.json.Value needs { std.sys.Clock } fails { WireError } {
+    let data = frame(request)?
+    let incoming = std.bytes.Bytes.new()
+    try {
+        if deadline == 0 { child.write_all(data.view_of())? }
+        else {
+            let at = 0u64
+            while at < data.len() {
+                if std.sys.Clock.now() >= deadline { fail WireError.Io { kind: .TimedOut } }
+                if step(child) == 0 { fail WireError.Interrupted }
+                match try child.write_some(data.view_of()[at..data.len()]) {
+                    .Ok(n) if n > 0 => at += n
+                    .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                        // A worker may send early output while reading its input.
+                        // Preserve it for the normal frame decoder.
+                        match try child.read_stdout_within(mut incoming, 2_000_000) {
+                            .Err(std.sys.IoError { kind: .TimedOut, .. }) => ()
+                            .Ok(n) if n > 0 && incoming.len() <= 2_000_004 => ()
+                            _ => fail WireError.Truncated
+                        }
+                    }
+                    .Err(err) => fail err
+                    _ => fail WireError.Truncated
+                }
+            }
+            if take_frame(mut incoming)? is .Some(response) {
+                if incoming.len() != 0 { fail WireError.Invalid }
+                return response
+            }
+        }
+        loop {
+            let n = if deadline == 0 { child.read_stdout_some(mut incoming)? } else {
+                let now = std.sys.Clock.now()
+                if now >= deadline { fail WireError.Io { kind: .TimedOut } }
+                let wait = step(child)
+                if wait == 0 { fail WireError.Interrupted }
+                let left = deadline - now
+                let slice = std.num.min(left, wait)
+                try { child.read_stdout_within(mut incoming, slice)? } catch {
+                    std.sys.IoError { kind: .TimedOut, .. } if slice < left => continue
+                    _ => ?
+                }
+            }
+            if n == 0 { fail WireError.Truncated }
+            if take_frame(mut incoming)? is .Some(response) {
+                if incoming.len() != 0 { fail WireError.Invalid }
+                return response
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+        _ => ?
+    }
+}
+
+priv fn prompt_response(p: Plugin, response: std.json.Value) -> Prompt fails { WireError } {
+    if field(response, "type") != "prompt" { fail WireError.Mismatch }
+    let reply = std.json.decode<Prompt>(std.json.encode(response)) ?? fail WireError.Invalid
+    if reply.protocol != 1 || reply.name != p.name { fail WireError.Mismatch }
+    if reply.instructions.trim_view().is_empty() || reply.instructions.len() + reply.jobs.len() > 16384 ||
+       (!reply.jobs.is_empty() && !p.capabilities.managed_jobs) { fail WireError.Prompt }
+    reply
+}
+
+priv fn ready_response(p: Plugin, response: std.json.Value) -> Ready fails { WireError } {
+    if field(response, "type") != "ready" { fail WireError.Mismatch }
+    let ready = std.json.decode<Ready>(std.json.encode(response)) ?? fail WireError.Invalid
+    if ready.protocol != 1 || ready.name != p.name || ready.capabilities != p.capabilities { fail WireError.Mismatch }
+    ready
+}
+
+@derive(Copy, Eq, Show)
+priv enum Probe { Instructions, Handshake, Draft }
+
+@derive(std.Json)
+priv struct Diagnostic {
+    priv start: u64
+    priv end: u64
+    priv message: str
+}
+
+priv fn boundary(text: str, at: u64) -> bool {
+    at == text.len() || at < text.len() && (text.byte(at) & 0xc0) != 0x80
+}
+
+/// A diagnostic on an empty draft is valid (OCaml requires a terminator).
+priv fn diagnostics(code: str, reply: std.json.Value) -> Vec<Diagnostic> fails { WireError } {
+    let errors = reply.get_view("errors") ?? fail WireError.Diagnostics
+    if field(reply, "type") != "diagnostics" || !errors.is_array() || errors.len() > 64 { fail WireError.Diagnostics }
+    let result = std.json.decode<Vec<Diagnostic>>(std.json.encode(errors)) ?? fail WireError.Diagnostics
+    for e in result {
+        if e.message.is_empty() || e.message.len() > 4096 || e.start > e.end || !boundary(code, e.start) || !boundary(code, e.end) {
+            fail WireError.Diagnostics
+        }
+    }
+    result
+}
+
+/// A worker must not adopt an enclosing Freehands session, including when a
+/// notebook is launched from another notebook or an ACP client.
+priv fn worker_environment(vars: Vec<(str, str)>, dir: str, exe: str) -> Vec<str> {
+    let env: Vec<str> = []
+    for (key, value) in vars {
+        if key.is_empty() || key.contains("=") { continue }
+        match std.text.ascii_upper_str(key) {
+            "OPENAI_API_KEY" | "FREEHANDS_EXE" | "FREEHANDS_SESSION" | "FREEHAND_SESSION" | "ASSISTANT_SESSION" | "FREEHANDS_ACP_BRIDGE" => continue
+            _ => env.push("$key=$value")
+        }
+    }
+    env.push("FREEHANDS_EXE=$exe")
+    for key in ["FREEHANDS_SESSION", "FREEHAND_SESSION", "ASSISTANT_SESSION"] { env.push("$key=$dir") }
+    env
+}
+
+priv fn worker(p: Plugin, dir: str, session: str, seconds: u64, capture: bool = false, control: bool = false) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    launch_worker(p, dir, session, std.sys.Env.vars(), seconds, capture, control)?
+}
+
+priv fn launch_worker(p: Plugin, dir: str, session: str, env: Vec<(str, str)>, seconds: u64, capture: bool, control: bool, guards: Vec<std.sys.WindowsJob> = []) -> std.sys.IoChild needs { std.sys.Process, std.os.Libc } fails { WireError } {
+    let cmd = std.sys.command(p.command)
+    cmd.args = p.args.clone()
+    cmd.cwd = dir.clone()
+    let exe = worker_host_path() ?? fail WireError.Invalid
+    cmd.env = .Some(worker_environment(env, session, exe))
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let options = std.sys.SpawnOptions.piped()
+    if !capture { options.stderr = .Null }
+    try {
+        if control { std.sys.spawn_io_controlled(cmd, options)? }
+        else if !guards.is_empty() { std.sys.spawn_io_in_jobs(cmd, options, guards)? }
+        else { std.sys.spawn_io(cmd, options)? }
+    } catch {
+        std.sys.IoError { kind, .. } => fail WireError.Io { kind }
+    }
+}
+
+priv fn initialize(p: Plugin, mut child: std.sys.IoChild, draft: bool, deadline: u64, stop: || -> bool) -> Ready needs { std.sys.Clock } fails { WireError } {
+    let init = if draft {
+        "{\"type\":\"initialize\",\"protocol\":1,\"check_only\":true}"
+    } else { "{\"type\":\"initialize\",\"protocol\":1}" }
+    let response = exchange(mut child, init, deadline, stop)?
+    ready_response(p, response)?
+}
+
+priv fn probe(p: Plugin, purpose: Probe, dir: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Env, std.os.Libc } fails { WireError } {
+    let seconds = match purpose {
+        .Instructions => 10u64
+        .Handshake => std.num.clamp(p.startup_timeout_s, 1, 60)
+        .Draft => 10u64
+    }
+    let child = worker(p, dir, dir, seconds, true)?
+    defer std.sys.IoChild.abort(move child)
+    try { check_probe(p, purpose, mut child)? } catch {
+        reason => {
+            let stderr = std.bytes.Bytes.new()
+            while (child.read_stderr_within(mut stderr, 0) ?? 0) > 0 {
+                if stderr.len() > 8192 { stderr.consume(stderr.len() - 8192) }
+            }
+            if stderr.len() > 0 { std.sys.Stdio.eprintln(diagnostic_tail(stderr.view_of())) }
+            fail reason
+        }
+    }
+}
+
+priv fn check_probe(p: Plugin, purpose: Probe, mut child: std.sys.IoChild) needs { std.sys.Clock } fails { WireError } {
+    if purpose == .Instructions {
+        let response = exchange(mut child, "{\"type\":\"prompt\",\"protocol\":1}", 0, { => false })?
+        if field(response, "type").is_empty() { fail WireError.Invalid }
+        let _ = prompt_response(p, response)?
+        return
+    }
+    let _ = initialize(p, mut child, purpose == .Draft, 0, { => false })?
+    if purpose == .Draft {
+        let report = exchange(mut child, "{\"type\":\"check\",\"code\":\"\"}", 0, { => false })?
+        let _ = diagnostics("", report)?
+    }
+}
+
+priv fn provider_cli(home: str, name: str) -> u8 needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll,
+    std.sys.Threads, std.sys.Random, std.sys.Clock,
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.os.Libc,
+} fails { std.sys.IoError } {
+    let exe = std.os.self_path() ?? fail provider_error("Missing host executable")
+    let bin = (try std.path.parent_in(std.path.host_flavor(), exe)).ok()
+    let entries = discover_with(home, bin, { message => if name.is_empty() { std.sys.Stdio.eprintln("Warning: ${single(message)}") } })?
+    if name == "" {
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(catalog(entries))?
+        return 0
+    }
+    for entry in entries {
+        let mode = entry.mode
+        if mode.name != name { continue }
+        if entry.pending { fail provider_error("$name is not installed. Review the provider, then use code_mode install $name") }
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "notebook") ?? {
+            std.sys.Stdio.eprintln("Cannot create worker directory")
+            return 1
+        }
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let cwd = std.sys.Fs.resolve(dir)?
+        for kind in [Probe.Instructions, Probe.Handshake, Probe.Draft] {
+            if kind == .Draft && !mode.capabilities.diagnostics { continue }
+            if (try probe(mode, kind, cwd)) is .Err(error) {
+                let reason = match error {
+                    .Size => "Oversized code-mode frame"
+                    .Truncated => "early eof"
+                    .Mismatch => "Code mode registration mismatch"
+                    .Invalid => "Invalid code-mode frame"
+                    _ => "$error"
+                }
+                std.sys.Stdio.eprintln("$name: $kind: $reason")
+                return 1
+            }
+        }
+        let c = mode.capabilities
+        let _ = std.sys.Stdio.write_out_or_broken_pipe("$name: Capabilities { persistent: ${c.persistent}, inspect: ${c.inspect}, stack: ${c.stack}, pop: ${c.pop}, bindings: ${c.bindings}, managed_jobs: ${c.managed_jobs}, diagnostics: ${c.diagnostics} }\n")?
+        return 0
+    }
+    std.sys.Stdio.eprintln("Code mode not installed: $name")
+    1
+}

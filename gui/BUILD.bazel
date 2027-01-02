@@ -27,3 +27,9 @@ exports_files([
     "assets/OFL-JetBrainsMono.txt",
     "assets/OFL-geist.txt",
 ])
+
+filegroup(
+    name = "desktop_fonts",
+    srcs = glob(["assets/*.ttf"]),
+    visibility = ["//src/bin:__pkg__"],
+)

@@ -1,0 +1,246 @@
+/// ui/inspector/activity.rs. Both newest-first timelines use one participant
+/// filter. The first entry follows new activity; older entries pin by sequence.
+namespace freehands
+
+priv struct Timeline {
+    priv items: Vec<freehands.peer.Activity> = []
+    priv index: u64 = 0
+    priv top: u64 = 0
+    priv scroll: u64 = 0
+    priv height: u64 = 0
+    priv list: u64 = 0
+}
+
+priv struct Feeds {
+    priv split: u64 = 0
+    priv dragging: bool = false
+    priv filter: str = ""
+    priv focus: u64 = 0
+    priv width: u64 = 0
+    priv top: u64 = 0
+    priv plans: Timeline = Timeline {}
+    priv changes: Timeline = Timeline {}
+}
+
+priv fn select_item(mut t: Timeline, index: u64) {
+    t.index = std.num.min(index, t.items.len().saturating_sub(1))
+    t.scroll = 0
+}
+
+priv fn replace_timeline(mut t: Timeline, move items: Vec<freehands.peer.Activity>) {
+    let old = if t.index < t.items.len() { t.items[t.index].seq } else { 0u64 }
+    if t.index != 0 {
+        t.index = items.len().saturating_sub(1)
+        for i in 0..items.len() { if items[i].seq == old { t.index = i; break } }
+    }
+    if items.is_empty() || items[t.index].seq != old { t.scroll = 0 }
+    t.items = move items
+}
+
+priv fn participant(v: freehands.peer.PeerView, index: u64) -> freehands.peer.Peer {
+    if index == 1 { v.local.clone() } else { v.peers[index - 2].clone() }
+}
+
+priv fn member_index(d: Drawer) -> u64 {
+    let id = d.feeds.filter
+    if id.is_empty() { return 0 }
+    if id == d.view.local.id { return 1 }
+    for i in 0..d.view.peers.len() { if d.view.peers[i].id == id { return i + 2 } }
+    0
+}
+
+priv fn refresh_feeds(mut d: Drawer, changed: bool) {
+    if !d.feeds.filter.is_empty() && member_index(d) == 0 {
+        d.feeds.filter = ""
+        select_item(mut d.feeds.plans, 0)
+        select_item(mut d.feeds.changes, 0)
+    } else if !changed { return }
+    let filter = d.feeds.filter
+    let plans: Vec<freehands.peer.Activity> = []
+    let changes: Vec<freehands.peer.Activity> = []
+    for src in d.history.plans {
+        if filter.is_empty() || filter == src.id { for item in src.items { plans.push(item.clone()) } }
+    }
+    plans.sort_by(|a,b| b.seq.cmp(a.seq))
+    for i in 0..d.history.changes.len() {
+        let item = d.history.changes[d.history.changes.len()-1-i]
+        if filter.is_empty() || item.id == filter { changes.push(item.clone()) }
+    }
+    replace_timeline(mut d.feeds.plans, move plans)
+    replace_timeline(mut d.feeds.changes, move changes)
+}
+
+priv fn open_activity(mut d: Drawer) {
+    d.feeds = Feeds {}
+    d.open = true
+    refresh_feeds(mut d, true)
+}
+
+priv fn focus_member(mut d: Drawer, index: u64) {
+    let n = std.num.min(index, d.view.peers.len() + 1)
+    let id = if n == 0 { "" } else { participant(d.view, n).id.clone() }
+    if id == d.feeds.filter { return }
+    d.feeds.filter = id
+    select_item(mut d.feeds.plans, 0)
+    select_item(mut d.feeds.changes, 0)
+    refresh_feeds(mut d, true)
+}
+
+priv fn timeline_input(mut t: Timeline, code: u32, y: u64) {
+    let step = std.num.max(1u64, t.height.saturating_sub(t.list + 2))
+    let at = t.index
+    if code == terminal.KEY_HOME { select_item(mut t, 0) }
+    if code == terminal.KEY_END { select_item(mut t, std.u64.MAX) }
+    if code == terminal.KEY_UP { select_item(mut t, at.saturating_sub(1)) }
+    if code == terminal.KEY_DOWN { select_item(mut t, at + 1) }
+    if code == terminal.KEY_PAGE_UP { t.scroll = t.scroll.saturating_sub(step) }
+    if code == terminal.KEY_PAGE_DOWN { t.scroll = t.scroll.saturating_add(step) }
+    if code == 0 && y > 0 && y <= t.list { let i = t.top + y - 1; select_item(mut t, i) }
+}
+
+priv fn activity_input(mut d: Drawer, ev: terminal.Event) -> bool {
+    let key = 0u32
+    let y = 0u64
+    if ev is .Key { code, mods, kind } && kind != terminal.KEY_RELEASE {
+        if (mods & terminal.MOD_CTRL) != 0 && (code == 113 || code == 99) { d.open = false; return false }
+        d.feeds.dragging = false
+        if code == terminal.KEY_F1 + 4 { refresh_feeds(mut d,true); return true }
+        if code == terminal.KEY_ESCAPE { d.open = false; return true }
+        if code == terminal.KEY_LEFT || code == terminal.KEY_TAB && mods == terminal.MOD_SHIFT {
+            d.feeds.focus = (d.feeds.focus + 2) % 3
+        } else if code == terminal.KEY_RIGHT || code == terminal.KEY_TAB { d.feeds.focus = (d.feeds.focus + 1) % 3 }
+        key = code
+    } else if ev is .Mouse { kind, button, col, row, .. } {
+        if d.feeds.dragging {
+            d.feeds.split = col.to_u64()+1
+            d.feeds.dragging = kind == terminal.MOUSE_DRAG
+            return true
+        }
+        if row == 0 || row.to_u64() > d.feeds.plans.height + d.feeds.changes.height { return true }
+        if kind == terminal.MOUSE_PRESS && button == 0 && col.to_u64()+1 == d.feeds.width {
+            d.feeds.dragging = true
+            return true
+        }
+        y = row.to_u64() - 1
+        if kind == terminal.MOUSE_SCROLL_DOWN { key = terminal.KEY_DOWN }
+        else if kind == terminal.MOUSE_SCROLL_UP { key = terminal.KEY_UP }
+        else if kind != terminal.MOUSE_PRESS || button != 0 { return true }
+        if col.to_u64() < d.feeds.width { d.feeds.focus = 0 }
+        else if y < d.feeds.plans.height { d.feeds.focus = 1 }
+        else { d.feeds.focus = 2; y -= d.feeds.plans.height }
+    } else { return true }
+    if d.feeds.focus == 0 {
+        let n = member_index(d)
+        if key == terminal.KEY_UP { focus_member(mut d, n.saturating_sub(1)) }
+        if key == terminal.KEY_DOWN { focus_member(mut d, n + 1) }
+        if key == terminal.KEY_HOME { focus_member(mut d, 0) }
+        if key == terminal.KEY_END { focus_member(mut d, std.u64.MAX) }
+        if key == 0 { let i = d.feeds.top + y; if i < d.view.peers.len()+2 { focus_member(mut d, i) } }
+    } else if d.feeds.focus == 1 { timeline_input(mut d.feeds.plans, key, y) }
+    else { timeline_input(mut d.feeds.changes, key, y) }
+    true
+}
+
+priv fn activity_label(e: freehands.peer.Activity, me: str) -> str needs { std.sys.Clock } {
+    let who = if e.id == me { "Me" } else { preview_chars(e.id, 8) }
+    let kind = match e.kind {
+        .Outbox => if e.text.trim().is_empty() { "Cleared" } else { "" }
+        .Locked => "Locked "
+        .Released => "Released "
+        .Edited => "Edited "
+    }
+    let number = if e.message_index is .Some(n) { "#${n}  " } else { "" }
+    let at = if (try std.time.local(std.time.Timestamp { ns: e.at })) is .Ok(dt) { std.time.format_civil(dt, "%H:%M:%S") } else { "--:--:--" }
+    let text = std.text.join(e.text.split_whitespace(), " ")
+    "$number$at  $who  $kind$text"
+}
+
+priv fn draw_timeline(mut line: Timeline, me: str, title: str, focus: bool, width: u64, size: u64, t: tui.Theme, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
+    let n = line.items.len()
+    let pos = line.index
+    line.height = size
+    line.list = std.num.max(1u64, std.num.min(size/2, n))
+    let rows = line.list
+    line.top = std.num.min(n.saturating_sub(rows), std.num.max(std.num.min(line.top, pos), (pos+1).saturating_sub(rows)))
+    let detail: Vec<str> = []
+    if n > 0 {
+        let selected = line.items[pos]
+        let source = if selected.text.trim().is_empty() && selected.kind == .Outbox { "Outbox cleared." } else { selected.text.clone() }
+        chat_tail(source, std.num.max(1u64, width), mut detail)
+    }
+    let room = size.saturating_sub(rows + 1)
+    line.scroll = std.num.min(line.scroll, detail.len().saturating_sub(room))
+    let prefix = if focus { "▶" } else { " " }
+    let heading = "$prefix $title  ${std.num.min(n, pos+1)}/$n"
+    v.col(width: .Fill, height: .Fixed { cells: size.to_u16() }, clip: true) { mut v =>
+        v.text(heading, foreground: if focus { t.accent.foreground } else { t.text.foreground }, background: t.raised, width: .Fill, bold: true)
+        if n == 0 { v.text(if title == "Outbox" { "No messages yet" } else { "No activity yet" }, foreground: t.quiet.foreground) }
+        for i in line.top..std.num.min(line.top + rows, n) {
+            let row = activity_label(line.items[i], me)
+            let bg = if focus { t.accent.foreground } else { t.quiet.foreground }
+            v.text_untrusted(row, width: .Fill, foreground: if i == pos { t.base } else { t.text.foreground }, background: if i == pos { bg } else { t.base }, bold: i == pos)
+        }
+        for i in line.scroll..std.num.min(detail.len(), line.scroll + room) { v.text_untrusted(detail[i], foreground: t.text.foreground) }
+    }
+}
+
+priv fn member_details(d: Drawer, index: u64) -> Vec<str> {
+    let lines: Vec<str> = [""]
+    if index == 0 {
+        lines.push("Current locks")
+        for i in 1..d.view.peers.len()+2 {
+            let p = participant(d.view,i)
+            if p.paths.is_empty() { continue }
+            let name = if i == 1 { "Me" } else { preview_chars(p.id,8) }
+            let paths = std.text.join(p.paths,", ")
+            lines.push("$name · $paths")
+        }
+        if lines.len() == 2 { lines.push("No active locks") }
+    } else {
+        let p = participant(d.view,index)
+        lines.push(p.id.clone())
+        if !p.task.is_empty() { lines.push(p.task.clone()) }
+        for path in p.paths { lines.push("Locked · $path") }
+        for path in p.edited { lines.push("Edited · $path") }
+    }
+    lines
+}
+
+priv fn draw_activity(mut d: Drawer, t: tui.Theme, mut v: tui.View<TurnEvent>) needs { std.sys.Clock } {
+    let width = v.width().to_u64()
+    let height = v.height().to_u64().saturating_sub(3)
+    let cut = inspector_width(width,d.feeds.split)
+    let upper = (height * 57 + 50) / 100
+    let index = member_index(d)
+    d.feeds.width = cut
+    d.feeds.top = std.num.max(std.num.min(index, d.feeds.top), (index+1).saturating_sub(height))
+    let me = d.view.local.id.clone()
+    let title = if me.is_empty() { "Outbox · peering is off for this session" } else { "Peers · ${d.view.peers.len()} connected" }
+    let focus = d.feeds.focus
+    v.col(width: .Fill, height: .Fill, background: t.base) { mut v =>
+        v.text(title, width: .Fill, foreground: t.title.foreground, bold: true)
+        v.row(width: .Fill, height: .Fill, clip: true) { mut v =>
+            if cut > 0 {
+            v.col(width: .Fixed { cells: (cut-1).to_u16() }, height: .Fill, clip: true) { mut v =>
+                for i in d.feeds.top..std.num.min(d.view.peers.len()+2, d.feeds.top+height) {
+                    let name = if i == 0 { "All participants" } else {
+                        let p = participant(d.view, i)
+                        let id = if i == 1 { "Me" } else { preview_chars(p.id, 8) }
+                        "$id · ${p.phase}  ${p.title}"
+                    }
+                    let style = selection(t,i == index)
+                    if i != index { style.background = t.raised }
+                    v.text_untrusted(name,style)
+                }
+                for detail in member_details(d,index) { v.text_untrusted(detail,foreground: t.quiet.foreground) }
+            }
+            draw_splitter(height,d.feeds.dragging,t,mut v)
+            }
+            v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+                draw_timeline(mut d.feeds.plans, me, "Outbox", focus == 1, width-cut, upper, t, mut v)
+                draw_timeline(mut d.feeds.changes, me, "Locks & edits", focus == 2, width-cut, height-upper, t, mut v)
+            }
+        }
+        v.text("  Tab pane · ↑↓ item · PgUp/Dn read · Drag ↔ · F5 refresh · Esc chat", foreground: t.quiet.foreground)
+    }
+}

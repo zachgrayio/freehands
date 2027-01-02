@@ -1,0 +1,176 @@
+/// Public answers and private SELF history share one Responses envelope.
+namespace freehands
+
+priv fn message(role: str, text: str, images: Vec<str> = [], ends: Vec<u64> = []) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str { value: "message" })
+    item.push("role", .Str { value: role.clone() })
+    let parts = std.buf.new<std.json.Value>()
+    let start = 0u64
+    for i in 0..images.len() {
+        let end = if i < ends.len() { ends[i] } else { text.len() }
+        if start < end { parts.push(input_text(text[start..end])) }
+        start = end
+        let data = std.json.object()
+        data.push("type", .Str { value: "input_image" })
+        data.push("image_url", .Str { value: images[i].clone() })
+        parts.push(data.finish())
+    }
+    if start < text.len() || images.is_empty() { parts.push(input_text(text[start..text.len()])) }
+    item.push("content", .List { items: move parts })
+    item.finish()
+}
+
+priv fn input_text(text: str) -> std.json.Value {
+    let part = std.json.object()
+    part.push("type", .Str { value: "input_text" })
+    part.push("text", .Str { value: text.clone() })
+    part.finish()
+}
+
+/// The original transcript may contain server IDs. Never send these as
+/// references in store:false input; preserve call_id for exactly one result.
+priv fn replay_item(item: std.json.Value) -> Option<std.json.Value> {
+    let kind = field(item, "type")
+    if kind == "reasoning" && field(item, "encrypted_content").is_empty() { return .None }
+    if kind == "message" || kind == "reasoning" || kind == "function_call" {
+        if item is .Object { keys, values } {
+            let copy = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] != "id" { copy.push(keys[i].clone(), values[i].clone()) }
+            }
+            return .Some(copy.finish())
+        }
+    }
+    .Some(item.clone())
+}
+
+/// src/session/input.rs: cache one nonblank text part per stable region.
+/// The peer tail is deliberately outside both regions. Only the outgoing
+/// copy is rewritten; the SELF journal keeps its original roles and parts.
+priv fn mark_cache(mut input: Vec<std.json.Value>, first: u64, end: u64, ttl: str) {
+    let i = end
+    while i > first {
+        i -= 1
+        if field(input[i],"type") != "message" { continue }
+        let content = input[i].get_view("content") ?? continue
+        if content is .List { items } {
+            let j = items.len()
+            while j > 0 {
+                j -= 1
+                if field(items[j],"type") != "input_text" || field(items[j],"text").trim_view().is_empty() { continue }
+                let marker = std.json.object()
+                marker.push("type", .Str { value: "ephemeral" })
+                marker.push("ttl", .Str { value: ttl.clone() })
+                let parts = items.clone()
+                parts[j] = replace_key(items[j],"cache_control",.Some(marker.finish()))
+                input[i] = replace_key(input[i],"content",.Some(.List { items: move parts }))
+                return
+            }
+        }
+    }
+}
+
+priv fn bridge_history(mut input: Vec<std.json.Value>, history: Vec<std.json.Value>, start: u64, stable: u64, ttl: str) {
+    let conversation = false
+    for i in 0..start { if field(history[i],"role") == "user" { conversation = true; break } }
+    let system = 0u64
+    for i in 0..input.len() {
+        let role = field(input[i],"role")
+        if role == "user" { conversation = true }
+        if role == "developer" {
+            if conversation { input[i] = replace_key(input[i],"role",.Some(.Str { value: "user" })) }
+            else if i == system && i < stable { system += 1 }
+        }
+    }
+    if !ttl.is_empty() {
+        mark_cache(mut input,0,system,ttl)
+        mark_cache(mut input,system,stable,ttl)
+    }
+}
+
+@derive(Copy)
+priv struct UsageTotals {
+    priv cost: f64 = 0.0
+    priv priced: u64 = 0
+    priv calls: u64 = 0
+    priv input: u64 = 0
+    priv cached: u64 = 0
+    priv output: u64 = 0
+    priv context: u64 = 0
+}
+
+priv fn count(item: std.json.Value, key: str) -> Option<u64> {
+    let n = item.get_view(key) ?? return .None
+    n.as_u64()
+}
+
+priv fn record_usage(mut u: UsageTotals, response: std.json.Value) {
+    u.calls = u.calls.saturating_add(1)
+    let usage = response.get_view("usage") ?? return
+    if count(usage, "input_tokens") is .Some(tokens) {
+        u.context = tokens
+        u.input = u.input.saturating_add(tokens)
+        if usage.get_view("input_tokens_details") is .Some(detail) {
+            u.cached = u.cached.saturating_add(std.num.min(tokens, count(detail, "cached_tokens") ?? 0))
+        }
+    }
+    u.output = u.output.saturating_add(count(usage, "output_tokens") ?? 0)
+}
+
+priv struct Invocation { priv id: str, priv name: str, priv arguments: str }
+priv struct Reply {
+    priv items: Vec<std.json.Value> = []
+    priv calls: Vec<Invocation> = []
+    priv text: str = ""
+    priv refused: bool = false
+    priv compacted: bool = false
+}
+
+priv fn envelope(response: std.json.Value, history: Vec<std.json.Value>, stored: bool = false) -> Reply fails { ModelError } {
+    let output = response.get_view("output") ?? fail ModelError.Malformed
+    if !output.is_array() { fail ModelError.Malformed }
+    let tracker = Pairs {}
+    // In API mode the server owns the preceding calls, not our result delta.
+    if !stored {
+        for item in history { if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall } }
+    }
+    let result = Reply {}
+    for i in 0..output.len() {
+        let item = output.at_view(i) ?? fail ModelError.Malformed
+        if !item.is_object() { fail ModelError.Malformed }
+        match field(item, "type") {
+            "function_call" => {
+                if !pair_item(mut tracker, item) { fail ModelError.DuplicateCall }
+                result.calls.push(Invocation { id: field(item, "call_id"), name: field(item, "name"), arguments: field(item, "arguments") })
+            }
+            "message" => {
+                if field(item, "role") != "assistant" { fail ModelError.Malformed }
+                let parts = item.get_view("content") ?? fail ModelError.Malformed
+                if !parts.is_array() { fail ModelError.Malformed }
+                for j in 0..parts.len() {
+                    let part = parts.at_view(j) ?? fail ModelError.Malformed
+                    let refusal = field(part, "refusal")
+                    if !refusal.trim_view().is_empty() { result.refused = true; result.text.push(refusal) }
+                    else { result.text.push(field(part, "text")) }
+                }
+            }
+            "reasoning" => ()
+            "compaction" if stored => result.compacted = true
+            "" | "function_call_output" => fail ModelError.Malformed
+            // Preserve opaque provider metadata, never dispatch it as a tool.
+            _ => ()
+        }
+        if !stored && replay_item(item) is .Some(wire) { result.items.push(wire) }
+    }
+    if result.refused && !result.calls.is_empty() { fail ModelError.InvalidCall }
+    result
+}
+
+priv fn tool_output(id: str, text: str) -> std.json.Value {
+    let item = std.json.object()
+    item.push("type", .Str { value: "function_call_output" })
+    item.push("call_id", .Str { value: id.clone() })
+    item.push("output", .Str { value: text.clone() })
+    item.finish()
+}

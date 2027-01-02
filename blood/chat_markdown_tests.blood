@@ -1,0 +1,159 @@
+namespace freehands
+
+test "rendered search crosses emphasis and inline code, repeated wide marks survive wrapping" {
+    let b = markdown_body("x **猫**É `猫é` y")
+    assert b.text == "x 猫É 猫é y"
+    assert b.spans[1].ink.bold
+    for width in [3u64, 5, 80] {
+        let rows: Vec<str> = []
+        let styles: Vec<StyledRow> = []
+        wrap_body(b, width, mut rows, mut styles, "猫é")
+        let marked = ""
+        for row in styles {
+            let start = 0u64
+            for span in row.spans {
+                if span.ink.found { marked.push(rows[row.row][start..span.end]) }
+                start = span.end
+            }
+        }
+        assert marked == "猫É猫é"
+    }
+    assert mark_matches("x👨‍👦Y", "👦")[0] == (1u64, "x👨‍👦".len())
+}
+
+test "Markdown keeps headings, tasks, fenced syntax, escaped table cells and Unicode, but not terminal controls" {
+    let body = markdown_body("# Ready\n\n- [x] go\n- [ ] wait\n\n```rust\nlet answer = 42;\n```\n\n> *quote*\n\n|K|V|\n|--|--|\n|A\\|B|**42**|\n\n&#27;[31mred\u{1b}[0m")
+    assert body.text.starts_with("Ready\n\n- ☑ go\n- ☐ wait")
+    assert body.text.contains("let answer = 42;") && body.text.contains("│ quote")
+    assert body.text.contains("┌─────┬────┐\n│ K   │ V  │\n├─────┼────┤\n│ A|B │ 42 │\n└─────┴────┘")
+    assert !body.text.contains("\u{1b}")
+    let keyword = false
+    for span in body.spans { if span.ink.tone == .Keyword { keyword = true } }
+    assert keyword
+}
+
+test "search filters displayed text across styles but copy retains exact Markdown through a streamed answer" {
+    let f = ChatFeed { search: .Some(FeedSearch {}) }
+    feed_answer(mut f, "Intro\n\n")
+    let filter = f.search.take() ?? fail std.NotFound {}
+    filter.query.set_text("cargo.toml")
+    f.search = .Some(filter)
+    let rows: Vec<str> = []
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows.is_empty()
+    feed_append(mut f, "**Cargo**.")
+    feed_append(mut f, "`toml`")
+    let _ = search_layout(mut f, 40, 5, mut rows)
+    assert rows == [" │", " │─ Intro", " │", " │  Cargo.toml"]
+    assert message_text(f.lines[0]) == .Some("Intro\n\n**Cargo**.`toml`")
+    f.search = .None
+    rows.clear()
+    feed_layout(mut f, false, 14, mut rows)
+    for row in f.styles { for run in row.spans { assert !run.ink.found } }
+}
+
+priv fn diagram_rows(body: Body, width: u64, needle: str = "") -> str {
+    let rows: Vec<str> = []
+    let styles: Vec<StyledRow> = []
+    wrap_body(body, width, mut rows, mut styles, needle)
+    std.text.join(rows, "\n")
+}
+
+test "Mermaid stream and replay keep the source and use it again on narrow screens" {
+    let source = "**Before**\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Deploy]\n```\n\nAfter `code`"
+    let b = markdown_body(source)
+    let wide = diagram_rows(b, 80)
+    assert wide.contains("Before") && wide.contains("After code") && !wide.contains("flowchart")
+    assert wide.contains("Build") && wide.contains("Deploy") && wide.contains("┌")
+    assert diagram_rows(b, 16).contains("flowchart") && diagram_rows(b, 80) == wide
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, source[0..15].clone())
+    feed_layout(mut f, false, 80, mut rows)
+    feed_append(mut f, source[15..source.len()])
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert std.text.join(rows, "\n").contains("┌")
+    assert message_text(f.lines[0]) == .Some(source)
+}
+
+test "Mermaid only replaces complete top level fences" {
+    let body = markdown_body("````markdown\n```mermaid\ngraph LR; X-->Y\n```\n````\n```mermaid\nunknownDiagram\n```\n```mermaid\ngraph LR; A-->B\n")
+    let text = diagram_rows(body, 80)
+    assert text.contains("X-->Y") && text.contains("unknownDiagram") && text.contains("A-->B") && !text.contains("┌")
+}
+
+test "multiple diagrams preserve links and searchable labels" {
+    let body = markdown_body("[Guide][docs]\n\n~~~Mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n~~~\n\n```mermaid\ngraph TD; A[Start]-->B[Finish]\n```\n\n[docs]: /guide")
+    let text = diagram_rows(body, 100, "alice")
+    assert text.contains("Guide") && body.links[0] == "/guide" && text.contains("Hello") && text.contains("Finish")
+    assert !text.contains("sequenceDiagram") && !text.contains("graph TD")
+}
+
+test "LaTeX stream and replay show Unicode but copy the exact source" {
+    let source = r"**Math** $x^2$ and \( \alpha + \beta \).
+
+\[
+\frac{1}{2}
+\]
+
+$$\sqrt{x_1}$$
+
+```math
+y^3
+```
+
+```latex
+\pi
+```"
+    let b = markdown_body(source)
+    assert b.text == "Math x² and α + β.\n\n½\n\n√(x₁)\n\ny³\n\nπ"
+    let f = ChatFeed {}
+    let rows: Vec<str> = []
+    feed_answer(mut f, source[0..12].clone())
+    feed_layout(mut f, false, 80, mut rows)
+    feed_append(mut f, source[12..source.len()])
+    rows.clear()
+    feed_layout(mut f, false, 80, mut rows)
+    assert std.text.join(rows, "\n").contains("Math x² and α + β.")
+    assert message_text(f.lines[0]) == .Some(source)
+}
+
+test "LaTeX preserves code, prices, links and incomplete math" {
+    let source = r"Cost $5 and $10, `$x^2$` and `\(y^3\)` vs $2 + 2 = 4$.
+
+[guide](https://example.org/$x^2$) and $x^2$
+
+```rust
+// $x^2$
+```
+
+```latex
+y^3"
+    let body = markdown_body(source)
+    assert body.text.contains(r"Cost $5 and $10, $x^2$ and \(y^3\) vs 2 + 2 = 4.")
+    assert body.links[0] == r"https://example.org/$x^2$"
+    assert body.text.contains("and x²") && body.text.contains(r"// $x^2$") && body.text.ends_with("y^3")
+    assert markdown_body(r"$\unknown{x}$").text == r"$\unknown{x}$"
+    assert markdown_body("Before\n\\[x^2\\]\nAfter").text == "Before\nx²\nAfter"
+}
+
+test "LaTeX display boundaries and generated punctuation stay plain text" {
+    let body = markdown_body(r"*First*
+\[x^2\]
+$$y^3$$
+Last")
+    assert body.text == "First\nx²\ny³\nLast"
+    let literal = markdown_body(r"`$x$` and $\text{[label](dest)}$ or $x^{abc}$")
+    assert literal.links.is_empty()
+    assert literal.text == r"$x$ and [label](dest) or x^(abc)"
+    assert markdown_body(r"\$x^2\$ and $x^2$").text == r"$x^2$ and x²"
+}
+
+test "literal backtick runs and unmatched link destinations do not hide later math" {
+    assert markdown_body(r"a ` then $x^2$").text == "a ` then x²"
+    assert markdown_body(r"`` unclosed `code $x^2$` then \(y^3\)").text == r"`` unclosed code $x^2$ then y³"
+    assert markdown_body(r"literal ]( then $x^2$").text == "literal ]( then x²"
+    let linked = markdown_body(r"literal ]( [link](https://example.org/($x^2$)) and $y^3$")
+    assert linked.links[0] == r"https://example.org/($x^2$)" && linked.text.ends_with("and y³")
+}

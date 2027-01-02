@@ -1,0 +1,246 @@
+/// The server is independent of rustls. Only tests construct a local CA;
+/// the CLI always uses the platform verifier. No external network access.
+namespace freehands
+
+@derive(Eq, Copy)
+priv enum Exchange { Mcp, Reuse, WebSocket, Plan, Multiplex }
+
+priv linear struct SecureFixture {
+    priv listener: std.os.Fd
+    priv server: tls.TlsServer
+    priv mode: Exchange
+}
+
+priv fn exchange_frames(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        let line = s.read_line_str(4096, std.u64.MAX)? ?? return false
+        if line != "GET /v1/responses HTTP/1.1" || s.alpn() != .Some("http/1.1") { return false }
+        let key = ""
+        let auth = false
+        let session = false
+        loop {
+            let h = s.read_line_str(4096, std.u64.MAX)? ?? return false
+            if h.is_empty() { break }
+            if h.lower().starts_with("sec-websocket-key:") { key = h[18..h.len()].trim() }
+            if h == "authorization: Bearer test-only" { auth = true }
+            if h == "session_id: test-session" { session = true }
+        }
+        if !auth || !session || key.is_empty() { return false }
+        let accept = http.websocket_accept_key(key)
+        let reply = std.bytes.Bytes.new()
+        reply.push_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\n\r\n")
+        http.ws_encode_frame_into(mut reply, true, 9, b"ping", .None)
+        s.write_all(reply.view_of(), std.u64.MAX)?
+        let wire = std.bytes.Bytes.new()
+        for opcode in [10u8, 9u8, 1u8] {
+            loop {
+                match http.ws_decode_frame(wire.view_of(), 65536) {
+                    .Incomplete => { if s.read(mut wire, 8192, std.u64.MAX)? == 0 { return false } }
+                    .Frame { frame, consumed } => {
+                        if frame.opcode != opcode || !frame.masked { return false }
+                        if opcode == 10 && frame.payload.view_of() != b"ping" { return false }
+                        if opcode == 9 {
+                            if frame.payload.len() != 16 { return false }
+                            let pong = http.ws_encode_frame(true, 10, b"stale", .None)
+                            http.ws_encode_frame_into(mut pong, true, 10, frame.payload.view_of(), .None)
+                            s.write_all(pong.view_of(), std.u64.MAX)?
+                        }
+                        if opcode == 1 && frame.payload.len() != 49152 { return false }
+                        wire.consume(consumed)
+                        break
+                    }
+                    _ => return false
+                }
+            }
+        }
+        let frame = http.ws_encode_frame(true, 1, b"done", .None)
+        s.write_all(frame.view_of()[0..1], std.u64.MAX)?
+        s.write_all(frame.view_of()[1..frame.len()], std.u64.MAX)?
+        true
+    } catch { _ => false }
+}
+
+priv fn exchange_mcp(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        if s.read_line_str(4096, std.u64.MAX)? != .Some("POST /v1 HTTP/1.1") { return false }
+        let auth = false
+        let size = 0u64
+        loop {
+            let line = s.read_line_str(4096, std.u64.MAX)? ?? return false
+            if line.is_empty() { break }
+            if line == "authorization: Bearer test-only" { auth = true }
+            if line.lower().starts_with("content-length:") { size = std.num.parse_u64(line[15..line.len()].trim())? }
+        }
+        if !auth || size != 2 { return false }
+        let body = std.bytes.Bytes.new()
+        while body.len() < size { if s.read(mut body, size - body.len(), std.u64.MAX)? == 0 { return false } }
+        if body.view_of() != b"{}" { return false }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: lane-4\r\nTransfer-Encoding: chunked\r\n\r\n")
+        http.encode_chunk(mut bytes,b"data: {\"id\":4,\"jsonrpc\":\"2.0\",")
+        http.encode_chunk(mut bytes,b"\"result\":{\"ok\":true}}\n\n")
+        s.write_all(bytes.view_of(), std.u64.MAX)?
+        true
+    } catch { _ => false }
+}
+
+/// Exactly one accepted connection: the notification body must be drained
+/// before the next RPC and DELETE must carry the negotiated session.
+priv fn exchange_reuse(mut s: http.Socket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    try {
+        for i in 0..4 {
+            let verb = if i == 3 { "DELETE" } else { "POST" }
+            if s.read_line_str(4096,std.u64.MAX)? != .Some("$verb /v1 HTTP/1.1") { return false }
+            let session = false
+            let version = false
+            let size = 0u64
+            loop {
+                let line = s.read_line_str(4096,std.u64.MAX)? ?? return false
+                if line.is_empty() { break }
+                let key = line.lower()
+                if key == "mcp-session-id: test-session" { session = true }
+                if key == "mcp-protocol-version: 2025-06-18" { version = true }
+                if key.starts_with("content-length:") { size = std.num.parse_u64(key[15..key.len()].trim())? }
+            }
+            if i > 0 && (!session || !version) { return false }
+            let body = std.bytes.Bytes.new()
+            while body.len() < size { if s.read(mut body,size-body.len(),std.u64.MAX)? == 0 { return false } }
+            let text = match i {
+                0 => r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#
+                1 => "ack"
+                2 => r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#
+                _ => ""
+            }
+            s.write_all("HTTP/1.1 200 OK\r\nMcp-Session-Id: test-session\r\nContent-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n$text",std.u64.MAX)?
+        }
+        true
+    } catch { _ => false }
+}
+
+priv fn serve_fixture(move f: SecureFixture) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let SecureFixture { server, listener, mode } = move f
+    defer server.close()
+    defer std.sys.Net.close_quiet(move listener)
+    let fd = std.sys.Net.accept(listener) ?? return false
+    std.sys.Net.set_nonblocking(fd, true) ?? { std.sys.Net.close_quiet(move fd); return false }
+    let hs = tls.io.Handshake.server_manual(server, move fd, [5u8; 32])
+    let s: http.Socket = try { http.Socket.handshake(move hs, std.u64.MAX)? } catch { _ => return false }
+    defer s.close()
+    match mode {
+        .Reuse => exchange_reuse(mut s)
+        .Mcp => exchange_mcp(mut s)
+        .WebSocket => exchange_frames(mut s)
+        .Plan => exchange_plan(mut s)
+        .Multiplex => exchange_concurrent(mut s)
+    }
+}
+
+priv fn verified_exchange(mode: Exchange) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process } fails { Usage, std.sys.IoError, tls.CertWriteError, tls.ServerConfigError, ReadError, ModelError } {
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 },
+        not_after: std.time.Timestamp { ns: 4_102_444_800_000_000_000 },
+    }
+    let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "test only", key: [1u8; 32], serial: [1u8; 16], validity })?
+    let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root.view_of(), [1u8; 32], [2u8; 32], [2u8; 16])?
+    let pem = tls.cert_pem(root.view_of())
+    for trust in [false, true] {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let (endpoint, server) = {
+            errdefer std.sys.Net.close_quiet(move listener)
+            let port = std.sys.Net.local_port(listener)?
+            let endpoint = api_endpoint("https://127.0.0.1:$port/v1", "test-only")?
+            let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2u8; 32])?, names: ["localhost"] }
+            let server = tls.TlsServer.from_config(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: [if mode == .Plan || mode == .Multiplex { "h2" } else { "http/1.1" }] })?
+            (endpoint, server)
+        }
+        let fixture = SecureFixture { listener, server, mode }
+        let thread = match std.sys.Thread.spawn(move fixture, std.sys.Thread.Options {}, serve_fixture) {
+            .Ok(t) => t
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                let SecureFixture { listener: fd, server: unused, .. } = move arg
+                std.sys.Net.close_quiet(move fd)
+                unused.close()
+                fail Usage {}
+            }
+        }
+        defer { assert std.sys.Thread.join(move thread) == trust }
+        if mode == .Multiplex {
+            assert concurrent_posts(endpoint, if trust { .Some(pem.view_of()) } else { .None }) == trust
+            continue
+        }
+        if mode == .Plan {
+            let url = http.parse_url("${endpoint.base}/responses") ?? fail Usage {}
+            let jobs = job_pool(.None, [])
+            defer close_jobs(move jobs)
+            let state = SocketState {}
+            let large = "α".repeat(66000)
+            let body = summary_body(Meta { id: "test-session", cwd: "", mode: .Local, model: "test", effort: "low",
+                updated: 0, calls: 0, input: 0, cached: 0, output: 0, context: 0, cost: 0.0 }, large, 2000, true, true)
+            let pool = plan_pool()
+            defer close_plan_pool(move pool)
+            let result = try post_response(pool, url, "test-session", "test-only", body, jobs, mut state, false, if trust { .Some(pem.view_of()) } else { .None })
+            if trust {
+                let parts = match move result { .Ok(value) => value, .Err(err) => fail err }
+                assert parts.len() == 1 && field(parts[0].response, "id") == "abc" && parts[0].deltas == "hello α"
+                assert state.first is .Some(_) && state.progress && !state.steered && state.parent is .None
+            } else { assert result is .Err(ModelError.Connect) && !state.received }
+            continue
+        }
+        if mode == .Mcp || mode == .Reuse {
+            let spec = McpServer { name: "demo", url: endpoint.base.clone(), headers: [("authorization", "Bearer test-only")] }
+            let client = McpClient { child: .None }
+            defer drop_client(move client)
+            let result = try http_rpc(mut client,spec,"{}",if mode == .Reuse { 1u64 } else { 4u64 },std.u64.MAX,{ => false },if trust { .Some(pem.view_of()) } else { .None })
+            if trust {
+                assert result is .Ok(value) && std.json.encode(value) == r#"{"ok":true}"#
+                if mode == .Reuse {
+                    assert client.session_id == "test-session"
+                    client.version = "2025-06-18"
+                    for id in [0u64,2] { let _ = http_rpc(mut client,spec,"{}",id,std.u64.MAX,{ => false },.Some(pem.view_of()))? }
+                } else { assert client.session_id == "lane-4" }
+            } else { assert result is .Err && client.session_id.is_empty() }
+            continue
+        }
+        let result = try connect_responses(endpoint, "test-session", Bearer { token: endpoint.token.clone(), plan: false }, if trust { .Some(pem.view_of()) } else { .None })
+        match move result {
+            .Err(err) => { assert !trust && err is .Connect }
+            .Ok(conn) => {
+                let ResponseSocket { channel, .. } = move conn
+                let ws = match move channel { .Some(c) => move c, .None => fail Usage {} }
+                defer abort_ws(move ws)
+                assert trust
+                assert next_ws_event(mut ws, std.u64.MAX)? is .Some(.Ping(_))
+                assert idle_ready(mut ws) && probe_ws(mut ws)
+                let text = ""
+                for _i in 0..49152 { text.push("x") }
+                send_ws_text(mut ws, text, std.u64.MAX)?
+                assert next_ws_event(mut ws, std.u64.MAX)? is .Some(.Message(.Text("done")))
+                ws.pending.push_back(.Message(.Text("unsolicited")))
+                assert !idle_ready(mut ws)
+            }
+        }
+    }
+}
+
+test "WSS verifies the server before upgrade and carries ping and multi-record frames" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(.WebSocket)?
+    }
+}
+
+test "MCP HTTPS verifies before POST and decodes chunked events and session headers" {
+    provide { rustls.Native, std.sys.Dns.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Threads.Live, std.sys.SystemProcess } {
+        verified_exchange(.Mcp)?
+        verified_exchange(.Reuse)?
+    }
+}
+
+
+test "MCP Windows shim dispatch passes values through environment, never command source" {
+    let env: Vec<str> = ["Freehands_Mcp_Arg_0=old"]
+    let script = mcp_script("tool.cmd",["a & b","%TEMP%"],mut env)?
+    assert script == "\"%FREEHANDS_MCP_ARG_0%\" \"%FREEHANDS_MCP_ARG_1%\" \"%FREEHANDS_MCP_ARG_2%\""
+    assert env == ["FREEHANDS_MCP_ARG_0=tool.cmd","FREEHANDS_MCP_ARG_1=a & b","FREEHANDS_MCP_ARG_2=%TEMP%"]
+    assert (try mcp_script("tool.cmd",["bad\"arg"],mut env)) is .Err(_)
+}

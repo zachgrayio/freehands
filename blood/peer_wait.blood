@@ -1,0 +1,72 @@
+/// On Windows, iceoryx and std.sys.Poll have independent descriptor tables.
+/// A single waiter exclusively borrows the thread-safe IPC listener until
+/// join. The owner keeps the notifier, all authoritative state and the same
+/// poller as on Unix. Never pass an iceoryx PAL index to the OS as a socket.
+namespace freehands.peer
+
+priv struct PendingHints { priv stop: bool = false, priv hints: Hints = Hints {} }
+priv linear struct WaitTask {
+    priv listener: std.sync.Shared<std.sync.Mutex<iceoryx2.Listener>>
+    priv wake: std.sys.Waker
+    priv pending: std.sync.Shared<std.sync.Mutex<PendingHints>>
+}
+priv linear struct PeerWait {
+    priv pending: std.sync.Shared<std.sync.Mutex<PendingHints>>
+    priv thread: std.sys.Thread<()>
+}
+
+priv fn release_wait(move task: WaitTask) needs { Iox } {
+    let WaitTask { wake, pending, listener } = move task
+    release_listener(move listener)
+    std.sys.Waker.release(move wake)
+    std.sync.Shared.release_mutex(move pending)
+}
+
+priv fn listen_events(move task: WaitTask) needs { Iox } {
+    defer release_wait(move task)
+    while !task.pending.with_mutex(|mut p: PendingHints| p.stop) {
+        // Same bound as the owner's maintenance sweep in case the final
+        // wake is lost during teardown. No timer wake is sent to the owner.
+        let events = task.listener.with_mutex(|mut rx| try iceoryx2.wait(rx, 2_000_000_000))
+        let .Ok(batch) = events else { task.wake.wake(); return }
+        if batch.is_empty() { continue }
+        let h = event_hints(batch)
+        task.pending.with_mutex(|mut p: PendingHints| {
+            p.hints.incoming = h.incoming || p.hints.incoming
+            p.hints.changed = h.changed || p.hints.changed
+            p.hints.lifecycle = h.lifecycle || p.hints.lifecycle
+        })
+        task.wake.wake()
+    }
+}
+
+priv fn peer_wait(wake: Wake,mut poll: std.sys.Poller) -> Option<PeerWait> needs { Iox, std.sys.Threads } {
+    let .Events { listener, .. } = wake else { return .None }
+    let w = poll.waker(std.sys.Token { raw: 2 }) ?? return .None
+    let pending = std.sync.Shared.new_mutex<PendingHints>(PendingHints {})
+    let task = WaitTask { listener: listener.share(), wake: move w, pending: pending.share() }
+    match std.sys.Thread.spawn(move task,std.sys.Thread.Options {},listen_events) {
+        .Ok(thread) => .Some(PeerWait { pending: move pending, thread: move thread })
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            release_wait(move arg)
+            std.sync.Shared.release_mutex(move pending)
+            .None
+        }
+    }
+}
+
+priv fn take_hints(r: PeerWait) -> Hints {
+    r.pending.with_mutex(|mut p: PendingHints| std.mem.replace(mut p.hints,Hints {}))
+}
+
+priv fn stop_peer_wait(move state: Option<PeerWait>, wake: Wake) needs { Iox } {
+    if move state is .Some(s) {
+        let PeerWait { pending, thread } = move s
+        pending.with_mutex(|mut p: PendingHints| { p.stop = true })
+        // ID zero carries no state and is ignored by all peers.
+        if wake is .Events { notifier, .. } { let _ = try notify(notifier,0) }
+        std.sys.Thread.join(move thread)
+        std.sync.Shared.release_mutex(move pending)
+    }
+}

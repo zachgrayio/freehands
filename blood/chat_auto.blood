@@ -1,0 +1,95 @@
+/// src/agent/mod.rs::reload_auto. Route indices belong to one committed
+/// provider order. Only remap between turns, before dequeuing a follow-up.
+namespace freehands
+
+priv fn pinned_auto(options: ExecOptions) -> bool needs { std.sys.Env } {
+    options.providers is .Some(_) || std.sys.Env.var("FREEHANDS_AUTO_PROVIDERS") is .Some(_)
+}
+
+priv fn mode_label(r: Route) -> str {
+    if !r.auto { return "${provider_label(r.modes[0])} ▾" }
+    let n = r.modes.len()
+    let warning = if r.warnings.is_empty() { "" } else { "  F5 !" }
+    "Auto · $n/${n + r.warnings.len()} ▾$warning"
+}
+
+priv fn auto_names(r: Route) -> Vec<str> {
+    let ids: Vec<str> = []
+    for p in r.modes { ids.push(p.name.clone()) }
+    ids
+}
+
+priv fn reorder_books(mut books: Notebooks, mut s: Chat, old: Vec<str>, ids: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let next = Vec.new_linear<Option<Interpreter>>()
+    let sheets: Vec<Sheet> = []
+    let selected: Option<u64> = .None
+    let input: Option<u64> = .None
+    let opened: Option<u64> = .None
+    let removed: Vec<str> = []
+    for id in old { if !ids.contains(id) { removed.push(id.clone()) } }
+    for id in ids {
+        let slot: Option<Interpreter> = .None
+        let sheet = Sheet {}
+        for i in 0..old.len() {
+            if old[i] != id { continue }
+            if s.composer.active == .Some(i) { input = .Some(sheets.len()) }
+            if s.selected_sheet == .Some(i) { selected = .Some(sheets.len()) }
+            if s.worksheet == .Some(i) { opened = .Some(sheets.len()) }
+            if i < s.sheets.len() { sheet = std.mem.replace(mut s.sheets[i], Sheet {}) }
+            if move (try books.slots.swap_remove(i)) is .Ok(child) {
+                discard_worker(move slot)
+                slot = move child
+                books.slots.push_linear(.None)
+                books.slots.swap(i, books.slots.len_linear() - 1)
+            }
+            break
+        }
+        next.push_linear(move slot)
+        sheets.push(sheet)
+    }
+    close_slots(std.mem.replace(mut books.slots, move next))
+    if !removed.is_empty() {
+        for (owner, file) in books.rows.files {
+            if removed.contains(owner) && !file.is_empty() { let _ = try std.sys.Fs.remove(file) }
+        }
+        books.rows.files.retain(|entry| !removed.contains(entry.0))
+        books.notes.push("[harness] Disabled Auto providers: ${std.text.join(removed, ", ")}. Their bindings are gone. Other notebooks are unchanged.")
+    }
+    s.sheets = sheets
+    s.composer.active = input
+    s.composer.cursor = .None
+    s.composer.waiting = false
+    if input is .None { s.composer = CellComposer {} }
+    s.selected_sheet = selected
+    s.worksheet = opened
+    s.tabs.clear()
+    s.dock.folded.clear()
+}
+
+priv fn reload_auto(login: Vec<(str,str)>, mut s: Chat, mut lane: Lane, mut current: Route, next: Route) -> str needs {
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} fails { std.sys.IoError } {
+    let ids = auto_names(next)
+    let old = auto_names(current)
+    if ids == old { current.warnings = next.warnings.clone() }
+    else {
+        let r = next.clone()
+        r.interactive = true
+        r.chat_prompt = .Some(solo_prompt(r, lane.record.dir, notebook_env(login), lane.record.meta.mode, lane.peering.client is .None) ?? fail provider_error("Code mode prompt unavailable"))
+        reorder_books(mut lane.books, mut s, old, ids)
+        if lane.socket.take() is .Some(conn) { abort_socket(move conn) }
+        lane.socket_state = SocketState {}
+        current = r
+    }
+    "Auto providers · ${std.text.join(ids, ", ")}"
+}
+
+priv fn commit_auto(mut e: Dispatcher, mut s: Chat) needs {
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, std.sys.Net, std.sys.Poll, rustls.Native,
+} {
+    let next = s.pending_auto.take() ?? return
+    let lane = e.ready.swap_remove(0) ?? return
+    defer e.ready.push_linear(move lane)
+    let status = reload_auto(e.defaults.login, mut s, mut lane, mut e.defaults.modes, next) ?? "Error: Auto update failed"
+    feed_push(mut s.feed, status)
+}

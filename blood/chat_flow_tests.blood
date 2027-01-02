@@ -1,0 +1,202 @@
+namespace freehands
+
+test "streamed tree: flushes complete blocks only and keeps one copy source" {
+    let f = ChatFeed {}
+    feed_delta(mut f,"**Hello")
+    assert f.lines.is_empty()
+    feed_delta(mut f,"**\n\n")
+    feed_delta(mut f,"~~~~sql\nselect 1;\n\n~~~\n")
+    assert f.lines.len() == 1 && message_text(f.lines[0]) == .Some("**Hello**\n\n")
+    feed_delta(mut f,"~~")
+    feed_delta(mut f,"~~\n\nlast")
+    assert f.stream.fence == 0 && f.stream.partial == "last"
+    end_stream(mut f)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,70,mut rows)
+    assert rows.contains(" │─ Hello") && rows.contains(" │─ last")
+    assert f.lines.len() == 1 && message_text(f.lines[0]) == .Some("**Hello**\n\n~~~~sql\nselect 1;\n\n~~~\n~~~~\n\nlast")
+}
+
+test "viewport: 1000 pages, resize, warm paint and stream reflow independent of history" {
+    let f = ChatFeed {}
+    for i in 0..1000 { feed_push(mut f, "page $i\nsecond\nthird\nlast") }
+    feed_answer(mut f, "stream")
+    for width in [120u64,80,120] {
+        let rows = take_flow(mut f,true,width,40,[])
+        let n = rows.len()
+        assert f.cache.measured <= 160 && f.cache.start > 0
+        assert f.dirty_messages.len() == f.cache.start
+        assert n < 700 && rows[n-1] == " │─ stream"
+        let _ = feed_viewport(mut f,n,40)
+        keep_flow(mut f, move rows, n)
+        for _ in 0..160 {
+            let next = take_flow(mut f,true,width,40,[])
+            assert f.cache.measured == 0 && next.len() == n
+            keep_flow(mut f, move next, n)
+        }
+    }
+    feed_append(mut f, "ing")
+    let tail = take_flow(mut f,true,120,40,[])
+    assert f.dirty_messages.len() == f.cache.start
+    assert f.cache.measured == 1 && tail[tail.len()-1] == " │─ streaming"
+    let n = tail.len()
+    keep_flow(mut f, move tail, n)
+    f.scroll = 0xffffffff
+    let rows = take_flow(mut f,true,120,40,[])
+    let first = feed_viewport(mut f,rows.len(),40)
+    assert f.cache.measured <= 80 && !f.dirty_messages.is_empty()
+    assert rows[first.0] == "page 0" && first.0 == 0
+    let k = rows.len()
+    keep_flow(mut f, move rows, k)
+    f.scroll = 0
+    let latest = take_flow(mut f,true,120,40,[])
+    assert latest.len() == n && f.cache.measured <= 160
+}
+
+test "feed cache: classic folding, hidden calls and appended notices retain the correct hit map" {
+    let f = ChatFeed {}
+    for i in 0..90 { feed_start(mut f,"$i","sql","Read $i","select $i") }
+    feed_finish(mut f)
+    let classic = take_flow(mut f,false,80,12,[])
+    assert classic.len() == 1 && classic[0].contains("Tasks (90)")
+    keep_flow(mut f, move classic, 1)
+    let notebook = take_flow(mut f,true,80,12,[])
+    assert notebook.len() >= 90
+    let count = notebook.len()
+    keep_flow(mut f,move notebook,count)
+    feed_push(mut f,"notice")
+    let extended = take_flow(mut f,true,80,12,[])
+    assert f.dirty_messages.len() == f.cache.start
+    assert f.cache.measured == 1 && extended[count] == "notice"
+}
+
+test "viewport: implicit links reindex only on demand and search reaches the unparsed prefix" {
+    let f = ChatFeed {}
+    feed_answer(mut f,"needle in the oldest **answer**")
+    for _ in 0..500 { feed_answer(mut f,"ordinary paragraph") }
+    let rows = take_flow(mut f,true,80,20,[])
+    let size = rows.len()
+    keep_flow(mut f,move rows,size)
+    assert f.dirty_messages.len() == 421
+    index_links(mut f,"/work",[],true)
+    rows = take_flow(mut f,true,80,20,[])
+    assert rows.len() == size && f.dirty_messages.len() == 421
+    let q = FeedSearch {}
+    q.query.set_text("needle")
+    f.search = .Some(q)
+    let _ = search_layout(mut f,80,20,mut rows)
+    assert f.dirty_messages.is_empty() && rows.len() == 2 && rows[1].contains("oldest answer")
+}
+
+test "process tree drops columns at Rust breakpoints and retains the PID label" {
+    let line = ProcessLine { name: "123 bash",state: "Done",task: "test",elapsed: "2s",cpu: .Percent(15.0),ram: .Percent(1.0) }
+    for width in [36u64,37,50,51,67,68,83,84,100,104,140] {
+        let row = process_table(line,width).text
+        assert row.contains("123 bash") && std.text.str_width(row) == width
+        assert row.contains("Done") == (width >= 51)
+        assert row.contains("2s") == (width >= 68)
+        assert row.contains("15.0%") == (width >= 37)
+        assert row.contains("━") == (width >= 84)
+    }
+}
+
+test "viewport: revealing a visible task stays local and fits the whole fold before scrolling" {
+    let f = ChatFeed {}
+    for _ in 0..1000 { feed_answer(mut f,"paragraph") }
+    feed_start(mut f,"one","Bash","Collect","echo samples")
+    feed_complete(mut f,"one","Collect · exit 0 · 0.3s","samples",.None)
+    for _ in 0..4 { feed_answer(mut f,"after") }
+    let rows = take_flow(mut f,true,80,20,[])
+    let n = rows.len()
+    let _ = feed_viewport(mut f,n,20)
+    let start = f.cache.start
+    keep_flow(mut f,move rows,n)
+    assert start > 0 && f.hits.len() > 0
+    let index = f.hits[0].row-f.first
+    assert feed_input(mut f,.Mouse { kind: terminal.MOUSE_PRESS,button: 0,mods: 0,col: 0,row: index.to_u32() })
+    rows = take_flow(mut f,true,80,20,[])
+    let (top,end) = feed_viewport(mut f,rows.len(),20)
+    assert f.cache.start == start && f.cache.measured <= 80
+    assert f.hits[0].row-top == index && top+20 == end
+    assert f.scroll == 3 && end+3 == rows.len()
+}
+
+
+test "anchored history and filtered search only wrap a viewport on distant jumps" {
+    let f = ChatFeed {}
+    for i in 0..4000 { feed_prompt(mut f,"prompt $i"); feed_answer(mut f,"**match** $i") }
+    f.jump = .Some(2010)
+    let rows = take_flow(mut f,true,64,20,[])
+    let (start,_) = feed_viewport(mut f,rows.len(),20)
+    assert rows[start].contains("prompt 2009") && f.cache.measured <= 40
+    let n = rows.len()
+    keep_flow(mut f,move rows,n)
+    f.selected = .Some(3)
+    f.reveal_copy = true
+    rows = take_flow(mut f,true,64,20,[])
+    assert f.highlight is .Some(_) && f.cache.measured <= 40
+    let q = FeedSearch {}
+    q.query.set_text("match")
+    f.search = .Some(q)
+    let (first,last) = search_layout(mut f,64,20,mut rows)
+    assert last-first == 20 && rows[last-1].contains("3999") && f.cache.measured <= 20
+    for _ in 0..20 {
+        let _ = search_layout(mut f,64,20,mut rows)
+        assert f.cache.measured == 0 && rows[last-1].contains("3999")
+    }
+    let filter = f.search.take() ?? fail std.NotFound {}
+    filter.scroll = 0xffff_ffff
+    f.search = .Some(filter)
+    let _ = search_layout(mut f,64,20,mut rows)
+    assert rows[1].contains("match 0") && f.cache.measured <= 20
+}
+
+test "streamed blocks preserve link IDs, image slots and forward references" {
+    let f = ChatFeed {}
+    feed_delta(mut f,"[one](one.md) [later][ref]\n\n")
+    prepare_messages(mut f)
+    feed_delta(mut f,"![two](two.png)\n\n**three**\n\n")
+    prepare_messages(mut f)
+    assert f.gallery.items.len() == 1 && f.gallery.items[0].source == "two.png"
+    assert f.lines[0] is .Answer { body, .. } && body.links == ["one.md","two.png"] && body.branches.len() == 2 && body.media[0].link == 2
+    feed_delta(mut f,"[ref]: /guide\n")
+    end_stream(mut f)
+    prepare_messages(mut f)
+    assert f.lines[0] is .Answer { body, .. } && body.links.contains("/guide")
+}
+
+
+test "absolute Home and End override pinned scroll in chat and filtered results" {
+    let s = Chat { cwd: "/work", folder: Project { root: "/work", git: false, trusted: .Some(true) } }
+    s.feed.visible = 20
+    for _ in 0..2 {
+        s.feed.scroll = PINNED_SCROLL
+        for _ in 0..2 {
+            assert message_input(mut s,settings_key(terminal.KEY_HOME,true),[])
+            if s.feed.search is .Some(q) { assert q.scroll == 0xffff_ffff }
+            else { assert s.feed.scroll == 0xffff_ffff }
+        }
+        assert message_input(mut s,settings_key(terminal.KEY_END,true),[])
+        if s.feed.search is .Some(q) { assert q.scroll == 0 }
+        else { assert s.feed.scroll == 0 }
+        s.feed.search = .Some(FeedSearch { scroll: PINNED_SCROLL })
+    }
+}
+
+test "Home and one-line anchored scrolls reproduce the full history including banner and prompt gaps" {
+    let f = ChatFeed {}
+    for i in 0..50 { feed_prompt(mut f,"prompt $i"); feed_answer(mut f,"reply $i") }
+    let banner: Vec<str> = ["Freehands","model","/cwd"]
+    let all = banner.clone()
+    append_layout(mut f,true,64,0,mut all)
+    f.scroll = 0xffff_ffff
+    for i in 0..30 {
+        let rows = take_flow(mut f,true,64,9,banner.clone())
+        let (first,last) = feed_viewport(mut f,rows.len(),9)
+        assert last-first == 9
+        for j in 0..9 { assert rows[first+j] == all[i+j] }
+        let n = rows.len()
+        keep_flow(mut f,move rows,n)
+        f.scroll -= 1
+    }
+}

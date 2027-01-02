@@ -1,0 +1,278 @@
+namespace freehands
+
+test "desktop sessions use chat unless the browser is requested" {
+    assert parse([])?.command == .Tui
+    let o = parse(["--home", "private", "--gui", "--tool", "sql", "--continue"])?
+    assert o.command == .Tui && o.gui && o.latest && o.exec.tool == "sql" && o.home == .Some("private")
+    assert parse(["--gui", "--all"])?.all
+    assert (try parse(["--gui", "acp"])) is .Err
+    assert (try parse(["--gui", "exec", "task"])) is .Err
+}
+
+priv fn window_row(grid: terminal.Grid, row: u64) -> str {
+    let line = std.bytes.Bytes.new()
+    for i in 0..grid.cols { terminal.write_cell_utf8(grid, terminal.cell(grid, i, row).a, mut line) }
+    line.to_str() ?? ""
+}
+
+test "desktop renders trust, edits the chat draft, resizes and opens a worksheet without a display" {
+    provide {
+        terminal.TermWakeCtlSys, terminal.TermWakeSys, ui.WindowWakeSys, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns.Live, std.sys.Threads.Live,
+        std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemFs, UiOutput,
+        std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, CensusSys,
+    } {
+        let sh = ui.Window.headless(.Dark)
+        let w = ChatWindow {}
+        let scene = ui.Scene.new<u8>(w.width, w.height)
+        let rt = tui.Runtime.new<TurnEvent>(80, 24, .Dark, terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false), tui.RunConfig {})
+        let rail = desktop_runtime()
+        let mode = Plugin { name: "sql", label: "SQL", command: "sql", protocol: 1 }
+        let defaults = EditorDefaults {
+            home: "/home", options: ExecOptions {}, cfg: std.json.object().finish(),
+            modes: Route { auto: false, interactive: true, modes: [mode] }, endpoint: ApiEndpoint { port: 0, token: "", base: "" },
+        }
+        let nav = WindowNav { catalog: WindowCatalog { roots: ["/work"] } }
+        let d = WindowDesk { nav, defaults: defaults.clone(), launch: "/work", tabs: Vec.new_linear<WindowTab>() }
+        defer close_desk(move d)
+        desk_rebuild(mut d, false)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 0)
+        assert d.tabs.is_empty_linear() && hit_chrome(w.chrome,246.0,192.0) == .Some(.Add {cwd: "/work"})
+        // Clicking an empty filter must focus immediately, before typing.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 27*16,b: 110*16,t_ns: 1 }
+            assert window_input(sh,mut w,mut scene,mut d,click) is .Redraw
+        }
+        assert d.nav.editing_filter && d.nav.filter.value.is_empty()
+        let marks = ChromeFrame {}
+        shell_filter(mut sh,mut w.chrome,mut marks,mut d.nav,w.faces.normal,true,palette_rgb(w.theme))
+        let bar = marks.fills[marks.fills.len()-1].at
+        assert bar.x == 21.0 && bar.w == 2.0 && bar.h == 20.0
+        let text = ui.engine.HostEvent { kind: ui.engine.EV_TEXT,mods: 0,a: 0,b: 120,t_ns: 2 }
+        assert window_input(sh,mut w,mut scene,mut d,text) is .Redraw
+        assert d.nav.filter.value == "x" && d.nav.rows.is_empty()
+        let clear = ui.engine.HostEvent { kind: ui.engine.EV_KEY,mods: 0,a: 27,b: 0,t_ns: 3 }
+        assert window_input(sh,mut w,mut scene,mut d,clear) is .Redraw
+        assert d.nav.filter.value.is_empty() && d.nav.editing_filter && !d.nav.rows.is_empty()
+        let blank = ui.engine.HostEvent { kind: ui.engine.EV_DOWN,mods: 0,a: 336*16,b: 335*16,t_ns: 4 }
+        assert window_input(sh,mut w,mut scene,mut d,blank) is .Redraw && !d.nav.editing_filter
+        // Right click a folder. The desktop rail and header must remain
+        // present; the popup owns pointer events, including over chat.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let right = ui.engine.HostEvent { kind,mods: 0x10000,a: 150*16,b: 192*16,t_ns: 1 }
+            assert window_input(sh,mut w,mut scene,mut d,right) is .Redraw
+        }
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        assert w.chrome.showing && hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
+        assert d.nav.menu is .Some(m) && m.visible && m.buttons[0].x == 155.0 && m.buttons[0].y == 197.0
+        // A mismatched release must never act on another row.
+        for (kind,y) in [(ui.engine.EV_DOWN,212i32),(ui.engine.EV_UP,246i32)] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: y*16,t_ns: 1 }
+            let _ = window_input(sh,mut w,mut scene,mut d,click)
+        }
+        assert d.nav.menu is .Some(m) && m.form is .None && d.tabs.is_empty_linear()
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let click = ui.engine.HostEvent { kind,mods: 0,a: 275*16,b: 246*16,t_ns: 1 }
+            let _ = window_input(sh,mut w,mut scene,mut d,click)
+        }
+        assert d.nav.menu is .Some(m) && m.form == .Some(.Worktree) && !m.visible
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        let outside = ui.engine.HostEvent { kind: ui.engine.EV_DOWN,mods: 0,a: 10*16,b: 10*16,t_ns: 1 }
+        assert window_input(sh,mut w,mut scene,mut d,outside) is .Redraw && d.nav.menu is .None
+        // The plus must not launch anything on press or release. The popup
+        // keeps the reviewed folder through background catalog refreshes.
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            let plus = ui.engine.HostEvent { kind,mods: 0,a: 246*16,b: 192*16,t_ns: 1 }
+            assert window_input(sh,mut w,mut scene,mut d,plus) is .Redraw
+        }
+        assert d.tabs.is_empty_linear() && w.chrome.popup
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        assert hit_chrome(w.chrome,143.0,227.0) == .Some(.Create { cwd: "/work", worktree: false })
+        let choice = hit_chrome(w.chrome,143.0,262.0) ?? { assert false; return }
+        assert choice == .Create { cwd: "/work", worktree: true }
+        assert chrome_input(mut w.chrome,mut d,move choice,false) is .Stay
+        assert !w.chrome.popup && d.nav.menu is .Some(m) && m.form == .Some(.Worktree) && m.target.cwd == "/work"
+        d.nav.menu = .None
+        window_paint(mut sh,mut w,mut scene,mut rt,mut rail,mut d,1)
+        let welcome = false
+        for i in 0..rt.grid.rows { if window_row(rt.grid, i).contains("Choose a workspace") { welcome = true } }
+        assert welcome && rt.title == "Freehands"
+        let panel = start_panel(defaults.clone(), "/work", .None, false, false, .Desktop(sh.waker()))?
+        d.tabs.push_linear(WindowTab { id: 1, panel: move panel })
+        desk_focus(mut d, 1)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 1)
+        assert rt.cols == 96 && rt.rows == 30 && window_row(rt.grid, 3).contains("Trust this folder?")
+        assert scene.slab.v.decl.paint_texts.len() > 0 && w.theme == "phosphor-red"
+        assert hit_chrome(w.chrome,24.0,110.0) == .Some(.Filter)
+        assert hit_chrome(w.chrome,700.0,76.0) == .Some(.Tools { owner: .Some(1),page: .Audit })
+        assert hit_chrome(w.chrome,313.0,76.0) == .Some(.Tools { owner: .Some(1),page: .Chat })
+        assert hit_chrome(w.chrome,1121.0,28.0) == .Some(.Tools { owner: .Some(1),page: .Settings })
+        assert hit_chrome(w.chrome,67.0,730.0) == .Some(.Tools { owner: .Some(1),page: .Processes })
+        let key = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 1 }
+        let tab = d.tabs.pop_linear()?
+        tab.panel.app.chat.sid = "sample"
+        tab.panel.app.chat.folder.trusted = .Some(true)
+        d.tabs.push_linear(move tab)
+        let x = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 120, t_ns: 2 }
+        assert window_input(sh, mut w, mut scene, mut d, x) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        std.sys.Stdio.eprintln("editor warning")
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        assert window_row(rt.grid, rt.rows.to_u64()-3).contains("F5 warnings")
+        let f5 = terminal.Event.Key { kind: terminal.KEY_PRESS, code: terminal.KEY_F1 + 4, mods: 0 }
+        assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        assert window_row(rt.grid, 1).contains("editor warning")
+        let tab = d.tabs.pop_linear()?
+        let _ = chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, .Line { text: "not a warning" })
+        let _ = chat_update(mut tab.panel.app.editor, mut tab.panel.app.chat, .Diagnostic { text: "new warning" })
+        d.tabs.push_linear(move tab)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 3)
+        assert window_row(rt.grid, 2).contains("new warning") && !WarningLog.text().contains("not a warning")
+        assert window_dispatch(sh, mut d, f5, b"", w.rail) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        // Check every label, then switch pages at their painted locations. This test
+        // has no model endpoint and must never consume the chat draft.
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 2)
+        for (x,y,page) in [(58i32,730i32,ChatPage.Processes),(385i32,75i32,ChatPage.Peers),(310i32,75i32,ChatPage.Chat)] {
+            for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+                let click = ui.engine.HostEvent { kind,mods: 0,a: x*16,b: y*16,t_ns: 2 }
+                assert window_input(sh,mut w,mut scene,mut d,click) is .Redraw
+            }
+            assert current_page(d.tabs.view_linear()[0].panel.app.chat) == page
+        }
+        let _ = desk_action(mut d, .View { id: 1, page: .Chat }, sh.waker())
+        assert d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        assert window_input(sh, mut w, mut scene, mut d, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 61, b: 0, t_ns: 3 }) is .Redraw
+        assert w.font == 16 && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+        let resize = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: 15360, b: 11200, t_ns: 4 }
+        assert window_input(sh, mut w, mut scene, mut d, resize) is .Redraw
+        let first = d.tabs.pop_linear()?
+        assert open_sheet(mut first.panel.app.chat, first.panel.app.editor.defaults.modes, "sql")
+        d.tabs.push_linear(move first)
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 5)
+        assert rt.cols == 70 && rt.rows == 26 && window_row(rt.grid, 0).contains("SQL")
+        let second = start_panel(move defaults, "/work", .None, false, false, .Desktop(sh.waker()))?
+        d.tabs.push_linear(WindowTab { id: 2, panel: move second })
+        desk_focus(mut d, 2)
+        desk_theme(mut d, "light")
+        assert configured_theme(d.defaults.cfg) == "light"
+        for slot in d.tabs.view_linear() { assert slot.panel.app.chat.theme == "light" }
+        let background = desk_index(d, 1) ?? 2
+        let foreground = desk_index(d, 2) ?? 2
+        assert d.tabs.view_linear()[background].panel.inbox.try_send(.Branch { cwd: "/work", label: "live" }) is .Ok(_)
+        let _ = desk_drain(mut d)
+        assert d.tabs.view_linear()[background].panel.app.chat.branch == "live"
+        assert d.tabs.view_linear()[foreground].panel.app.chat.branch == "" && d.tabs.view_linear()[foreground].panel.app.chat.draft.is_empty()
+        // Closing the active tab returns to the chooser, not a different
+        // session. Explicit refocus restores its worksheet and draft.
+        assert window_input(sh, mut w, mut scene, mut d, key) is .Redraw
+        assert d.selected is .None && d.nav.browsing && d.tabs.len_linear() == 1 && d.tabs.view_linear()[0].panel.app.chat.worksheet is .Some(_)
+        desk_focus(mut d, 1)
+        assert window_input(sh, mut w, mut scene, mut d, key) is .Redraw
+        assert d.tabs.view_linear()[0].panel.app.chat.worksheet is .None && d.tabs.view_linear()[0].panel.app.chat.draft.text() == "x"
+
+        // The hidden environment pane has a three-column restore handle on
+        // exactly one row. It must not cover that cell's elapsed time.
+        let active = d.tabs.pop_linear()?
+        active.panel.app.chat.dock.hidden = true
+        let command = "echo ${"x".repeat(300)}"
+        let summary = "${tool_title(command)} · exit 0 · 0.3s"
+        for _ in 0..28 {
+            feed_start(mut active.panel.app.chat.feed, "", "Bash", summary, command)
+            feed_sample(mut active.panel.app.chat.feed, "", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+            feed_complete(mut active.panel.app.chat.feed, "", summary, "", .None)
+        }
+        d.tabs.push_linear(move active)
+        w.width = 2400.0
+        w.sidebar.folded = true
+        window_paint(mut sh, mut w, mut scene, mut rt, mut rail, mut d, 6)
+        let found = false
+        for i in 0..rt.grid.rows {
+            let row = window_row(rt.grid, i)
+            if row.contains("‹") {
+                assert row.contains("${"x".repeat(120)}… CPU")
+                assert row.contains("0.3s ‹")
+                found = true
+            }
+        }
+        assert found
+    }
+}
+
+test "desktop groups by folder, uses live paths and titles, and never executes row text" {
+    let c = WindowCatalog { roots: ["/z"], saved: [
+        WindowEntry { sid: "first", cwd: "/old", title: "First" },
+        WindowEntry { sid: "other", cwd: "/a", title: "/quit" },
+    ] }
+    let live: Vec<WindowEntry> = [WindowEntry { sid: "first", cwd: "/a", title: "", live: .Some(5), busy: true }]
+    let nav = WindowNav { catalog: c.clone(), rows: catalog_rows(c, live), page: 2 }
+    assert nav.rows.len() == 4 && nav.rows[0].folder && nav.rows[0].label == "a" && nav.rows[3].label == "z"
+    assert nav.rows[2].label.contains("First") && nav.rows[2].working
+    let click = terminal.Event.Mouse { row: 3, col: 1, button: 0, kind: terminal.MOUSE_PRESS, mods: 0 }
+    assert nav_choose(mut nav, click, b"", .None) is .Resume { sid } && sid == "other"
+    nav.cursor = 2
+    nav_reveal(mut nav)
+    assert nav.top == 1 && nav_choose(mut nav, click, b"", .None) is .Focus { id: 5 }
+    assert rail_width(50, true) == 50 && rail_width(50, false) == 0
+}
+
+test "desktop filter matches paths or titles, retaining a running tab by id across a resort" {
+    let c = WindowCatalog { roots: ["/workspace"], saved: [
+        WindowEntry { sid: "a", cwd: "/design", title: "Read fonts" },
+        WindowEntry { sid: "b", cwd: "/design", title: "Read colors" },
+        WindowEntry { sid: "c", cwd: "/test", title: "Development" },
+    ] }
+    let live: Vec<WindowEntry> = [WindowEntry { sid: "a", cwd: "/design", title: "", live: .Some(12), busy: true }]
+    let group = catalog_rows(c, live, " DESIGN ")
+    assert group.len() == 3 && group[2].working
+    let single_match = catalog_rows(c, live, "COLors")
+    assert single_match.len() == 2 && single_match[1].action is .Resume { sid } && sid == "b"
+    assert catalog_rows(c, live, "does not exist").is_empty()
+    live[0].title = "A different title"
+    live[0].busy = false
+    let sorted = catalog_rows(c, live, "design")
+    assert same_destination(group[2].action, sorted[1].action) && !same_destination(group[2].action, sorted[2].action)
+    let nav = WindowNav { catalog: c, rows: sorted }
+    let paste = terminal.Event.Paste { span: std.bytes.Span { off: 1, len: 6 } }
+    assert nav_choose(mut nav, paste, b"/colors", .None) is .Filter && nav.filter.value == "colors"
+    let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, key: terminal.KEY_ESCAPE, us_key: .None, mods: 0, kind: terminal.KEY_PRESS }
+    assert nav_choose(mut nav, esc, b"", .None) is .Filter && nav.filter.value.is_empty()
+    assert nav_choose(mut nav, esc, b"", .None) is .Close
+}
+
+test "desktop rail clamps both edges, distinguishes drag from click and leaves room for chat" {
+    let rail = SidebarRail {}
+    assert rail_drag(mut rail, 268.0, 267.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 268.0, 910.0, terminal.MOUSE_DRAG, 0) && rail.width == 640.0
+    assert rail_drag(mut rail, 640.0, 0.0, terminal.MOUSE_DRAG, 0) && rail.width == 160.0
+    assert rail_drag(mut rail, 160.0, 0.0, terminal.MOUSE_RELEASE, 0) && !rail.folded
+    assert !rail_drag(mut rail, 160.0, 40.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 160.0, 160.0, terminal.MOUSE_PRESS, 0)
+    assert rail_drag(mut rail, 160.0, 161.0, terminal.MOUSE_RELEASE, 0) && rail.folded
+    assert rail_width(80, false, 640.0, 8.0) == 30
+}
+
+test "desktop ownership indication probes a real lock without creating one or changing its owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let base = std.os.temp_dir(std.sys.temp_dir(), "elsewhere")?
+        defer { let _ = try std.sys.Fs.remove_tree(base) }
+        let path = child_path(base, "session.lock")
+        assert !in_other_window(path) && !std.sys.Fs.exists(path)?
+        {
+            let fd = acquire(path, .ExclusiveNonBlocking)?
+            defer release(move fd)
+            assert in_other_window(path)
+            assert in_other_window(path)
+        }
+        assert !in_other_window(path)
+    }
+}
+
+test "Markdown status cells keep their complete graphemes for the desktop font cascade" {
+    let b = markdown_body("| Tool | Status |\n|---|---|\n| Read | ✅ Yes |\n| Edit | ❌ No |\n| Test | 👩🏽‍💻 OK |")
+    let lines: Vec<str> = []
+    let styles: Vec<StyledRow> = []
+    wrap_body(b, 64, mut lines, mut styles, "")
+    let text = std.text.join(lines, "\n")
+    for status in ["✅ Yes", "❌ No", "👩🏽‍💻 OK"] { assert text.contains(status) }
+}

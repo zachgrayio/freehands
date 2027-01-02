@@ -77,7 +77,7 @@ async fn typing_during_tools_preserves_the_draft() -> anyhow::Result<()> {
     let probe = "if ! { : </dev/tty; } 2>/dev/null; then : >isolated; fi";
     let command = format!(
         r#"{probe}
-printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
+printf 'uncollapsed-probe'; printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     );
     term.until("Thinking | ").await;
     let barrier = blocked_tool(&mut ws, "run", &command).await?;
@@ -94,10 +94,14 @@ printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     }
     term.type_keys("literal [12;34R ");
     term.type_keys("\x1b[<64;5;6M\x1b[<65;5;6M\x1b[200~[200~\x1b[201~");
-    // A frame may split the typed word over several redraws. Synchronize on
-    // a single visible glyph that does not occur in the activity line.
+    // Assert on the chat frame rather than matching an OSC title. The CPU
+    // meters can truncate the title. Its prefix must occur only in the cell.
     term.type_keys("draftZ");
-    term.until("Z").await;
+    term.until_visible("draftZ").await;
+    let frame = term.screen();
+    assert!(frame.contains("▸ Bash"), "{frame}");
+    assert_eq!(frame.matches("Check terminal").count(), 1, "{frame}");
+    assert!(!frame.contains("uncollapsed-probe"), "{frame}");
     // F4 during a running command must neither send the filter nor drop
     // the draft. SS3 S is the xterm F4 sequence.
     term.type_keys("\x1bOS");
@@ -157,10 +161,18 @@ printf '\033[6n\033[?1003h'; printf '\033[?1006h' >&2"#
     term.type_keys("/quit\r");
     #[cfg(unix)]
     term.until("\x1b[?2004l").await;
-    wait_for_exit(&mut term).await
+    wait_for_exit(term).await
 }
 
-async fn wait_for_exit(term: &mut Terminal) -> anyhow::Result<()> {
+#[cfg(windows)]
+async fn wait_for_exit(term: Terminal) -> anyhow::Result<()> {
+    // ConPTY can deliver the terminal restore error after process exit.
+    // Drain it after closing the pseudoconsole, not just the visible screen.
+    term.exit_output().await.map(|_| ())
+}
+
+#[cfg(not(windows))]
+async fn wait_for_exit(mut term: Terminal) -> anyhow::Result<()> {
     let status = term.child.wait()?;
     anyhow::ensure!(status.success(), "{status:?}");
     Ok(())
@@ -170,6 +182,94 @@ async fn launch(dir: &Path, home: &Path) -> anyhow::Result<(TcpListener, Termina
     let (server, mut term) = start_terminal(dir, home, false).await?;
     term.skip_project().await;
     Ok((server, term))
+}
+
+#[tokio::test]
+async fn inline_image_opens_at_fit_and_closes_back_to_the_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    // Different luminance in the two halves guarantees a visible upper
+    // half-block, even in terminals that encode flat fills with spaces.
+    fs::write(
+        dir.path().join("plot.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="960" height="20"><rect width="960" height="10" fill="#ffffff"/><rect y="10" width="960" height="10" fill="#000000"/></svg>"##,
+    )?;
+    let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("y");
+    // The composer placeholder also appears on the inert startup frame.
+    term.until_visible("Freehands  v").await;
+    term.type_keys("plot\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    send(&mut ws, done("response", say("![Plot](plot.svg)"))).await;
+    term.until_visible("▀▀▀").await;
+    term.type_keys("hold draft");
+    term.until_visible("hold draft").await;
+    term.click_label("▀▀▀");
+    term.until_visible("Fit 104%").await;
+    term.until_gone("hold draft").await;
+    term.click_label("[100%]");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("+");
+    term.until_visible("125%").await;
+    term.type_keys("_");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("=");
+    term.until_visible("125%").await;
+    term.type_keys("1");
+    term.until_visible("[-] 100%").await;
+    term.type_keys("0");
+    term.until_visible("Fit 104%").await;
+    term.type_keys("\x1b");
+    term.until_visible("hold draft").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn viewer_links_keep_chat_draft_and_follow_relative_documents() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let docs = dir.path().join("docs");
+    fs::create_dir(&docs)?;
+    fs::write(
+        docs.join("my guide.md"),
+        format!(
+            "# Heading\n\n[NextPage](next.md)\n\n{}Last line",
+            "Text\n\n".repeat(80)
+        ),
+    )?;
+    fs::write(docs.join("next.md"), "**Followed link**")?;
+    let (server, mut term) = start_terminal(dir.path(), home.path(), false).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("y");
+    // The composer placeholder also appears on the inert startup frame.
+    term.until_visible("Freehands  v").await;
+    term.type_keys("explain\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let reply = "See [Guide](docs/my%20guide.md#heading)";
+    send(&mut ws, done("response", say(reply))).await;
+    term.until("Guide").await;
+    term.type_keys("unsent draft");
+    term.until("unsent draft").await;
+    term.click_label("Guide");
+    term.until("NextPage").await;
+    term.until_gone("unsent draft").await;
+    assert!(!term.screen().contains("# Heading"));
+    assert!(!term.screen().contains("Last line"));
+    term.type_keys("\x1b[F");
+    term.until("Last line").await;
+    term.type_keys("\x1b[H");
+    term.until("NextPage").await;
+    term.click_label("NextPage");
+    term.until("Followed link").await;
+    assert!(!term.screen().contains("**Followed"));
+    term.type_keys("\x1b");
+    term.until("unsent draft").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -224,6 +324,69 @@ async fn ctrl_g_prioritizes_a_rejected_steer_without_draining_enter_followups() 
     send(&mut ws, done("r3", say("all done"))).await;
     term.until("all done").await;
     Ok(())
+}
+
+async fn model_request(server: &TcpListener) -> anyhow::Result<TcpStream> {
+    use tokio::io::AsyncBufReadExt;
+    let (mut socket, _) = server.accept().await?;
+    let mut head = tokio::io::BufReader::new(&mut socket).lines();
+    assert_eq!(
+        head.next_line().await?.as_deref(),
+        Some("GET /v1/models HTTP/1.1")
+    );
+    let mut authenticated = false;
+    loop {
+        let line = head.next_line().await?.expect("complete discovery headers");
+        if line.is_empty() {
+            break;
+        }
+        authenticated |= line.eq_ignore_ascii_case("authorization: Bearer test-key");
+    }
+    assert!(authenticated);
+    Ok(socket)
+}
+
+#[tokio::test]
+async fn model_picker_filters_in_flight_and_reuses_results() -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/model\r");
+    let mut socket = model_request(&server).await?;
+    term.type_keys("fixture-");
+    term.until_visible("/model fixture-").await;
+    let body = r#"{"models":[{"id":"fixture-hidden","visibility":"hide"},{"slug":"fixture-listed","visibility":"list"},"other-model"]}"#;
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
+    drop(socket);
+    term.until_visible("fixture-listed").await;
+    assert!(!term.screen().contains("fixture-hidden"));
+    assert!(!term.screen().contains("other-model"));
+    term.type_keys("\r");
+    term.until_visible("Set model to fixture-listed").await;
+    term.type_keys("/model\r");
+    term.until_visible("other-model").await;
+    term.type_keys("other\r");
+    term.until_visible("Set model to other-model").await;
+    term.type_keys("check selection\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(recv(&mut ws).await["model"], "other-model");
+    send(&mut ws, done("r1", say("correct model"))).await;
+    term.until_visible("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn model_picker_can_quit_while_discovery_is_pending() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/model\r");
+    let _socket = model_request(&server).await?;
+    term.until_visible("Current model").await;
+    term.type_keys("\x11"); // Ctrl+Q
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -289,9 +452,10 @@ async fn busy_inspector_keeps_streaming_and_unlocks_after_the_turn() -> anyhow::
     let mut ws = connect(&server).await?;
     recv(&mut ws).await;
     term.type_keys("/context\r");
-    term.until("Read only during turn").await;
+    term.until_visible("Read only during turn").await;
     term.type_keys("\x1b");
-    term.until("Thinking").await;
+    term.until_gone("Read only during turn").await;
+    term.until_visible("Thinking").await;
     term.type_keys("/code\r");
     term.until("Read only during turn").await;
     let args = json!({"action":"eval","code":"let visible_in_browser = 42;;"});
@@ -325,9 +489,12 @@ async fn busy_inspector_commands_stay_local_and_retain_blocked_drafts() -> anyho
         ("edits", "Edits"),
     ] {
         term.type_keys(&format!("/{name}\r"));
-        term.until(marker).await;
+        term.until_visible(marker).await;
         term.type_keys("\x1b");
-        term.until("Thinking").await;
+        // A read may stop halfway through drawing the inspector, leaving
+        // the *old* Thinking row below its header. Observe the exit first.
+        term.until_gone(marker).await;
+        term.until_visible("Thinking").await;
     }
     term.type_keys("/undo\r");
     term.until("Command unavailable during a turn").await;
@@ -452,11 +619,34 @@ async fn terminals_discover_each_other_by_default_before_the_first_prompt() -> a
     b.until("No live p").await;
     // The view can observe departure before the old IPC node disappears.
     // Don't ask that node for a snapshot while its endpoint is closing.
-    wait_for_exit(&mut a).await?;
+    wait_for_exit(a).await?;
     let list = freehands::peer::run(home.path(), dir.path(), freehands::peer::Command::List)?;
     assert_eq!(serde_json::from_str::<Vec<Value>>(&list)?.len(), 1);
     b.type_keys("/quit\r");
     Ok(())
+}
+
+#[tokio::test]
+async fn live_workspace_preview_updates_before_a_blocked_command_finishes() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("keep.txt"), "original\n")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("edit files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    // Neither filename appears verbatim in the source. The second write
+    // happens only after observing the first comparison on the actual PTY.
+    let hold = blocked_tool(&mut ws, "edit", "printf changed >keep'.'txt").await?;
+    term.until_visible("keep.txt").await;
+    fs::write(dir.path().join("added.txt"), "new\n")?;
+    term.until_visible("added.txt").await;
+    drop(hold);
+    recv(&mut ws).await;
+    send(&mut ws, done("ready", say("Finished edits"))).await;
+    term.until_visible("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
 }
 
 #[tokio::test]
@@ -564,6 +754,87 @@ async fn checkpoint_gates_commands_and_undo_confirms_before_overwrite_and_put_ba
     Ok(())
 }
 
+// ui/chat/view/tests/resume.rs, through the actual terminal and patch files.
+// Seed the session with Rust and use its reader to verify the revised handle.
+#[tokio::test]
+async fn resumed_file_actions_preserve_revised_diff_across_restart() -> anyhow::Result<()> {
+    use freehands::session::{Mode, Session, journal, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let file = root.path().join("a file.txt");
+    let mut s = Session::open(
+        home.path(),
+        root.path(),
+        Mode::Local,
+        "gpt-5.4".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "edit this file").await?;
+    s.save().await?;
+    let dir = s.dir.clone();
+    let id = s.meta.id.clone();
+    fs::write(&file, "first\n")?;
+    let turn = Snapshots::new(&s)?.checkpoint("change").await?;
+    fs::write(&file, "middle\n")?;
+    let middle = turn.boundary().await?;
+    fs::write(&file, "last\nextra\n")?;
+    for (role, diff) in [
+        ("inline_diff", turn.command(&middle, false).await?),
+        ("diff", turn.finish().await?),
+    ] {
+        journal::record_diff(role, &s, "Changes".into(), diff.text, diff.actions).await?;
+    }
+    drop(turn);
+    drop(s);
+    let args = ["--resume", &id];
+    let (_server, mut term) = super::pty::launch_terminal(root.path(), home.path(), &args).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Resumed").await;
+    term.until_visible("Undo").await;
+    term.click_label("Undo");
+    term.until("Undo command change?").await;
+    term.type_keys("\r");
+    term.until_gone("Undo command change?").await;
+    // The dialog can disappear partway through a fragmented repaint.
+    // Wait for its replacement, not just for the old label to vanish.
+    term.until_visible("Resumed").await;
+    assert_eq!(
+        fs::read_to_string(&file)?.replace('\r', ""),
+        "last\nextra\n"
+    );
+    term.until_visible("Undo").await;
+    term.click_label("Undo");
+    term.until("Undo command change?").await;
+    term.type_keys("\x1b[C\r");
+    term.until("File change undone").await;
+    assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "middle\n");
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    let rows = fs::read_to_string(dir.join("journal.jsonl"))?;
+    let row: serde_json::Value = serde_json::from_str(rows.lines().last().expect("journal"))?;
+    assert_eq!(row["role"], "revised_diff");
+    let (event, patch, actions) = journal::read_diff(&dir, row["text"].as_str().expect("patch"))?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&event)?["command"],
+        middle
+    );
+    assert!(patch.contains("+middle") && !patch.contains("+extra"));
+    assert_eq!(actions["M a file.txt"].path, "a file.txt");
+    let (_server, mut term) = super::pty::launch_terminal(root.path(), home.path(), &args).await?;
+    term.until("Resumed").await;
+    term.until_visible("Undo").await;
+    term.click_label("Undo");
+    term.until("Undo turn change?").await;
+    term.type_keys("\x1b[C\r");
+    term.until("File change undone").await;
+    assert_eq!(fs::read_to_string(&file)?.replace('\r', ""), "first\n");
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
 #[tokio::test]
 async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyhow::Result<()> {
     // Use single words: Ratatui can emit cursor moves instead of spaces on a partial redraw.
@@ -625,6 +896,30 @@ async fn resume_browser_manages_other_folders_without_inheriting_trust() -> anyh
     term.type_keys("/export history.md\r");
     term.until("Saved").await;
     assert!(fs::read_to_string(there.path().join("history.md"))?.contains("Second workspace"));
+    // A slash command belongs to the session that accepted it, including
+    // /resume itself. Picker keystrokes are not slash commands.
+    let commands = |id: &str| -> anyhow::Result<Vec<Value>> {
+        let log = fs::read_to_string(home.join("sessions").join(id).join("events.jsonl"))?;
+        let mut commands = Vec::new();
+        for line in log.lines() {
+            let event: Value = serde_json::from_str(line)?;
+            if event["kind"] == "slash_command" {
+                commands.push(event["data"].clone());
+            }
+        }
+        Ok(commands)
+    };
+    assert_eq!(
+        commands(&ids[0])?,
+        [
+            json!({"name": "rename", "args": "Orchid"}),
+            json!({"name": "resume", "args": ""}),
+        ]
+    );
+    assert_eq!(
+        commands(&ids[1])?,
+        [json!({"name": "export", "args": "history.md"})]
+    );
     term.type_keys("/resume\r");
     term.until("back").await;
     term.type_keys("\x01");
@@ -739,7 +1034,7 @@ async fn worktree_slash_migration_and_return_in_real_terminal() -> anyhow::Resul
     term.type_keys("/worktree finish -d\r");
     term.until("Merged").await;
     assert_eq!(fs::read(repo.join("proof"))?, b"linked");
-    assert!(!wt.exists());
+    assert!(!wt.exists(), "{}", term.screen());
     assert_eq!(
         freehands::session::list(home.path(), &layout.main)?.len(),
         1
@@ -909,8 +1204,7 @@ async fn empty_worktree_resumes_from_main_before_the_first_message() -> anyhow::
     let prefix = &row.id[..8];
     term.type_keys("/quit\r");
     term.until(&format!("freehands --resume {prefix}")).await;
-    wait_for_exit(&mut term).await?;
-    drop(term);
+    wait_for_exit(term).await?;
 
     let listed = std::process::Command::new(crate::host::executable())
         .current_dir(&main)
@@ -1138,7 +1432,7 @@ async fn fork_cli_and_slash_branch_independent_conversations() -> anyhow::Result
     term.type_keys("/rename Grandchild\r");
     term.until("Renamed:").await;
     term.type_keys("/quit\r");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     let rows = freehands::session::all(home)?;
     assert_eq!(rows.len(), 3);
     let grandchild = rows
@@ -1171,7 +1465,7 @@ async fn fork_picker_cancel_does_not_create_a_session() -> anyhow::Result<()> {
         super::pty::launch_terminal(dir.path(), home.path(), &["fork", "--tool", "bash"]).await?;
     term.until("Fork a session").await;
     term.type_keys("\x1b");
-    wait_for_exit(&mut term).await?;
+    wait_for_exit(term).await?;
     assert_eq!(freehands::session::all(home.path())?.len(), 1);
     Ok(())
 }
@@ -1222,8 +1516,8 @@ async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Re
     parent.until("ParentOnlyAnswer").await;
     child.type_keys("/quit\r");
     parent.type_keys("/quit\r");
-    wait_for_exit(&mut child).await?;
-    wait_for_exit(&mut parent).await?;
+    wait_for_exit(child).await?;
+    wait_for_exit(parent).await?;
     let rows = freehands::session::all(home)?;
     assert_eq!(rows.len(), 2);
     let fork = rows
@@ -1256,7 +1550,7 @@ async fn fork_live_terminal_branches_then_reopens_without_parent() -> anyhow::Re
     send(&mut ws, done("third", say("StillIndependent"))).await;
     resumed.until("StillIndependent").await;
     resumed.type_keys("/quit\r");
-    wait_for_exit(&mut resumed).await
+    wait_for_exit(resumed).await
 }
 
 #[tokio::test]
@@ -1489,6 +1783,11 @@ async fn notebook_auto_renders_live_tables_and_toggles_without_changing_tools() 
     recv(&mut ws).await;
     send(&mut ws, done("done", say("Completed both."))).await;
     term.until("Worked for").await;
+    term.cancel_drag("▸ SQL [1]");
+    term.until_visible("q7xz").await;
+    assert!(term.screen().contains("▸ SQL [1]"));
+    assert!(!term.screen().contains("6/12 rows"));
+    term.type_keys("\x7f\x7f\x7f\x7f");
     term.click_label("▸ SQL [1]");
     term.until("6/12 rows").await;
     term.type_keys("/notebook\r");
@@ -1517,7 +1816,12 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.until("Auto · 1/2").await;
     term.type_keys("\x1b[15~");
     term.until("missing_provider:").await;
-    term.type_keys("\x1b");
+    term.until_visible("Copy to clipboard").await;
+    term.until_visible("Submit Issue").await;
+    term.until_visible("Auto skipped these providers:").await;
+    // Navigation and ordinary typing must not dismiss the warning pane or
+    // reach the underlying composer. F5 toggles it without reporting data.
+    term.type_keys("\x1b[Hq\x1b[F\x1b[15~");
     term.until("Ask anything").await;
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
     assert_eq!(saved["auto_providers"], json!(["bash", "missing_provider"]));
@@ -1545,4 +1849,1035 @@ async fn code_mode_status_reports_partial_auto_and_refreshes_without_changing_de
     term.type_keys(&format!("/resume {id}\r"));
     term.until("Bash ▾").await;
     Ok(())
+}
+
+#[tokio::test]
+async fn resume_hint_reopens_history_and_saved_code_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".git"))?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/code starlark\r");
+    term.until("live bindings reset").await;
+    term.type_keys("first question\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(recv(&mut ws).await["tools"][0]["name"], "starlark");
+    send(&mut ws, done("first", say("EarlierAnswer"))).await;
+    term.until("Worked for").await;
+    let saved = freehands::session::browse(home.path(), None)?;
+    assert_eq!(saved.len(), 1);
+    let prefix = &saved[0].id[..8];
+    term.type_keys("/quit\r");
+    term.until(&format!("freehands --resume {prefix}")).await;
+    wait_for_exit(term).await?;
+
+    for args in [vec!["--resume", prefix], vec!["-c"]] {
+        let (server, mut term) =
+            super::pty::launch_terminal(dir.path(), home.path(), &args).await?;
+        term.until("Resumed").await;
+        term.type_keys("continue here\r");
+        let mut ws = connect(&server).await?;
+        let request = recv(&mut ws).await;
+        assert_eq!(request["tools"][0]["name"], "starlark");
+        let history = self_history(&request);
+        assert!(history.iter().any(|item| {
+            item["role"] == "assistant" && item["content"][0]["text"] == "EarlierAnswer"
+        }));
+        assert_eq!(
+            history.last().expect("new prompt")["content"][0]["text"],
+            "continue here"
+        );
+        send(&mut ws, done("next", say("NextAnswer"))).await;
+        term.until("Worked for").await;
+        term.type_keys("/quit\r");
+        wait_for_exit(term).await?;
+    }
+    let rows = freehands::session::browse(home.path(), None)?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, saved[0].id);
+    assert_eq!(rows[0].calls, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn composer_slash_completion_and_live_inline_mentions() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let commands = home.path().join("commands");
+    fs::create_dir(&commands)?;
+    fs::write(commands.join("review.md"), "Review $ARGUMENTS")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("?");
+    term.until_visible("Shortcuts").await;
+    term.type_keys("?");
+    term.until_gone("Shortcuts").await;
+    term.type_keys("/rev");
+    term.until_visible("Skill or custom prompt").await;
+    term.type_keys("\tλ @fresh end");
+    term.until_visible(" end").await;
+    term.type_keys("\x1b[D\x1b[D\x1b[D\x1b[D");
+    fs::create_dir(dir.path().join("src"))?;
+    fs::write(dir.path().join("src/Fresh.rs"), "")?;
+    term.until_visible("@src/Fresh.rs").await;
+    term.type_keys("\t\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "Review λ @src/Fresh.rs  end"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn queued_prompts_expand_once_and_interrupt_restores_the_draft() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let commands = home.path().join("commands");
+    fs::create_dir_all(&commands)?;
+    fs::write(commands.join("plan.md"), "/quit $ARGUMENTS")?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    // Insert in the middle using the real terminal's left arrow.
+    term.type_keys("stat\x1b[Dr\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "start"
+    );
+    term.type_keys("/plan first\r");
+    term.until("queued").await;
+    term.type_keys("second\rthird\rtailZ");
+    term.until("Z").await;
+    send(&mut ws, done("first", say("next"))).await;
+    let next = recv(&mut ws).await;
+    assert_eq!(
+        next["input"]
+            .as_array()
+            .and_then(|v| v.last())
+            .expect("queued message")["content"][0]["text"],
+        "/quit first"
+    );
+    term.type_keys("\x03");
+    term.until("Interrupted").await;
+    term.type_keys("!\r");
+    let mut ws = connect(&server).await?;
+    let resumed = recv(&mut ws).await;
+    let messages: Vec<_> = self_history(&resumed)
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .map(|item| &item["content"][0]["text"])
+        .collect();
+    assert_eq!(messages, ["start", "/quit first", "second\nthird\ntailZ!"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_pages_and_exports_the_full_sorted_sql_result() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let downloads = home.path().join("Downloads");
+    std::fs::create_dir(&downloads)?;
+    let user = home.path().as_os_str();
+    let (_server, mut term) = super::pty::launch_terminal_env(
+        dir.path(),
+        home.path(),
+        &["--tool", "sql"],
+        &[("HOME", user), ("USERPROFILE", user)],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    // Uppercase in the source, lowercase in the generated DuckDB column name.
+    term.type_keys("FROM RANGE(10003) ORDER BY 1");
+    term.until("ORDER BY 1").await;
+    term.click_label("Run cell");
+    term.until_visible("CSV").await;
+    term.until_gone("Running…").await;
+    term.click_label("▼");
+    term.until_visible("7–12/10003 rows").await;
+    // Alt+arrows/Home/End target the last visible result, not the draft.
+    term.type_keys("\x1b[1;3B");
+    term.until_visible("13–18/10003 rows").await;
+    term.type_keys("\x1b[1;3A");
+    term.until_visible("7–12/10003 rows").await;
+    term.type_keys("\x1b[1;3F");
+    term.until_visible("10003–10003/10003 rows").await;
+    term.type_keys("\x1b[1;3H");
+    term.until_visible("1–6/10003 rows").await;
+    term.click_label("▼");
+    term.until_visible("7–12/10003 rows").await;
+    term.click_label("range");
+    term.until_visible("1–6/10003 rows").await;
+    term.click_label("range");
+    term.until_visible("10002").await;
+    term.click_label("CSV");
+    term.until_visible("Saved 10003 of 10003 rows").await;
+    let entries = std::fs::read_dir(downloads)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(entries.len(), 1);
+    let csv = std::fs::read_to_string(entries[0].path())?;
+    let mut expected = String::from("\"range\"\r\n");
+    for n in (0..10003).rev() {
+        expected.push_str(&format!("\"{n}\"\r\n"));
+    }
+    assert_eq!(csv.len(), expected.len());
+    assert!(
+        csv == expected,
+        "expected the entire sorted result in CSV order"
+    );
+    // A second export via Alt+E must keep the active descending sort.
+    fs::remove_file(entries[0].path())?;
+    term.type_keys("\x1b[1;3B");
+    term.until_visible("7–12/10003 rows").await;
+    term.until_gone("Saved 10003").await;
+    term.type_keys("\x1be");
+    term.until_visible("Saved 10003 of 10003 rows").await;
+    let second = fs::read_dir(home.path().join("Downloads"))?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(second.len(), 1);
+    assert!(fs::read_to_string(second[0].path())? == expected);
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_user_cells_share_the_model_interpreter_without_inventing_a_call()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.until_visible("↑ Send").await;
+    term.type_keys("/code\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("worksheet_total = 6 * 7");
+    term.until_visible("6 * 7").await;
+    term.until_visible("Run cell").await;
+    term.click_label("Run cell");
+    term.until_visible("int = 42").await;
+    term.type_keys("\x1b");
+    term.until_visible("Ask anything").await;
+    term.type_keys("inspect my value\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let input = first["input"].to_string();
+    assert!(input.contains("The user ran a starlark cell"), "{input}");
+    assert!(
+        !input.contains("function_call") && !input.contains("worksheet_total"),
+        "{input}"
+    );
+    let args = json!({"action":"eval", "code":"worksheet_total + 5"});
+    send(&mut ws, done("live",json!([{"type":"function_call","name":"starlark","call_id":"live","arguments":args.to_string()}]))).await;
+    let next = recv(&mut ws).await;
+    let result = next["input"]
+        .as_array()
+        .expect("continuation")
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "live")
+        .expect("result for the model cell");
+    assert!(
+        result["output"]
+            .as_str()
+            .is_some_and(|s| s.lines().any(|line| line == "47")),
+        "{result}"
+    );
+    send(&mut ws, done("end", say("calculation complete"))).await;
+    term.until_visible("Worked for").await;
+    term.until_visible("↑ Send").await;
+    term.type_keys("/code\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("worksheet_to");
+    term.until_visible("Tab  worksheet_total").await;
+    term.type_keys("\t = )");
+    term.until_visible("Parse error").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_delete_is_confirmed_paired_and_reversible() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let (home, work) = (home.path(), work.path());
+    let open = |id| Session::open(home, work, Mode::Local, "model".into(), "low".into(), id);
+    let mut session = open(None)?;
+    let id = session.meta.id.clone();
+    let dir = session.dir.clone();
+    let user = freehands::session::message("user", "Only keep this question");
+    session.journal("user", "Only keep this question").await?;
+    session.push(user.clone());
+    session.push(json!({"type":"function_call","name":"bash","call_id":"old"}));
+    session.push(freehands::session::tool_output("old", "PastResult"));
+    session.save().await?;
+    drop(session);
+    let transcript = dir.join("transcript.json");
+    let original = fs::read(&transcript)?;
+    let journal = fs::read(dir.join("journal.jsonl"))?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(work, home, &["--resume", &id, "--tool", "bash"]).await?;
+    term.skip_project().await;
+    term.type_keys("/context\r");
+    term.until("PastResult").await;
+    term.type_keys("\x1b[3~");
+    term.until("Delete call AND output").await;
+    term.type_keys("\x1b");
+    term.until_gone("Delete call AND output").await;
+    assert_eq!(fs::read(&transcript)?, original);
+    term.until_visible("Delete item…").await;
+    term.click_label("Delete item…");
+    term.until_visible("Confirm delete (Y)").await;
+    term.click_label("PastResult");
+    term.until_gone("Delete call AND output").await;
+    assert_eq!(fs::read(&transcript)?, original);
+    term.type_keys("\x1b[3~");
+    term.until("Delete call AND output").await;
+    term.type_keys("y");
+    term.until("Saved transcript.json").await;
+    let doc: Value = serde_json::from_slice(&fs::read(&transcript)?)?;
+    assert_eq!(doc["items"], json!([user]));
+    assert_eq!(fs::read(dir.join("journal.jsonl"))?, journal);
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    assert!(open(Some(&id))?.rollback());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_retry_and_pop_keep_the_correct_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("retry_value = 42 // 0");
+    term.until("42 // 0").await;
+    term.click_label("Run cell");
+    term.until("Evaluation failed · draft retained").await;
+    // Repair just the denominator. The binding proves the failed source was retained.
+    term.type_keys("\x7f1");
+    term.until("42 // 1").await;
+    term.click_label("Run cell");
+    term.until("int = 42").await;
+    term.until_gone("Running…").await;
+    term.type_keys("after_pop = ");
+    term.until("after_pop").await;
+    term.click_label("Pop");
+    term.until("Pop last cell?").await;
+    term.type_keys("n");
+    term.until_gone("Pop last cell?").await;
+    term.click_label("Pop");
+    term.until("Pop last cell?").await;
+    term.type_keys("y");
+    term.until("Bindings restored · file and process effects remain")
+        .await;
+    term.until_gone("int = 42").await;
+    term.type_keys("73");
+    term.until("after_pop = 73").await;
+    term.click_label("Run cell");
+    term.until("int = 73").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_tabs_keep_drafts_and_resume_as_offline_previews() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (dir, home) = (dir.path(), home.path());
+    fs::create_dir(dir.join(".git"))?;
+    fs::write(
+        home.join("config.json"),
+        r#"{"auto_providers":["bash","starlark"]}"#,
+    )?;
+    let (server, mut term) = super::pty::launch_terminal(dir, home, &[]).await?;
+    term.skip_project().await;
+    term.type_keys("/code view bash\r");
+    term.until("Run cmd").await;
+    term.type_keys("echo parked");
+    term.until("echo parked").await;
+    term.click_label("Starlark");
+    term.until("Run cell").await;
+    term.type_keys("star_parked = 17");
+    term.until("star_parked").await;
+    term.type_keys("\x1b[5;5~");
+    term.until("echo parked").await;
+    term.type_keys("\x1b[6;5~");
+    term.until("star_parked").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("/code\r");
+    term.until("star_parked").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    term.type_keys("save a value\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    assert_eq!(first["tools"][0]["name"], "bash");
+    assert_eq!(first["tools"][1]["name"], "starlark");
+    let args = json!({"action":"eval", "code":"saved_number = 198 * 2\nprint(saved_number)"});
+    let call = json!({"type":"function_call","call_id":"s","name":"starlark","arguments":args.to_string()});
+    send(&mut ws, done("cell", json!([call]))).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("Saved."))).await;
+    term.until("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    let id = freehands::session::browse(home, None)?[0].id.clone();
+    let journal = home.join("sessions").join(&id).join("journal.jsonl");
+    let original = fs::read(&journal)?;
+    let (_server, mut resumed) = super::pty::launch_terminal(dir, home, &["--resume", &id]).await?;
+    resumed.until("Resumed").await;
+    resumed.type_keys("/code\r");
+    resumed.until("Previous session · not re-executed").await;
+    resumed.type_keys("\x1b");
+    resumed.until("Ask anything").await;
+    resumed.type_keys("/code\r");
+    resumed.until("396").await;
+    assert_eq!(fs::read(journal)?, original);
+    Ok(())
+}
+
+#[tokio::test]
+async fn notebook_dock_filters_live_bindings_and_jumps_to_source() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--tool", "starlark", "--notebook=false"],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("record readings\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let args = json!({"action":"eval", "description":"Read sensors",
+        "code":"north = 37\nsouth = 58\nprint(north + south)"});
+    let calls = json!([{"type":"function_call", "name":"starlark", "call_id":"sensors",
+        "arguments":args.to_string()}]);
+    send(&mut ws, done("reading", calls)).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("loaded", say("Recorded."))).await;
+    term.until("Worked for").await;
+    term.type_keys("/notebook\r");
+    term.until("int = 58").await;
+    term.click_label("Filter bindings");
+    term.type_keys("NORTH\r");
+    term.until_gone("int = 58").await;
+    term.click_label("int = 37");
+    term.click_label("Cells");
+    term.until("Starlark  Read sensors").await;
+    term.click_label("Starlark  Read sensors");
+    term.until("print(north + south)").await;
+    term.type_keys("next question\r");
+    let second = recv(&mut ws).await;
+    assert_eq!(second["tools"], first["tools"]);
+    send(&mut ws, done("next", say("Unchanged."))).await;
+    term.until("Unchanged.").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn worksheet_history_preserves_the_live_draft_and_journal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("compute a value\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let args = json!({"action":"eval", "code":"print(246 * 2)", "description":"Double it"});
+    let call = json!({"type":"function_call", "call_id":"c", "name":"starlark", "arguments":args.to_string()});
+    send(&mut ws, done("cell", json!([call]))).await;
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("Finished."))).await;
+    term.until("Worked for").await;
+    let id = freehands::session::browse(home.path(), None)?[0].id.clone();
+    let path = home.path().join("sessions").join(id).join("journal.jsonl");
+    let original = fs::read(&path)?;
+    term.type_keys("/code\r");
+    term.until("Run cell").await;
+    term.type_keys("next_value = 7");
+    term.until("next_value = 7").await;
+    term.type_keys("\x1b[17~"); // F6, history
+    term.until("R1  [1]").await;
+    term.type_keys("\x1b[17~");
+    term.until("next_value = 7").await;
+    term.type_keys("\x1b");
+    term.until("Ask anything").await;
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+// Exercise agent/worktree's migration invariant through the real terminal.
+// Open the result with the reference restore engine, including on the other host.
+#[tokio::test]
+async fn worktree_move_transfers_binary_edits_and_rust_undo() -> anyhow::Result<()> {
+    use freehands::session::{self, Mode, Session, undo::Snapshots};
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let layout = Layout::discover(root.path())?;
+    let main = &layout.main;
+    fs::write(main.join("keep.txt"), "original")?;
+    git(main, &["add", "keep.txt"])?;
+    git(main, &["commit", "-qm", "before"])?;
+    let (server, mut term) = launch(main, home.path()).await?;
+    term.type_keys("move my files\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        r"printf changed > keep.txt; printf '\000\377\002' > added.txt; chmod +x added.txt",
+    )
+    .await;
+    recv(&mut ws).await;
+    send(&mut ws, done("ready", say("Ready to move"))).await;
+    term.until("Worked for").await;
+    let original = session::list(home.path(), main)?.remove(0);
+    let dir = home.path().join("sessions").join(&original.id);
+    let bad = dir.join("outputs/diff-bad.patch");
+    fs::write(&bad, "[broken\n")?;
+    term.type_keys("/worktree feat/transfer\r");
+    // Wait for the failed transaction, not a second input burst that can
+    // coalesce with /worktree on ConPTY. The retry reuses the same branch.
+    term.until("Invalid patch header").await;
+    assert_eq!(layout.branches()?.len(), 1);
+    assert_eq!(session::resolve(home.path(), &original.id)?.cwd, *main);
+    assert_eq!(fs::read(main.join("keep.txt"))?, b"changed");
+    assert_eq!(fs::read(main.join("added.txt"))?, [0, 255, 2]);
+    fs::remove_file(bad)?;
+    term.type_keys("/worktree feat/transfer\r");
+    term.until("Moved workspace").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    let meta = session::resolve(home.path(), &original.id)?;
+    let linked = &meta.cwd;
+    assert_ne!(linked, main);
+    assert_eq!(fs::read(main.join("keep.txt"))?, b"original");
+    assert!(!main.join("added.txt").exists());
+    assert_eq!(fs::read(linked.join("keep.txt"))?, b"changed");
+    assert_eq!(fs::read(linked.join("added.txt"))?, [0, 255, 2]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(linked.join("added.txt"))?.permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let saved = Session::open(
+        home.path(),
+        linked,
+        Mode::Local,
+        meta.model,
+        meta.effort,
+        Some(&original.id),
+    )?;
+    let db = Snapshots::new(&saved)?;
+    let plan = db.preview(None).await?;
+    assert_eq!(plan.steps.len(), 2);
+    db.undo(&plan, false).await?;
+    assert_eq!(fs::read(linked.join("keep.txt"))?, b"original");
+    assert!(!linked.join("added.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_move_all_never_cleans_the_staged_file() -> anyhow::Result<()> {
+    use freehands::workspace::worktree::Layout;
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    init_worktree_repo(root.path())?;
+    let layout = Layout::discover(root.path())?;
+    let main = &layout.main;
+    fs::write(main.join("staged"), "mine")?;
+    git(main, &["add", "staged"])?;
+    fs::write(main.join("wip"), "unstaged")?;
+    let (_server, mut term) = launch(main, home.path()).await?;
+    term.type_keys("/worktree feat/move\r");
+    term.until("Pre-session").await;
+    term.type_keys("1");
+    term.until("Moved workspace").await;
+    let linked = layout
+        .branches()?
+        .into_iter()
+        .find(|(_, b)| b == "feat/move")
+        .expect("moved branch")
+        .0;
+    for dir in [main, &linked] {
+        assert_eq!(fs::read(dir.join("staged"))?, b"mine");
+    }
+    git(main, &["diff", "--exit-code", "--", "staged"])?;
+    git(main, &["ls-files", "--error-unmatch", "staged"])?;
+    assert_eq!(fs::read(linked.join("wip"))?, b"unstaged");
+    assert!(!main.join("wip").exists());
+    term.type_keys("/quit\r");
+    Ok(())
+}
+
+#[tokio::test]
+async fn diff_compares_current_files_to_last_or_first_turn_and_git_without_editing_history()
+-> anyhow::Result<()> {
+    use freehands::session::{Mode, Session, undo::Snapshots};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    init_worktree_repo(cwd)?;
+    let file = cwd.join("topic [a]");
+    fs::write(&file, "committed-line\n")?;
+    git(cwd, &["add", "."])?;
+    git(cwd, &["commit", "-qm", "base"])?;
+    let mut s = Session::open(
+        home.path(),
+        cwd,
+        Mode::Local,
+        "gpt-5.4".into(),
+        "low".into(),
+        None,
+    )?;
+    s.journal("user", "show changes").await?;
+    s.save().await?;
+    fs::write(&file, "first-snapshot\n")?;
+    for text in ["second-snapshot\n", "working-copy\n"] {
+        let turn = Snapshots::new(&s)?.checkpoint("edit").await?;
+        fs::write(&file, text)?;
+        fs::write(cwd.join("topic a"), text)?;
+        turn.finish().await?;
+    }
+    let id = s.meta.id.clone();
+    let path = s.dir.join("snapshots.json");
+    let history = fs::read(&path)?;
+    drop(s);
+    let (_server, mut term) =
+        super::pty::launch_terminal(cwd, home.path(), &["--resume", &id]).await?;
+    term.until("Trust this folder").await;
+    term.type_keys("n");
+    term.until("Resumed").await;
+    term.type_keys("/diff missing\r");
+    term.until_visible("No changes").await;
+    term.type_keys("/diff topic [a]\r");
+    term.until_visible("second-snapshot").await;
+    assert!(!term.screen().contains("topic a"));
+    term.type_keys("/diff all topic [a]\r");
+    term.until_visible("first-snapshot").await;
+    term.type_keys("/diff git\r");
+    term.until_visible("committed-line").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    assert_eq!(fs::read(path)?, history);
+    assert_eq!(fs::read_to_string(file)?, "working-copy\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_git_patch_is_read_only_and_replays_without_the_branch() -> anyhow::Result<()> {
+    use freehands::session::{self, undo::GitUpdate};
+    let home = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let cwd = root.path();
+    init_worktree_repo(cwd)?;
+    git(cwd, &["checkout", "-qb", "delivery"])?;
+    fs::write(cwd.join("keep.txt"), "from-upstream\n")?;
+    git(cwd, &["add", "."])?;
+    git(cwd, &["commit", "-qm", "deliver"])?;
+    git(cwd, &["checkout", "-q", "trunk"])?;
+    let (server, mut term) = launch(cwd, home.path()).await?;
+    term.type_keys("update and edit\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    run_tool(
+        &mut ws,
+        "edit",
+        "git merge --ff-only delivery && printf ours > added.txt",
+    )
+    .await;
+    recv(&mut ws).await;
+    assert_eq!(fs::read_to_string(cwd.join("added.txt"))?, "ours");
+    send(&mut ws, done("changed", say("Changes ready"))).await;
+    term.until_visible("Worked for").await;
+    term.until_visible("Git · trunk").await;
+    term.type_keys("/undo\r");
+    term.until("Undo these changes?").await;
+    term.type_keys("\x1b[B\r");
+    term.until("Undone:").await;
+    assert!(!cwd.join("added.txt").exists());
+    assert_eq!(
+        fs::read_to_string(cwd.join("keep.txt"))?.trim(),
+        "from-upstream"
+    );
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    let meta = session::browse(home.path(), None)?.remove(0);
+    let dir = home.path().join("sessions").join(&meta.id);
+    let journal = fs::read_to_string(dir.join("journal.jsonl"))?;
+    let rows = journal
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let updates: Vec<_> = rows.iter().filter(|r| r["role"] == "git_update").collect();
+    assert_eq!(updates.len(), 1);
+    let update: GitUpdate = serde_json::from_str(updates[0]["text"].as_str().expect("update"))?;
+    git(cwd, &["branch", "-D", "delivery"])?;
+    fs::write(cwd.join("keep.txt"), "unrelated-new-save\n")?;
+    let shown = update.patch(&dir).await?;
+    assert!(
+        shown.contains("+from-upstream")
+            && !shown.contains("ours")
+            && !shown.contains("unrelated-new-save")
+    );
+    let (_server, mut term) =
+        super::pty::launch_terminal(cwd, home.path(), &["--resume", &meta.id]).await?;
+    term.until_visible("Resumed").await;
+    term.until_visible("Git · trunk").await;
+    term.click_label("Git · trunk");
+    term.until_visible("keep.txt").await;
+    term.click_label("keep.txt");
+    term.until_visible("+from-upstream").await;
+    assert!(!term.screen().contains("unrelated-new-save"));
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn inline_cell_checks_before_running_and_preserves_the_question() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("inspect my value");
+    term.until_visible("Ask ▾").await;
+    term.click_label("Ask ▾");
+    term.until_visible("Ask the agent").await;
+    term.type_keys("\x1b[B\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("\x1b[200~inline_total = )\x1b[201~\r");
+    term.until_visible("Ctrl+Enter force").await;
+    // Correct only the last character. The failed check retained the source.
+    term.type_keys("\x7f6 * 7\r");
+    term.until_visible("Write a cell").await;
+    term.type_keys("inline_to");
+    term.until_visible("Tab  inline_total").await;
+    term.type_keys("\t + 5");
+    term.until_visible("inline_total + 5").await;
+    term.click_label("Run cell");
+    term.until_visible("Write a cell").await;
+    term.type_keys("\x1b");
+    term.until_visible("inspect my value").await;
+    term.type_keys("\r");
+    let mut ws = connect(&server).await?;
+    let first = recv(&mut ws).await;
+    let input = first["input"].to_string();
+    assert!(input.contains("inspect my value"), "{input}");
+    assert!(!input.contains("inline_total"), "{input}");
+    assert!(input.contains("The user ran a starlark cell"), "{input}");
+    send(&mut ws, done("end", say("both cells ran"))).await;
+    term.until("Worked for").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    let meta = freehands::session::browse(home.path(), None)?.remove(0);
+    let dir = home.path().join("sessions").join(meta.id);
+    let rows = fs::read_to_string(dir.join("journal.jsonl"))?
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let cells: Vec<_> = rows.iter().filter(|row| row["role"] == "tool").collect();
+    assert_eq!(cells.len(), 2, "{cells:?}");
+    assert_eq!(cells[0]["command"], "inline_total = 6 * 7");
+    assert_eq!(cells[1]["command"], "inline_total + 5");
+    assert!(
+        cells[1]["output"]
+            .as_str()
+            .is_some_and(|s| s.lines().any(|line| line == "47"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn replay_joins_reversed_samples_by_output_file_without_process_arguments()
+-> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let (home, work) = (home.path(), work.path());
+    let mut session = Session::open(home, work, Mode::Local, "model".into(), "low".into(), None)?;
+    let id = session.meta.id.clone();
+    let dir = session.dir.clone();
+    session.push(freehands::session::message("user", "compare runs"));
+    session.save().await?;
+    drop(session);
+    let mut events = String::new();
+    let mut journal = String::new();
+    for (key, name) in [("b", "second-child"), ("a", "first-child")] {
+        events.push_str(&format!(
+            "{}\n",
+            json!({"kind":"resources", "data":{
+                "command":"echo same", "output_file":key, "cpu":0.5, "ram":2,
+                "members":[{"pid":77, "parent":null, "created":11, "running":true,
+                    "bytes":512, "image":format!(r"X:\hidden\{name}"), "command":"do-not-replay"}]
+            }})
+        ));
+    }
+    for (key, label) in [("a", "First sample"), ("b", "Second sample")] {
+        events.push_str(&format!(
+            "{}\n",
+            json!({"kind":"tool_call", "data":{
+                "command":"echo same", "output_file":key
+            }})
+        ));
+        journal.push_str(&format!(
+            "{}\n",
+            json!({"role":"tool", "ts":1,"tool":"bash",
+                "command":"echo same", "output":"same\n[eval 0]", "exit":0,
+                "text":format!("{label} · exit 0 · 0.3s")
+            })
+        ));
+    }
+    fs::write(dir.join("events.jsonl"), events)?;
+    fs::write(dir.join("journal.jsonl"), journal)?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(work, home, &["--resume", &id, "--tool", "bash"]).await?;
+    term.skip_project().await;
+    term.until_visible("First sample").await;
+    term.click_label("First sample");
+    term.until_visible("Processes (1)").await;
+    term.click_label("Processes (1)");
+    term.until_visible("first-child").await;
+    let view = term.screen();
+    for private in ["second-child", "hidden", "do-not-replay", "1 running"] {
+        assert!(!view.contains(private), "{view}");
+    }
+    // The global process inspector has its own session -> command -> PID
+    // tree. Both calls used the same code and PID. The newest job comes
+    // first, starts folded, and must join the second resource record by key.
+    term.type_keys("/subprocesses\r");
+    term.until_visible("2 jobs").await;
+    term.until_visible("└─▸ echo same").await;
+    term.type_keys("\x1b[B\x1b[C");
+    term.until_visible("77 second-child").await;
+    term.until_visible("last seen").await;
+    let view = term.screen();
+    for private in ["first-child", "hidden", "do-not-replay"] {
+        assert!(!view.contains(private), "{view}");
+    }
+    term.type_keys("a");
+    term.until_visible("No active commands in this instance")
+        .await;
+    term.type_keys("a");
+    term.until_visible("77 second-child").await;
+    term.type_keys("\x1b");
+    term.until_visible("first-child").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn live_cell_process_disclosure_keeps_the_same_pid_after_exit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let gate = fs::File::create(dir.path().join("hold-job"))?;
+    gate.lock()?;
+    fs::write(dir.path().join("report-pid"), [])?;
+    let (server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "javascript"]).await?;
+    term.skip_project().await;
+    term.type_keys("observe the helper\r");
+    let mut ws = connect(&server).await?;
+    recv(&mut ws).await;
+    let exe = serde_json::to_string(&std::env::current_exe()?)?;
+    let code = format!("run({exe}, ['--ignored','--exact','notebook::held_job'])");
+    let args = json!({"action":"eval", "code":code, "description":"Observe child"});
+    let call = json!({"type":"function_call","call_id":"job","name":"javascript","arguments":args.to_string()});
+    send(&mut ws, done("job", json!([call]))).await;
+    let path = dir.path().join("held.pid");
+    wait_for_file(&path).await?;
+    let pid = fs::read_to_string(path)?;
+    term.until_visible("▸ JavaScript").await;
+    term.click_label("▸ JavaScript");
+    term.until_visible("Processes (").await;
+    term.click_label("Processes (");
+    term.until_visible(&pid).await;
+    drop(gate);
+    recv(&mut ws).await;
+    send(&mut ws, done("end", say("child exited"))).await;
+    term.until_visible("Worked for").await;
+    term.until_visible("· sampled").await;
+    assert!(term.screen().contains(&pid), "{}", term.screen());
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await
+}
+
+/// Physical cells, not text occurrence: the same descriptions at the top of
+/// scrollback are not a completion tray. See ui/chat/view/composer.rs.
+#[tokio::test]
+async fn composer_tray_keeps_two_footer_rows_and_mouse_targets() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--auto-providers", "starlark,sql"],
+    )
+    .await?;
+    term.skip_project().await;
+    // The footer can survive a loading frame that has no composer buttons.
+    term.until_visible("↑ Send").await;
+    term.until_visible("? keys").await;
+    assert_eq!(term.label_position("Ask ▾"), (25, 7));
+    assert_eq!(term.label_position("↑ Send"), (27, 90));
+    assert_eq!(term.label_position("? keys"), (29, 4));
+    term.type_keys("/");
+    term.until_visible("Enter select  ·  Esc close").await;
+    assert_eq!(term.label_position("Ask ▾"), (15, 7));
+    assert_eq!(term.label_position("↑ Send"), (17, 90));
+    assert_eq!(term.label_position("› /help"), (19, 4));
+    assert_eq!(term.label_position("1 of "), (27, 4));
+    assert_eq!(term.label_position("F4 search"), (28, 4));
+    term.type_keys("\x1b[B");
+    term.until_visible("2 of ").await;
+    assert_eq!(term.label_position("› /usage"), (20, 4));
+    term.type_keys("\x1b");
+    term.until_gone("Enter select").await;
+    term.type_keys("\x7fmouse send");
+    term.until_visible("mouse send").await;
+    // The mode link may not replace a draft. Dragging off Send or
+    // cancelling a gesture with the keyboard must never submit it.
+    term.click_label("Auto ·");
+    term.until_visible("empty prompt to switch modes").await;
+    assert!(term.screen().contains("mouse send"));
+    term.type_keys("\x1b");
+    term.until_gone("empty prompt to switch modes").await;
+    term.until_visible("↑ Send").await;
+    term.cancel_drag("↑ Send");
+    term.until_visible("mouse sendq7xz").await;
+    term.click_label("↑ Send");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "mouse sendq7xz"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_fields_preview_and_provider_popup_share_the_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) = super::pty::launch_terminal(
+        dir.path(),
+        home.path(),
+        &["--auto-providers", "starlark,sql"],
+    )
+    .await?;
+    term.skip_project().await;
+    term.type_keys("/settings\r");
+    term.until_visible("JSON · preview").await;
+    assert_eq!(term.label_position("Fields · 1 /"), (4, 3));
+    assert_eq!(term.label_position("JSON · preview"), (4, 53));
+    // Selection replacement is a delete followed by an insertion. Undo
+    // once to see the empty (not an invented {}) invalid document, then
+    // once more to recover the config and return to the field tree.
+    term.type_keys("\t\x01Z\x15");
+    term.until_visible("Check settings").await;
+    term.until_visible("EOF while parsing a value").await;
+    term.type_keys("\x15\t");
+    term.until_visible("JSON · preview").await;
+    term.until_gone("Check settings").await;
+    term.type_keys("\x1b[B\r");
+    term.until_visible("Only enable workers you trust").await;
+    term.until_visible("7 enabled").await;
+    term.type_keys(" ");
+    term.until_visible("6 enabled").await;
+    term.type_keys("\x1b");
+    term.until_gone("6 enabled").await;
+    term.type_keys("\r");
+    term.until_visible("7 enabled").await;
+    term.type_keys("\x1b");
+    term.until_gone("7 enabled").await;
+    term.type_keys("\x1b");
+    term.until_visible("Ask anything").await;
+    term.type_keys("/quit\r");
+    wait_for_exit(term).await?;
+    Ok(())
+}
+
+// Replay the same keyboard bytes on each host. Check the actual submitted
+// text: a convincing selection colour alone doesn't prove replacement.
+#[tokio::test]
+async fn composer_editing_shortcuts_replace_select_undo_and_submit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("\x1b[200~first line\nsecond line\x1b[201~");
+    term.until_visible("second line").await;
+    term.type_keys("\x01\x1b[200~alpha beta\x1b[201~");
+    term.until_visible("alpha beta").await;
+    // Ctrl+W/U/R/Y: delete word, undo, redo, paste from the yank buffer.
+    term.type_keys("\x17\x15\x12\x19!");
+    term.until_visible("beta!").await;
+    assert!(!term.screen().contains("first line"));
+    // Ctrl+B, Ctrl+D, Shift+Left replace the last 'a' with 'Z'.
+    term.type_keys("\x02\x04\x1b[1;2DZ\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "alpha betZ"
+    );
+    send(&mut ws, done("answer", say("keyboard verified"))).await;
+    term.until_visible("keyboard verified").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn composer_selection_dismisses_slash_and_escape_keeps_draft() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (server, mut term) = launch(dir.path(), home.path()).await?;
+    term.type_keys("/he");
+    term.until_visible("Show commands and keys").await;
+    term.type_keys("\x01");
+    term.until_gone("Show commands and keys").await;
+    term.type_keys("draft");
+    term.until_visible("draft").await;
+    term.toggle_selection("\x01", "draft").await;
+    term.toggle_selection("\x1b", "draft").await;
+    term.type_keys("!\r");
+    let mut ws = connect(&server).await?;
+    assert_eq!(
+        self_history(&recv(&mut ws).await)[1]["content"][0]["text"],
+        "draft!"
+    );
+    send(&mut ws, done("answer", say("selection verified"))).await;
+    term.until_visible("selection verified").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
+}
+
+#[tokio::test]
+async fn worksheet_click_edits_at_the_caret_and_success_yanks_the_cell() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = tempfile::tempdir()?;
+    let (_server, mut term) =
+        super::pty::launch_terminal(dir.path(), home.path(), &["--tool", "starlark"]).await?;
+    term.skip_project().await;
+    term.type_keys("/code\r");
+    term.until_visible("Run cell").await;
+    term.type_keys("worksheet_value = 4 * 7");
+    term.until_visible("4 * 7").await;
+    term.click_label("4 * 7");
+    term.type_keys("\x046"); // Ctrl+D deletes the 4, not the end of the draft.
+    term.until_visible("worksheet_value = 6 * 7").await;
+    term.click_label("Run cell");
+    term.until_visible("int = 42").await;
+    term.until_visible("Evaluate a cell").await;
+    term.type_keys("\x19 + 1");
+    term.until_visible("worksheet_value = 6 * 7 + 1").await;
+    term.type_keys("\x1b");
+    term.until_visible("Ask anything").await;
+    term.type_keys("\x11");
+    wait_for_exit(term).await
 }

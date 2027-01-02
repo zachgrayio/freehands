@@ -1,0 +1,183 @@
+/// src/agent/tools.rs::run_wave. Run adjacent inspections, including across
+/// providers, up to the read limit. A help call belongs to the preceding job.
+/// Only the owner of the session writes results, in model order.
+namespace freehands
+
+priv fn wave_end(pending: Vec<Dispatch>, first: u64) -> u64 {
+    let end = first
+    while end < pending.len() {
+        match pending[end] {
+            .Run { cell, .. } if cell.action == .Inspect && cell.editing.is_empty() => ()
+            .Help { .. } if end != first => ()
+            _ => break
+        }
+        end += 1
+    }
+    end
+}
+
+priv struct TimedOutcome { priv path: str, priv result: Outcome, priv elapsed: u64 }
+
+priv fn inspection_updates(jobs: Jobs) -> Option<Updates> {
+    if jobs.editor is .Some(u) && !u.console {
+        return .Some(Updates { console: false, priority: u.priority.share(), sid: u.sid.clone(), out: u.out.share(), budget: u.budget.clone() })
+    }
+    .None
+}
+
+priv linear struct Inspection {
+    priv editor: Option<Updates>
+    priv monitor: Option<WatchFeed>
+    priv inspectors: Inspectors
+    priv writers: Option<freehands.peer.Grant>
+    priv slot: u64
+    priv at: u64
+    priv slots: Vec<McpSlot>
+    priv home: str
+    priv env: Vec<(str, str)>
+    priv provider: Plugin
+    priv cell: Cell
+    priv cwd: str
+    priv dir: str
+    priv path: str
+    priv seconds: u64
+    priv stop: std.sync.Channel<()>
+    priv finished: std.sync.Sink<u64>
+}
+
+priv linear struct RunningRead {
+    priv at: u64
+    priv stop: std.sync.Sink<()>
+    priv thread: std.sys.Thread<Option<TimedOutcome>>
+}
+
+priv fn inspect_one(move task: Inspection) -> Option<TimedOutcome> needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
+    CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} {
+    let Inspection { editor, monitor, inspectors, writers, slot, at, slots, home, env, provider, cell, cwd, dir, path, seconds, stop, finished } = move task
+    defer std.sync.Sink.release(move finished)
+    defer { let _ = finished.send(at) }
+    let jobs = job_pool(.None, move env, .Some(move stop), move editor, .Some(move inspectors))
+    defer close_jobs(move jobs)
+    release_feed(std.mem.replace(mut jobs.monitor, move monitor))
+    jobs.home = home
+    jobs.peering.writers = writers
+    jobs.peering.slot = slot
+    if writers is .Some(g) { jobs.peering.command = g.command }
+    release_slots(std.mem.replace(mut jobs.slots, move slots))
+    let start = std.sys.Clock.now()
+    let end = start.saturating_add(seconds * 1_000_000_000)
+    let result = try isolated(mut jobs, provider, cwd, dir, cell, path, end)
+    let done = cell_outcome(provider, true, true, path, move result) ?? return .None
+    .Some(TimedOutcome { path, result: done, elapsed: std.sys.Clock.now().saturating_sub(start) })
+}
+
+priv fn join_read(move run: RunningRead) -> Option<TimedOutcome> {
+    let RunningRead { stop, thread, .. } = move run
+    std.sync.Sink.release(move stop)
+    std.sys.Thread.join(move thread)
+}
+
+priv fn cancel_reads(move running: Vec<RunningRead>) {
+    for run in running.view_linear() { run.stop.close() }
+    for run in move running { let _ = join_read(move run) }
+}
+
+/// The shared boundary proves a change, not who made it. Show names, never
+/// contents or a speculative per-command undo action for unclaimed writes.
+priv fn read_wave_notice(paths: Vec<str>) -> str {
+    let text = "Workspace changed during a parallel read batch"
+    for i in 0..std.num.min(3u64, paths.len()) {
+        text.push(if i == 0 { ": " } else { ", " })
+        text.push(preview_chars(single(paths[i]), 96))
+    }
+    if paths.len() > 3 { text.push(" and ${paths.len()-3} more") }
+    text.push(" · authorship unverified")
+    text
+}
+
+/// One grant covers all adjacent inspections. Even on cancellation, join
+/// every worker before capturing the final tree. Changes belong to the
+/// interval, never to an individual tool, and grant no restore actions.
+priv fn run_inspections(pending: Vec<Dispatch>, first: u64, end: u64, commands: u64, limit: u64, modes: Route,
+    r: Recording, turn: u64, mut jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) -> (Option<str>, InlineDiff) needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, CensusSys, std.sys.Random, std.sys.Threads,
+    std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError, std.sys.IoError } {
+    errdefer { if jobs.peering.command != 0 { let _ = try finish_cell(mut jobs, CommandDiff {}, false) } }
+    if pending[first] is .Run { cell, .. } {
+        if reserve_cell(mut jobs, r, cell, false, commands)? is .Some(text) { return (.Some(text), InlineDiff {}) }
+    } else { fail ModelError.Worker }
+    let before: Option<Boundary> = before_interval(mut jobs, [])
+    let outcome = try inspect_wave(pending, first, end, limit, modes, r, turn, jobs, mut results)
+    let capture = verify_interval(mut jobs, before, [])
+    finish_cell(mut jobs, capture, false)?
+    if outcome is .Err(e) { fail e }
+    if !capture.observed.is_empty() && jobs.editor is .Some(u) && u.console {
+        emit_live(u, .Diagnostic { text: read_wave_notice(capture.observed) })?
+    }
+    (.None, capture.patch)
+}
+
+priv fn inspect_wave(pending: Vec<Dispatch>, first: u64, end: u64, limit: u64, modes: Route,
+    r: Recording, turn: u64, jobs: Jobs, mut results: Vec<Option<TimedOutcome>>) needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll,
+    CensusSys, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc,
+} fails { ModelError } {
+    let finished = std.sync.Channel.new<u64>(end - first)
+    defer std.sync.Channel.release(move finished)
+    let notify = finished.sink()
+    defer std.sync.Sink.release(move notify)
+    let running = Vec.new_linear<RunningRead>()
+    defer cancel_reads(move running)
+    let next = first
+    let slot = 0u64
+    while next < end || running.len_linear() != 0 {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        while next < end && running.len_linear() < limit {
+            let at = next
+            next += 1
+            if pending[at] is .Run { index, cell, seconds } {
+                let path = output_path(r, turn, at)?
+                if jobs.editor is .Some(u) {
+                    let id = "${r.meta.id}:${std.path.file_name_in(std.path.host_flavor(), path) ?? fail ModelError.Worker}"
+                    editor_started(u, id, modes.modes[index], cell)?
+                }
+                let stop = std.sync.Channel.new<()>(1)
+                let cancel = stop.sink()
+                let task = Inspection { editor: inspection_updates(jobs), monitor: watch_feed(jobs), inspectors: share_inspectors(jobs.inspectors), writers: jobs.peering.writers, slot, at, slots: share_slots(jobs.slots), home: jobs.home.clone(), env: jobs.env.clone(), provider: modes.modes[index].clone(), cell: cell.clone(),
+                    cwd: r.meta.cwd.clone(), dir: r.dir.clone(), path,
+                    seconds, stop: move stop, finished: notify.share() }
+                slot += 1
+                let thread = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, inspect_one) {
+                    .Ok(handle) => handle
+                    .Err(error) => {
+                        let std.sys.Thread.SpawnError { arg, .. } = move error
+                        let Inspection { editor, inspectors, stop, slots, finished: sink, monitor, .. } = move arg
+                        release_updates(move editor)
+                        release_feed(move monitor)
+                        close_inspectors(move inspectors)
+                        release_slots(move slots)
+                        std.sync.Sink.release(move sink)
+                        std.sync.Sink.release(move cancel)
+                        std.sync.Channel.release(move stop)
+                        fail ModelError.Worker
+                    }
+                }
+                running.push_linear(RunningRead { at, stop: move cancel, thread: move thread })
+            }
+        }
+        if running.len_linear() == 0 { break }
+        let at = match finished.recv_timeout(INTERRUPT_SLICE) {
+            .Err(.Timeout) => continue
+            .Err(.Closed) => fail ModelError.Worker
+            .Ok(i) => i
+        }
+        for i in 0..running.len_linear() {
+            if running.view_linear()[i].at == at {
+                let run = running.swap_remove(i) ?? fail ModelError.Worker
+                results[at] = .Some(join_read(move run) ?? fail ModelError.Interrupted)
+                break
+            }
+        }
+    }
+}

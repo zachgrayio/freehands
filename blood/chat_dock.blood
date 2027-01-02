@@ -1,0 +1,252 @@
+/// ui/shared/split and ui/chat/notebook. The split uses the last painted
+/// geometry for input. Folding, filtering and scrolling do not touch a worker.
+namespace freehands
+
+priv struct DockDrag {
+    priv start: u64
+    priv width: u64
+    priv preview: u64
+    priv moved: bool = false
+}
+priv struct ChatDock {
+    priv width: u64 = 0
+    priv height: u64 = 0
+    priv pane: u64 = 0
+    priv preferred: u64 = 29
+    priv hidden: bool = false
+    priv overlay: bool = false
+    priv drag: Option<DockDrag> = .None
+    priv outline: bool = false
+    priv folded: Vec<str> = []
+    priv query: tui.TextInputState = tui.TextInputState.single_line()
+    priv filtering: bool = false
+    priv scroll: u64 = 0
+    priv top: u64 = 0
+    priv headers: Vec<(u64,str,u64)> = [] // painted row, stable provider ID, label byte end
+}
+
+priv fn dock_clamp(d: ChatDock, requested: u64) -> u64 {
+    let limit = if d.width < 85 { d.width.saturating_sub(1) } else { d.width - 57 }
+    std.num.min(limit, std.num.max(28u64, requested))
+}
+
+priv fn dock_layout(mut d: ChatDock, enabled: bool, width: u64, height: u64) -> u64 {
+    if d.width != width || !enabled { d.drag = .None }
+    d.width = width
+    d.height = height
+    if width >= 85 { d.overlay = false }
+    let visible = if width < 85 { d.overlay } else { !d.hidden }
+    d.pane = if !enabled { 0 } else if d.drag is .Some(drag) && drag.moved { drag.preview }
+        else if visible { dock_clamp(d, d.preferred) } else { 0 }
+    if d.pane == 0 { d.filtering = false }
+    if d.pane == 0 || width < 85 { width } else { width - d.pane - 1 }
+}
+
+priv fn dock_toggle(mut d: ChatDock) {
+    if d.width < 85 { d.overlay = !d.overlay }
+    if d.width == 0 || d.width >= 85 { d.hidden = !d.hidden }
+}
+
+priv fn dock_pointer(mut d: ChatDock, mut f: ChatFeed, kind: u8, button: u8, x: u64, y: u64) -> bool {
+    let edge = d.width.saturating_sub(d.pane + 1)
+    let down = kind == terminal.MOUSE_PRESS && button == 0
+    if down {
+        d.filtering = false
+        d.drag = .None
+        if y >= d.height { return false }
+        let handle = if d.pane > 0 { x == edge } else { x >= d.width.saturating_sub(3) && y == d.height.saturating_sub(1) / 2 }
+        if handle {
+            d.drag = .Some(DockDrag { start: x, width: d.pane, preview: d.pane })
+            return true
+        }
+    } else if button == 0 && (kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE) && d.drag.take() is .Some(drag) {
+        if x != drag.start { drag.moved = true }
+        if drag.moved {
+            let requested = (drag.width + drag.start).saturating_sub(x)
+            let threshold = if drag.width == 0 { 3u64 } else if drag.preview == 0 { 16u64 } else { 10u64 }
+            drag.preview = if requested < threshold { 0 } else { dock_clamp(d, requested) }
+        }
+        if kind == terminal.MOUSE_DRAG { d.drag = .Some(drag) }
+        else if !drag.moved { dock_toggle(mut d) }
+        else {
+            if d.width < 85 { d.overlay = drag.preview != 0 } else { d.hidden = drag.preview == 0 }
+            if drag.preview > 0 { d.preferred = drag.preview }
+        }
+        return true
+    }
+    if x <= edge || y >= d.height || d.pane == 0 { return false }
+    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+        let up = kind == terminal.MOUSE_SCROLL_UP
+        if d.outline { d.top = if up { d.top.saturating_sub(3) } else { d.top.saturating_add(3) } }
+        else { d.scroll = if up { d.scroll.saturating_sub(3) } else { d.scroll.saturating_add(3) } }
+    } else if down {
+        if y == 0 {
+            if x >= d.width.saturating_sub(3) { dock_toggle(mut d) }
+            else { d.outline = x >= edge + 15 }
+        } else if d.outline {
+            if y < 2 { return true }
+            let index = d.top + y - 2
+            if index < f.cells.len() {
+                f.reflow = true
+                f.cells[index].expanded = true
+                f.reveal = .Some(index)
+                d.overlay = false
+            }
+        } else if y == 1 { d.filtering = true }
+        else {
+            for (row, id, _) in d.headers {
+                if y != row { continue }
+                if d.folded.contains(id) { d.folded.retain(|n| n != id) } else { d.folded.push(id.clone()) }
+                break
+            }
+        }
+    }
+    true
+}
+
+priv fn dock_input(mut d: ChatDock, mut f: ChatFeed, ev: terminal.Event, rx: [u8]) -> bool {
+    if ev is .Mouse { kind, button, col, row, .. } { return dock_pointer(mut d, mut f, kind, button, col.to_u64(), row.to_u64()) }
+    if !d.filtering { return false }
+    if ev is .Key { kind, code, mods } && kind != terminal.KEY_RELEASE {
+        if code == terminal.KEY_ESCAPE { d.filtering = false; d.query.clear() }
+        else if code == terminal.KEY_ENTER { d.filtering = false }
+        else if mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return false }
+        else { let _ = d.query.handle_key(tui.KeyEvent { code, mods, kind }) }
+    } else if ev is .Paste { span } {
+        let at = span.off.to_u64()
+        let end = at + span.len.to_u64()
+        if end <= rx.len() { let _ = d.query.paste(single(std.text.from_utf8_lossy(rx[at..end]))) }
+    } else { return false }
+    d.scroll = 0
+    true
+}
+
+/// Return logical rows so the same scroll and hit map work with a folded
+/// provider, a filtered environment, and a resized terminal.
+priv fn binding_rows(bindings: Vec<Vec<str>>, query: str, mut rows: Vec<str>) {
+    for group in ["Values", "Functions", "Modules", "Types"] {
+        let items: Vec<u64> = []
+        for i in 0..bindings.len() {
+            let item = bindings[i]
+            if item[0] == group && (query.is_empty() || item[1].lower().contains(query)) { items.push(i) }
+        }
+        if items.is_empty() { continue }
+        items.sort_by(|a, b| bindings[a][1].cmp(bindings[b][1]))
+        rows.push("  $group  ${items.len()}")
+        for i in items {
+            rows.push("  ${single(bindings[i][1])}")
+            if !bindings[i][2].is_empty() { rows.push("    ${single(bindings[i][2])}") }
+        }
+        rows.push("")
+    }
+}
+
+/// Filter/sort once per environment snapshot and filter. Keep the index on
+/// the interpreter, not its tab number: reordering Auto tabs moves the cache.
+priv struct DockBindings { priv query: str, priv lines: Vec<str> = [] }
+
+priv fn prepare_dock_bindings(mut b: Sheet, query: str) -> bool {
+    if b.dock_bindings is .Some(saved) && saved.query == query { return false }
+    let out = DockBindings { query: query.clone() }
+    binding_rows(b.bindings,query,mut out.lines)
+    b.dock_bindings = .Some(move out)
+    true
+}
+
+priv fn dock_rows(mut d: ChatDock, f: ChatFeed, modes: Route, mut sheets: Vec<Sheet>) -> Vec<str> {
+    let rows: Vec<str> = []
+    d.headers.clear()
+    if d.outline {
+        let slots = d.height.saturating_sub(2)
+        d.top = std.num.min(d.top, f.cells.len().saturating_sub(slots))
+        if f.cells.is_empty() { rows.push("No cells yet") }
+        for i in d.top..std.num.min(f.cells.len(), d.top + slots) {
+            let c = f.cells[i]
+            rows.push("${c.mode}  ${c.label}")
+        }
+        return rows
+    }
+    let query = d.query.text().lower()
+    let slots = d.height.saturating_sub(3)
+    let total = 0u64
+    let offsets: Vec<(u64,u64)> = []
+    for i in 0..modes.modes.len() {
+        offsets.push((total,i))
+        total += 1
+        if i >= sheets.len() || d.folded.contains(modes.modes[i].name) { continue }
+        let _ = prepare_dock_bindings(mut sheets[i],query)
+        if sheets[i].dock_bindings is .Some(panel) { total += panel.lines.len() }
+    }
+    d.scroll = std.num.min(d.scroll,total.saturating_sub(slots))
+    let stop = d.scroll+slots
+    for (at,i) in offsets {
+        if at >= stop { break }
+        if !d.folded.contains(modes.modes[i].name) && i < sheets.len() && sheets[i].dock_bindings is .Some(panel) {
+            if at < d.scroll && at+panel.lines.len() < d.scroll { continue }
+        } else if at < d.scroll { continue }
+        let p = modes.modes[i]
+        let label = terminal.sanitize(provider_label(p))
+        let running = false
+        for (_, index) in f.running { if f.cells[index].mode == label { running = true; break } }
+        let status = if running { " running" }
+            else if !p.capabilities.persistent { " stateless" }
+            else if i < sheets.len() && sheets[i].reset { " reset" }
+            else if i < sheets.len() && sheets[i].evaluated {
+                let n = sheets[i].depth
+                if n == 1 { " ● 1 cell" } else { " ● $n cells" }
+            } else if i < sheets.len() && sheets[i].reads > 0 { " isolated only" }
+            else { " ○" }
+        let folded = d.folded.contains(modes.modes[i].name)
+        let arrow = if folded { "▸" } else { "▾" }
+        if at >= d.scroll {
+            d.headers.push((at-d.scroll+3,p.name.clone(),"▸ ".len+label.len()))
+            rows.push("$arrow $label$status")
+        }
+        if !folded && i < sheets.len() && sheets[i].dock_bindings is .Some(panel) {
+            let start = d.scroll.saturating_sub(at+1)
+            for j in start..std.num.min(stop-at-1,panel.lines.len()) { rows.push(panel.lines[j].clone()) }
+        }
+    }
+    rows
+}
+
+priv fn draw_dock(d: ChatDock, rows: Vec<str>, t: tui.Theme, mut v: tui.View<TurnEvent>) {
+    v.col(width: .Fixed { cells: 1 }, height: .Fill, clip: true) { mut v =>
+        for i in 0..d.height {
+            let grip = i == d.height / 2
+            v.text(if grip { "┊" } else { "│" }, foreground: if grip { t.accent.foreground } else { t.border })
+        }
+    }
+    v.col(width: .Fixed { cells: d.pane.to_u16() }, height: .Fill, background: t.base, clip: true) { mut v =>
+        v.row(width: .Fill) { mut v =>
+            v.text(" ")
+            v.text("Environment", underline: !d.outline, foreground: if d.outline { t.quiet.foreground } else { t.accent.foreground })
+            v.text("  ")
+            v.text("Cells", underline: d.outline, width: .Fill, foreground: if d.outline { t.accent.foreground } else { t.quiet.foreground })
+            v.text(" › ", foreground: t.quiet.foreground)
+        }
+        if !d.outline {
+            let filter = if d.filtering { "${d.query.text()}█" } else if d.query.is_empty() { "Filter bindings…" } else { d.query.text().clone() }
+            v.row(width: .Fill) { mut v =>
+                v.text(" ")
+                v.text_untrusted(filter, foreground: if d.filtering { t.text.foreground } else { t.quiet.foreground }, background: t.raised)
+            }
+        }
+        v.text("")
+        for i in 0..rows.len() {
+            let title = !rows[i].starts_with(" ")
+            if !d.outline && (rows[i].starts_with("▸ ") || rows[i].starts_with("▾ ")) {
+                let line = terminal.sanitize(rows[i])
+                let start = "▸ ".len
+                let end = line.len()
+                for (row,_,last) in d.headers { if row == i+3 { end = last; break } }
+                v.rich(width: .Fill) { mut v =>
+                    v.span(" ", tui.Style {})
+                    v.span(line[0..start], tui.Style { foreground: t.quiet.foreground })
+                    v.span(line[start..end], tui.Style { foreground: t.text.foreground,bold: true })
+                    v.span(line[end..line.len()], tui.Style { foreground: if line[end..line.len()].starts_with(" ●") { t.ok.foreground } else { t.quiet.foreground } })
+                }
+            } else { v.text_untrusted(" ${rows[i]}", foreground: t.text.foreground, bold: title) }
+        }
+    }
+}

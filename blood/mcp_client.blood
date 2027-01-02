@@ -1,0 +1,331 @@
+/// src/mcp/client.rs. Never replay an invocation on connection loss. A
+/// failed client is consumed by the caller, not returned to an idle slot.
+namespace freehands
+
+priv const MCP_BYTES: u64 = 10 << 20
+
+priv linear struct McpClient {
+    priv wire: Option<Transport> = .None
+    priv teardown: str = ""
+    priv url: str = ""
+    priv child: Option<std.sys.IoChild>
+    priv buffered: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv session_id: str = ""
+    priv version: str = ""
+    priv next: u64 = 1
+}
+
+priv fn drop_client(move c: McpClient) needs { std.sys.Process, rustls.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let McpClient { child, wire, teardown, url, .. } = move c
+    if move child is .Some(process) { std.sys.IoChild.abort(move process) }
+    let end = http.read_deadline(std.sys.Clock.now(),1000)
+    let socket = move wire ?? {
+        if teardown.is_empty() { return }
+        let target = http.parse_url(url) ?? return
+        provide { std.sys.Dns.Live } { connect_transport(target,end,.None,"http/1.1",true) ?? return }
+    }
+    defer abort_transport(move socket)
+    if !teardown.is_empty() {
+        write_transport(mut socket,teardown,end) ?? return
+        let _ = try read_head(mut socket,end,{ => false })
+    }
+}
+
+/// Keep script names and argv out of cmd.exe source. A literal quote or
+/// newline cannot be represented safely by the batch adapter.
+priv fn mcp_script(program: str, args: Vec<str>, mut env: Vec<str>) -> str fails { std.sys.IoError } {
+    env.retain(|line| !line.upper().starts_with("FREEHANDS_MCP_ARG_"))
+    let command = ""
+    for i in 0..args.len()+1 {
+        let value = if i == 0 { program } else { args[i-1] }
+        if value.contains("\"") || value.contains("\r") || value.contains("\n") || value.contains("\x00") { fail mcp_error() }
+        let name = "FREEHANDS_MCP_ARG_$i"
+        env.push("$name=$value")
+        if i != 0 { command.push(" ") }
+        command.push("\"%$name%\"")
+    }
+    command
+}
+
+/// Resolve before handing the spec to bridge threads: the host environment
+/// is not a shareable service, and the child has its own sanitized env.
+priv fn resolve_mcp(spec: McpServer) -> McpServer needs { std.sys.Env, std.sys.Fs } {
+    let server = spec.clone()
+    if std.os.target() is .Windows && server.url.is_empty() {
+        server.command = std.sys.which(spec.command,.AllowScripts) ?? ""
+        server.shell = std.sys.shell_command("").program
+    }
+    server
+}
+
+priv fn mcp_process(spec: McpServer, cwd: str, vars: Vec<(str,str)>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(spec.command)
+    cmd.args = spec.args.clone()
+    cmd.cwd = cwd.clone()
+    let env: Vec<str> = []
+    for (name,value) in vars {
+        let key = std.text.ascii_upper_str(name)
+        if name.is_empty() || name.contains("=") || key == "OPENAI_API_KEY" || key == "FREEHANDS_ACP_BRIDGE" { continue }
+        let keep = true
+        for (k,_) in spec.env {
+            if name == k || std.os.target() is .Windows && key == std.text.ascii_upper_str(k) { keep = false; break }
+        }
+        if keep { env.push("$name=$value") }
+    }
+    for (name,value) in spec.env { env.push("$name=$value") }
+    if spec.command.is_empty() { fail mcp_error() }
+    if std.os.target() is .Windows && (spec.command.lower().ends_with(".cmd") || spec.command.lower().ends_with(".bat")) {
+        cmd = std.sys.Command.win_shell(spec.shell,mcp_script(spec.command,spec.args,mut env)?)
+        cmd.cwd = cwd.clone()
+    }
+    cmd.env = .Some(env)
+    let io = std.sys.SpawnOptions.piped()
+    io.stderr = .Null
+    io.own_group = true
+    std.sys.spawn_io(cmd,io) ?? fail mcp_error()
+}
+
+priv fn rpc_result(reply: std.json.Value, id: u64) -> std.json.Value fails { std.sys.IoError } {
+    if field(reply,"jsonrpc") != "2.0" || count(reply,"id") != .Some(id) { fail mcp_error() }
+    if reply.get_view("error") is .Some(err) && !err.is_null() {
+        let code = (err.get_view("code") ?? fail mcp_error()).as_i64() ?? fail mcp_error()
+        let reason = single(clipped(field(err,"message"), 1024))
+        fail provider_error("MCP error $code: $reason")
+    }
+    let result = reply.get("result") ?? fail mcp_error()
+    if !result.is_object() { fail mcp_error() }
+    result
+}
+
+priv fn mcp_step(end: u64, stop: || -> bool) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    if now >= end { fail provider_error("MCP command deadline exceeded") }
+    if stop() { fail mcp_error() }
+    std.num.min(end-now, INTERRUPT_SLICE)
+}
+
+/// JSON-RPC is bidirectional. A server request can reuse the numeric ID
+/// of our own outstanding call; dispatch method before checking the ID.
+priv fn server_reply(msg: std.json.Value) -> Option<str> fails { std.sys.IoError } {
+    if field(msg,"jsonrpc") != "2.0" { fail mcp_error() }
+    let method = msg.get_view("method") ?? return .None
+    let name = method.as_str() ?? fail mcp_error()
+    let id = msg.get_view("id") ?? return .Some("")
+    if !id.is_str() && id.as_i64() is .None { fail mcp_error() }
+    let response = match name {
+        "ping" => r#""result":{}"#
+        "roots/list" => r#""result":{"roots":[]}"#
+        _ => r#""error":{"code":-32601,"message":"Method not found"}"#
+    }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode(id)},$response}")
+}
+
+priv fn mcp_write(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, line: [u8], end: u64, stop: || -> bool) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let at = 0u64
+    while at < line.len() {
+        let slice = mcp_step(end,stop)?
+        match try child.write_some(line[at..line.len()]) {
+            .Ok(n) if n > 0 => at += n
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                match try child.read_stdout_within(mut bytes,std.num.min(slice,2_000_000u64)) {
+                    .Err(std.sys.IoError { kind: .TimedOut, .. }) => ()
+                    .Ok(n) if n > 0 && bytes.len() <= MCP_BYTES => ()
+                    _ => fail mcp_error()
+                }
+            }
+            _ => fail mcp_error()
+        }
+    }
+}
+
+priv fn stdio_rpc(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, text: str, id: u64, end: u64, stop: || -> bool) -> std.json.Value needs {
+    std.sys.Clock,
+} fails { std.sys.IoError } {
+    mcp_write(mut child,mut bytes,"$text\n",end,stop)?
+    if id == 0 { return .Null }
+    let start = 0u64
+    loop {
+        let slice = mcp_step(end, stop)?
+        let at = std.bytes.find_byte(bytes.view_of(),start,bytes.len(),10)
+        if at > MCP_BYTES { fail mcp_error() }
+        if at < bytes.len() {
+            let reply = std.json.Value.parse_bytes(bytes.view_of()[0..at]) ?? fail mcp_error()
+            bytes.consume(at+1)
+            start = 0
+            if server_reply(reply)? is .Some(answer) {
+                if !answer.is_empty() { mcp_write(mut child,mut bytes,"$answer\n",end,stop)? }
+                continue
+            }
+            return rpc_result(reply,id)?
+        }
+        start = bytes.len()
+        match try child.read_stdout_within(mut bytes,slice) {
+            .Err(std.sys.IoError { kind: .TimedOut, .. }) => continue
+            .Ok(n) if n > 0 => ()
+            _ => fail mcp_error()
+        }
+    }
+}
+
+/// Streamable HTTP POST: a JSON-RPC response may be preceded by server
+/// notifications. The matching event terminates this call even if the
+/// server keeps streaming. Never replay a POST on a broken connection.
+priv fn mcp_event(mut parser: http.SseParser, bytes: [u8], id: u64) -> Option<std.json.Value> fails { std.sys.IoError } {
+    let replies: Vec<str> = []
+    mcp_events(mut parser,bytes,id,mut replies)?
+}
+
+priv fn mcp_events(mut parser: http.SseParser, bytes: [u8], id: u64, mut replies: Vec<str>) -> Option<std.json.Value> fails { std.sys.IoError } {
+    let at = 0u64
+    loop {
+        let next = parser.step(bytes, mut at) ?? fail mcp_error()
+        let ev = next ?? return .None
+        if ev.event != "message" || ev.data.is_empty() { continue }
+        let reply = std.json.Value.parse(ev.data) ?? fail mcp_error()
+        if server_reply(reply)? is .Some(answer) {
+            if !answer.is_empty() { replies.push(answer) }
+            continue
+        }
+        return .Some(rpc_result(reply,id)?)
+    }
+}
+
+priv fn mcp_transport(mut client: McpClient, url: http.Url, end: u64, roots: Option<[u8]>) -> Transport needs {
+    rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    if move client.wire.take() is .Some(socket) {
+        let probe = std.bytes.Bytes.new()
+        if (try read_transport(mut socket,mut probe,0)) is .Err(.Timeout) { return move socket }
+        abort_transport(move socket)
+    }
+    connect_transport(url,end,roots,"http/1.1",true) ?? fail mcp_error()
+}
+
+priv fn http_rpc(mut client: McpClient, spec: McpServer, text: str, id: u64, end: u64, stop: || -> bool, roots: Option<[u8]> = .None) -> std.json.Value needs {
+    rustls.Native, std.sys.Dns, std.sys.Clock, std.sys.Net, std.sys.Poll,
+} fails { std.sys.IoError } {
+    let url = http.parse_url(spec.url) ?? fail mcp_error()
+    let _ = mcp_step(end,stop)?
+    let headers = "Content-Type: application/json\r\n"
+    for (key,value) in spec.headers {
+        if key == "mcp-session-id" || key == "mcp-protocol-version" { fail mcp_error() }
+        headers.push("$key: $value\r\n")
+    }
+    if !client.version.is_empty() { headers.push("MCP-Protocol-Version: ${client.version}\r\n") }
+    if !client.session_id.is_empty() { headers.push("Mcp-Session-Id: ${client.session_id}\r\n") }
+    let request = http.format_request_head(.Post,url,"application/json, text/event-stream",headers,text.len(),true) ?? fail mcp_error()
+    request.push(text)
+    let connect_by = std.num.min(end, http.read_deadline(std.sys.Clock.now(),15_000))
+    if !client.session_id.is_empty() && !client.version.is_empty() && client.teardown.is_empty() {
+        client.url = spec.url.clone()
+        client.teardown = http.format_request_head(.Delete,url,"*/*",headers,0,false) ?? fail mcp_error()
+    }
+    // Borrow a socket exclusively. A nested server reply (SSE) may need
+    // another connection; never replay a POST after committing its bytes.
+    let wire = mcp_transport(mut client,url,connect_by,roots)?
+    let keep = false
+    defer {
+        if keep && client.wire is .None {
+            if move std.mem.replace(mut client.wire,.Some(move wire)) is .Some(old) { abort_transport(move old) }
+        } else { abort_transport(move wire) }
+    }
+    let _ = mcp_step(end,stop)?
+    write_transport(mut wire,request,end) ?? fail mcp_error()
+    let response = read_head(mut wire,end,stop) ?? fail mcp_error()
+    let reply = response.headers
+    if reply.status < 200 || reply.status >= 300 { fail mcp_error() }
+    if id == 0 {
+        let discard = std.bytes.Bytes.new()
+        if response.persistent {
+            while read_reply_body(mut response,mut wire,mut discard,MCP_BYTES,end,stop) ?? fail mcp_error() {}
+            keep = response.raw.is_empty()
+        }
+        return .Null
+    }
+    if client.version.is_empty() {
+        let sid = http.reply_header(reply,"mcp-session-id") ?? ""
+        for i in 0..sid.len() { if sid.byte(i) < 33 || sid.byte(i) > 126 { fail mcp_error() } }
+        client.session_id = sid
+    }
+    let media = (http.reply_header(reply,"content-type") ?? "").split(";")[0].trim().lower()
+    let bytes = std.bytes.Bytes.new()
+    if media == "text/event-stream" {
+        let parser = http.SseParser { max_line: MCP_BYTES, max_data: MCP_BYTES }
+        loop {
+            let more = read_reply_body(mut response,mut wire,mut bytes,std.u64.MAX,end,stop) ?? fail mcp_error()
+            if !more { bytes.push_str("\n\n") }
+            let replies: Vec<str> = []
+            let result = mcp_events(mut parser,bytes.view_of(),id,mut replies)?
+            for answer in replies { let _ = http_rpc(mut client,spec,answer,0,end,stop,roots)? }
+            if result is .Some(data) { return data }
+            if !more { fail mcp_error() }
+            bytes.clear()
+        }
+    }
+    if media != "application/json" { fail mcp_error() }
+    while read_reply_body(mut response,mut wire,mut bytes,MCP_BYTES,end,stop) ?? fail mcp_error() {}
+    keep = response.persistent && response.raw.is_empty()
+    rpc_result(std.json.Value.parse_bytes(bytes.view_of()) ?? fail mcp_error(), id)?
+}
+
+priv fn mcp_rpc(mut client: McpClient, spec: McpServer, method: str, params: str, end: u64, stop: || -> bool) -> std.json.Value needs { rustls.Native, std.sys.Dns,
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
+} fails { std.sys.IoError } {
+    let _ = mcp_step(end,stop)?
+    let id = if method == "notifications/initialized" { 0u64 } else { client.next }
+    let tag = if id == 0 { "" } else { client.next += 1; "\"id\":$id," }
+    let text = "{\"jsonrpc\":\"2.0\",${tag}\"method\":\"$method\",\"params\":$params}"
+    if !spec.url.is_empty() { return http_rpc(mut client,spec,text,id,end,stop)? }
+    let child = client.child.take() ?? fail mcp_error()
+    let result = try stdio_rpc(mut child,mut client.buffered,text,id,end,stop)
+    let old = std.mem.replace(mut client.child,.Some(move child))
+    if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
+    match move result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn invoke_mcp(mut client: McpClient, spec: McpServer, cwd: str, env: Vec<(str,str)>, q: McpQuery, stop: || -> bool) -> std.json.Value needs { rustls.Native, std.sys.Dns,
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process,
+} fails { std.sys.IoError } {
+    let end = http.read_deadline(std.sys.Clock.now(),110_000)
+    if client.version.is_empty() {
+        if spec.url.is_empty() {
+            let child = mcp_process(spec,cwd,env)?
+            let old = std.mem.replace(mut client.child,.Some(move child))
+            if move old is .Some(unused) { std.sys.IoChild.abort(move unused) }
+        }
+        let init = r#"{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"freehands","version":"0.2.0"}}"#
+        let reply = mcp_rpc(mut client,spec,"initialize",init,end,stop)?
+        let version = field(reply,"protocolVersion")
+        if version != "2025-11-25" && version != "2025-06-18" && version != "2025-03-26" && version != "2024-11-05" { fail mcp_error() }
+        client.version = version
+        let _ = mcp_rpc(mut client,spec,"notifications/initialized","{}",end,stop)?
+    }
+    if q.arguments is .Some(text) {
+        let tool = q.tool ?? fail mcp_error()
+        let args = std.json.Value.parse(text) ?? fail provider_error("Expected JSON arguments")
+        if !args.is_object() { fail provider_error("Expected JSON object") }
+        let params = "{\"name\":${std.json.encode(tool)},\"arguments\":${std.json.encode(args)}}"
+        return mcp_rpc(mut client,spec,"tools/call",params,end,stop)?
+    }
+    let remaining = MCP_BYTES
+    let params = "{}"
+    let items = std.buf.new<std.json.Value>()
+    for _ in 0..64 {
+        let page = mcp_rpc(mut client,spec,"tools/list",params,end,stop)?
+        let tools = page.get_view("tools") ?? fail mcp_error()
+        if !tools.is_array() { fail mcp_error() }
+        let size = std.json.encode(tools).len()
+        if size > remaining { fail provider_error("MCP tool list too large") }
+        remaining -= size
+        for i in 0..tools.len() {
+            let item = tools.at(i) ?? fail mcp_error()
+            if q.tool is .Some(name) && field(item,"name") != name { continue }
+            items.push(item)
+        }
+        if page.get_view("nextCursor") is .Some(next) && !next.is_null() {
+            if !next.is_str() { fail mcp_error() }
+            params = "{\"cursor\":${std.json.encode(next)}}"
+        } else { return .List { items: move items } }
+    }
+    fail provider_error("Too many MCP tool pages")
+}

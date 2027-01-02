@@ -1,15 +1,14 @@
-load("@crates//freehands:data.bzl", "all_crate_deps")
+load("@bazel_skylib//rules:native_binary.bzl", "native_binary")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files", "strip_prefix")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_pkg//pkg:zip.bzl", "pkg_zip")
 load("@rules_python//python:defs.bzl", "py_test")
-load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
-load("@rules_rs//rs:rust_library.bzl", "rust_library")
-load("@rules_rs//rs:rust_test.bzl", "rust_test")
-load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "WORKERS", "distribution_env", "with_blood")
+load("//blood:build.bzl", "executable_name")
+load("//code_modes:providers.bzl", "MANIFESTS", "MANIFEST_RENAMES", "NATIVE_MODES", "WORKERS")
 
 _NOTICES = [
     "//:LICENSE",
+    "//code_modes/blood:NOTICES.md",
     "//:THIRD_PARTY_NOTICES.md",
     "//code_modes/cpp:NOTICES.md",
     "//code_modes/javascript:NOTICES.md",
@@ -23,13 +22,11 @@ _NOTICES = [
     "//gui:assets/OFL-geist.txt",
 ]
 
-_BLOOD_NOTICES = ["//code_modes/blood:NOTICES.md"]
-
 # Map files directly, never a staging directory named ".": Windows Explorer
 # rejects ZIPs with a ./ entry even though bsdtar can extract them (#98).
 pkg_files(
-    name = "executables",
-    srcs = ["//src/bin:freehands"] + WORKERS,
+    name = "workers",
+    srcs = WORKERS,
     attributes = pkg_attributes(mode = "0755"),
 )
 
@@ -42,29 +39,55 @@ pkg_files(
 
 pkg_files(
     name = "resources",
-    srcs = ["//src/bin:clang_headers", "//src/bin:optional_code_modes"],
+    srcs = ["//src/bin:clang_headers", "//src/bin:desktop_assets", "//src/bin:optional_code_modes"],
 )
 
 pkg_files(
     name = "notices",
-    srcs = _NOTICES + with_blood(_BLOOD_NOTICES, []) + ["//src/bin:llvm_license"],
+    srcs = _NOTICES + ["//src/bin:llvm_license"],
     prefix = "notices",
     renames = {"//src/bin:llvm_license": "LLVM-LICENSE.txt"},
     strip_prefix = strip_prefix.from_root(),
 )
 
-_CONTENTS = [":executables", ":manifests", ":resources", ":notices"]
+pkg_files(
+    name = "host",
+    srcs = ["//blood:host"],
+    attributes = pkg_attributes(mode = "0755"),
+)
+
+pkg_files(
+    name = "rustls_notices",
+    srcs = ["//blood:rustls_licenses"],
+    prefix = "notices/rustls-ffi",
+)
+
+pkg_files(
+    name = "linux_gpu_notices",
+    srcs = ["@blood_wgpu_linux//:LICENSE.MIT", "@blood_harfbuzz//:COPYING"],
+    prefix = "notices",
+    renames = {
+        "@blood_wgpu_linux//:LICENSE.MIT": "wgpu-native/LICENSE.MIT",
+        "@blood_harfbuzz//:COPYING": "harfbuzz/COPYING",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+_PAYLOAD = [":host", ":workers", ":manifests", ":resources", ":notices", ":rustls_notices"] + select({
+    "//bazel:linux_x86_64": [":linux_gpu_notices"],
+    "//conditions:default": [],
+})
 
 pkg_zip(
     name = "freehands-windows-x64",
-    srcs = _CONTENTS,
+    srcs = _PAYLOAD,
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
 )
 
 [pkg_tar(
     name = name,
-    srcs = _CONTENTS,
+    srcs = _PAYLOAD,
     extension = "tar.gz",
     tags = ["manual"],
     target_compatible_with = constraints,
@@ -81,34 +104,39 @@ alias(
         "//bazel:windows_x86_64": ":freehands-windows-x64",
     }),
     tags = ["manual"],
+    visibility = ["//visibility:public"],
 )
 
-rust_library(
-    name = "distribution",
-    srcs = ["lib.rs"],
-    crate_root = "lib.rs",
-    compile_data = ["//code_modes/cpp:licenses.json"],
-    rustc_env = distribution_env({
-        "FH_PROFILE": "$(COMPILATION_MODE)",
-    }, _NOTICES, _BLOOD_NOTICES),
-    tags = ["manual"],
-    deps = ["@rules_rust//rust/runfiles"] + all_crate_deps(normal = True, cargo_only = True),
-)
+exports_files(glob(["*.blood"]), visibility = ["//blood:__pkg__"])
 
-[rust_binary(
+_NOTICE_PATHS = ["LLVM-LICENSE.txt"] + [
+    notice.removeprefix("//").replace(":", "/").lstrip("/")
+    for notice in _NOTICES
+] + ["rustls-ffi/" + file for file in ["LICENSE", "LICENSE-APACHE", "LICENSE-ISC", "LICENSE-MIT"]]
+
+# The Docker output base is not visible to the Buildkite artifact uploader.
+# Only the verified, byte-for-byte rules_pkg output leaves the execution root.
+[native_binary(
     name = task,
-    args = [task],
-    srcs = ["main.rs"],
-    crate_root = "main.rs",
-    data = [":archive"],
-    rustc_env = {"FH_ARCHIVE": "$(rlocationpath :archive)"},
+    out = executable_name(task),
+    src = "//blood:distribution",
+    args = [
+        task,
+        "$(COMPILATION_MODE)",
+        "$(execpath :archive)",
+        "$(execpath //code_modes/cpp:licenses.json)",
+        ",".join(NATIVE_MODES),
+    ] + select({
+        "//bazel:linux_x86_64": [",".join(_NOTICE_PATHS + ["wgpu-native/LICENSE.MIT", "harfbuzz/COPYING"])],
+        "//conditions:default": [",".join(_NOTICE_PATHS)],
+    }),
+    data = [":archive", "//code_modes/cpp:licenses.json"],
     tags = ["manual"],
-    deps = [":distribution"],
 ) for task in ["install", "package"]]
 
-rust_test(
+test_suite(
     name = "package_test",
-    crate = ":distribution",
+    tests = ["//blood:distribution_test"],
 )
 
 py_test(

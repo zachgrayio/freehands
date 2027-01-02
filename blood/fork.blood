@@ -1,0 +1,260 @@
+/// src/session/fork.rs. Only a locked lease makes a turn boundary live.
+/// Keep the private checkpoint files, not the mutable editor transcript.
+namespace freehands
+
+@derive(std.Json)
+priv struct ForkBoundary {
+    priv meta: Meta
+    priv journal_len: u64
+    priv outputs: Option<Vec<str>> = .None
+}
+
+priv linear struct PinnedTurn {
+    priv stage: str
+    priv lease: std.os.Fd
+}
+
+priv fn regular_len(path: str) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    if info.kind != .File { fail std.sys.io(.Invalid, path) }
+    .Some(info.len)
+}
+
+priv fn journal_len(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    regular_len(child_path(dir, "journal.jsonl"))? ?? 0
+}
+
+priv fn pin_file(dir: str, stage: str, name: str, immutable: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = child_path(dir, name)
+    if regular_len(src)? is .None { return false }
+    let dst = child_path(stage, name)
+    if immutable && (try std.sys.Fs.link_os(std.path.OsPath.from_str(src), std.path.OsPath.from_str(dst))) is .Ok(_) { return true }
+    let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { overwrite: .FailIfExists })?
+    true
+}
+
+priv fn pin_turn(r: Recording, usage: UsageTotals) -> PinnedTurn needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let nonce = std.Uuid.v4() ?? fail provider_error("turn UUID")
+    let stage = child_path(r.dir, ".fork-turn-$nonce")
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    errdefer { let _ = (try std.sys.Fs.remove_tree(stage)).ok() }
+    if r.meta.mode == .Local {
+        let good = pin_file(r.dir, stage, "last_good.json", true)?
+        let _ = pin_file(r.dir, stage, "pending.json", true)?
+        if !good { let _ = pin_file(r.dir, stage, "transcript.json", false)? }
+    }
+    let lease = acquire(child_path(stage, "lease"), .ExclusiveNonBlocking)?
+    errdefer release(move lease)
+    let names: Vec<str> = []
+    let outputs = child_path(r.dir, "outputs")
+    if std.sys.Fs.lstat(outputs)?.kind != .Dir { fail std.sys.io(.Invalid, outputs) }
+    for entry in std.sys.Fs.list(outputs)? { names.push(entry.name.clone()) }
+    let boundary = ForkBoundary { meta: accounted(r, usage), journal_len: journal_len(r.dir)?, outputs: .Some(names) }
+    std.sys.Fs.write_atomic(child_path(stage, "boundary.json"), std.json.encode(boundary))?
+    PinnedTurn { stage, lease: move lease }
+}
+
+priv fn unpin_turn(move pin: PinnedTurn) needs { std.sys.Fs } {
+    let PinnedTurn { stage, lease } = move pin
+    release(move lease)
+    let _ = (try std.sys.Fs.remove_tree(stage)).ok()
+}
+
+priv fn active_boundary(dir: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Option<str> = .None
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.starts_with(".fork-turn-") { continue }
+        let stage = child_path(dir, entry.name)
+        if std.sys.Fs.lstat(stage)?.kind != .Dir || regular_len(child_path(stage, "boundary.json"))? is .None { continue }
+        let path = child_path(stage, "lease")
+        if regular_len(path)? is .None { continue }
+        match try acquire(path, .ExclusiveNonBlocking) {
+            .Ok(fd) => release(move fd)
+            .Err(e) => {
+                if e.kind != .WouldBlock { fail e }
+                if found is .Some(_) { fail provider_error("Multiple saved turn boundaries; retry after the turn") }
+                found = .Some(stage)
+            }
+        }
+    }
+    found
+}
+
+priv struct ForkPaths { priv source: str, priv target: str }
+
+priv fn ForkPaths.relocate(paths: ForkPaths, mut row: std.json.Value) {
+    let text = field(row, "output")
+    if !text.contains("truncated; full output: ") { return }
+    let from = child_path(paths.source, "outputs")
+    let to = child_path(paths.target, "outputs")
+    let value = text.replace("truncated; full output: $from", "truncated; full output: $to")
+    row = replace_key(row, "output", .Some(.Str { value }))
+}
+
+priv fn ForkPaths.items(paths: ForkPaths, mut items: Vec<std.json.Value>) {
+    for i in 0..items.len() {
+        if field(items[i], "type") == "function_call_output" { paths.relocate(mut items[i]) }
+    }
+}
+
+priv fn ForkPaths.journal(paths: ForkPaths, stage: str, through: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if through == 0 { return }
+    let path = child_path(paths.source, "journal.jsonl")
+    let src = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move src)
+    if std.sys.Fs.stat_fd(src)?.kind != .File { fail std.sys.io(.Invalid, path) }
+    let dst = std.sys.Fs.open(child_path(stage, "journal.jsonl"), .CreateNew)?
+    defer std.sys.Fs.close_quiet(move dst)
+    let bytes = std.bytes.Bytes.new()
+    let left = through
+    while left > 0 {
+        let scanned = bytes.len()
+        let n = std.sys.Fs.read_some_max(src, mut bytes, std.num.min(left, 65536u64))?
+        if n == 0 { fail provider_error("Session journal changed") }
+        left -= n
+        let start = 0u64
+        while start < bytes.len() {
+            let end = std.bytes.find_byte(bytes.view_of(), scanned, bytes.len(), 10)
+            let next = if end < bytes.len() { end + 1 } else { end }
+            if next - start > 32 << 20 { fail provider_error("Journal entry too large") }
+            if end == bytes.len() && left > 0 { break }
+            let row = std.json.Value.parse_bytes(bytes.view_of()[start..end]) ?? fail provider_error("Incomplete journal; retry fork")
+            if field(row, "role") == "tool" { paths.relocate(mut row) }
+            std.sys.Fs.write_all(dst, "${std.json.encode(row)}\n")?
+            start = next
+            scanned = next
+        }
+        bytes.consume(start)
+    }
+}
+
+/// A patch in the new session has the same display body but no restore
+/// authority. Only its first line is JSON; the rest is copied as bytes.
+priv fn copy_patch(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move src)
+    if std.sys.Fs.stat_fd(src)?.kind != .File { fail std.sys.io(.Invalid, from) }
+    let dst = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move dst)
+    let bytes = std.bytes.Bytes.new()
+    let header = true
+    loop {
+        let at = bytes.len()
+        let eof = std.sys.Fs.read_some(src, mut bytes)? == 0
+        if header && !bytes.is_empty() && bytes.view_of()[0] == 91 {
+            let end = std.bytes.find_byte(bytes.view_of(), at, bytes.len(), 10)
+            if end > 32 << 20 { fail std.sys.io(.Invalid, from) }
+            if !eof && end == bytes.len() { continue }
+            let parts = std.json.Value.parse_bytes(bytes.view_of()[0..end]) ?? fail std.sys.io(.Invalid, from)
+            if !parts.is_array() || parts.len() != 2 { fail std.sys.io(.Invalid, from) }
+            let first = parts.at(0) ?? fail std.sys.io(.Invalid, from)
+            let label = first.as_str() ?? fail std.sys.io(.Invalid, from)
+            std.sys.Fs.write_all(dst, "[${std.json.encode(label)},null]\n")?
+            bytes.consume(std.num.min(end + 1, bytes.len()))
+        }
+        header = false
+        if !bytes.is_empty() { std.sys.Fs.write_all(dst, bytes.view_of())?; bytes.clear() }
+        if eof { return }
+    }
+}
+
+priv fn copy_outputs(dir: str, stage: str, saved: Option<Vec<str>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let from = child_path(dir, "outputs")
+    let to = child_path(stage, "outputs")
+    std.sys.Fs.create_dir(to)?
+    if !std.sys.Fs.exists(from)? { return }
+    if std.sys.Fs.lstat(from)?.kind != .Dir { fail provider_error("Expected outputs directory") }
+    let keep: std.Set<str> = std.Set.new()
+    if saved is .Some(names) { for name in names { let _ = keep.insert(name.clone()) } }
+    for entry in std.sys.Fs.list(from)? {
+        let name = entry.name
+        if saved is .Some(_) && !keep.contains(name) { continue }
+        let src = child_path(from, name)
+        let dst = child_path(to, name)
+        if std.sys.Fs.lstat(src)?.kind != .File { continue }
+        if name.starts_with("diff-") && name.ends_with(".patch") { copy_patch(src, dst)? }
+        else { let _ = std.sys.Fs.copy_file_with(src, dst, std.sys.CopyOptions { overwrite: .FailIfExists })? }
+    }
+}
+
+priv fn ForkPaths.history(paths: ForkPaths, base: str, stage: str, calls: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let present = false
+    for name in ["transcript.json", "last_good.json", "pending.json"] {
+        if regular_len(child_path(base, name))? is .Some(_) { present = true }
+    }
+    if !present {
+        if calls > 0 { fail provider_error("Missing saved transcript") }
+        return
+    }
+    let prefix = resume_prefix(base)?
+    prefix.live = .None
+    prefix.good = .None
+    paths.items(mut prefix.items)
+    if prefix.fallback.take() is .Some(old) {
+        paths.items(mut old.items)
+        prefix.fallback = .Some(old)
+    }
+    publish_history(stage, mut prefix)?
+}
+
+priv fn fork_session(home: str, source: Meta) -> Meta needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let root = child_path(home, "sessions")
+    let dir = child_path(root, source.id)
+    let lock: Option<std.os.Fd> = match try claim(root, source) {
+        .Ok(fd) => .Some(move fd)
+        .Err(e) => { if e.kind != .WouldBlock { fail e }; .None }
+    }
+    defer { if move lock is .Some(fd) { release(move fd) } }
+    let live = lock is .None
+    let marker: Option<str> = if live { active_boundary(dir)? } else { .None }
+    let boundary = if marker is .Some(path) {
+        let raw = std.sys.Fs.read_regular_bounded_nofollow(child_path(path, "boundary.json"), 32 << 20)?
+        std.json.decode_bytes<ForkBoundary>(raw.view_of()) ?? fail provider_error("Turn changed; retry fork")
+    } else {
+        let meta = metadata(root, source.id) ?? fail provider_error("Session changed")
+        ForkBoundary { meta, journal_len: journal_len(dir)? }
+    }
+    let ForkBoundary { meta, journal_len: through, outputs } = move boundary
+    if meta.id != source.id || meta.cwd != source.cwd { fail provider_error("Session changed; retry fork") }
+    if !absolute_dir(meta.cwd) || std.sys.Fs.stat(meta.cwd)?.kind != .Dir { fail provider_error("Session folder unavailable") }
+    let nonce = std.Uuid.v4() ?? fail provider_error("session UUID")
+    let stage = child_path(root, ".fork-$nonce")
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    errdefer { let _ = (try std.sys.Fs.remove_tree(stage)).ok() }
+    let paths = ForkPaths { source: dir.clone(), target: child_path(root, nonce.text()) }
+    if meta.mode == .Local { paths.history(marker ?? dir, stage, meta.calls)? }
+    else { meta.context = meta.clean_context ?? meta.context }
+    paths.journal(stage, through)?
+    copy_outputs(dir, stage, outputs)?
+    if live {
+        if active_boundary(dir)? != marker { fail provider_error("Source session changed; retry fork") }
+        if marker is .None {
+            let check = metadata(root, source.id) ?? fail provider_error("Session changed")
+            if check.updated != meta.updated || check.cwd != meta.cwd || journal_len(dir)? != through {
+                fail provider_error("Source session changed; retry fork")
+            }
+        }
+    }
+    let row = source.clone()
+    fill_title(mut row, root)
+    let label = if row.title.is_empty() { "(untitled)" } else { row.title.clone() }
+    meta.title = "$label (fork)"
+    meta.forked_from = .Some(source.id.clone())
+    meta.id = nonce.text()
+    meta.updated = now_ms()
+    meta.started = meta.updated / 1000
+    meta.calls = 0
+    meta.input = 0
+    meta.cached = 0
+    meta.output = 0
+    meta.cost = 0.0
+    meta.cost_unknown = false
+    let data = std.json.encode(meta)
+    if data.len() > 1 << 20 { fail provider_error("Session metadata too large") }
+    std.sys.Fs.write_atomic(child_path(stage, "session.json"), data)?
+    std.sys.Fs.rename(stage, paths.target)?
+    meta
+}

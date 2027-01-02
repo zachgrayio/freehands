@@ -1,0 +1,225 @@
+/// src/auth/login.rs: browser login is bound to the local listener, never to
+/// OPENAI_BASE_URL. Only an installation UUID survives a failed registration.
+namespace freehands
+
+priv const REDIRECT: str = "http://127.0.0.1:1455/auth/callback"
+priv const DYNAMIC_CLIENT: str = "dynamic_agent_client"
+
+priv fn registration_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    (std.Uuid.v4() ?? fail provider_error("Randomness unavailable")).text()
+}
+
+priv fn installation_id(home: str) -> str needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    let guard = auth_guard(home)?
+    defer release(move guard)
+    let path = child_path(home, "host_id")
+    match try std.sys.Fs.read_regular_bounded_nofollow(path, 4096) {
+        .Ok(bytes) => {
+            let text = (bytes.into_str() ?? fail provider_error("Invalid host ID")).trim()
+            let raw = std.text.strip_prefix(text, "urn:uuid:") ?? text.clone()
+            if (try std.Uuid.parse(raw)) is .Ok(id) { return "urn:uuid:${id.text()}" }
+        }
+        .Err(e) => if e.kind != .NotFound { fail e }
+    }
+    let id = "urn:uuid:${registration_id()?}"
+    std.os.save_atomic(path, "$id\n") ?? fail provider_error("Could not save host ID")
+    id
+}
+
+priv fn authorize_url(host: str, state: str, nonce: str, verifier: str) -> str {
+    let digest = std.crypto.sha256(verifier)
+    let query = encode_form([("client_id", DYNAMIC_CLIENT.clone()), ("response_type", "code"),
+        ("redirect_uri", REDIRECT.clone()), ("scope", "openid profile email offline_access resource.invoke $PLAN_SCOPE"),
+        ("resource", API_BASE.clone()), ("state", state.clone()), ("nonce", nonce.clone()),
+        ("code_challenge", std.enc.base64_str(digest, .UrlNoPad)), ("code_challenge_method", "S256"),
+        ("agent_name_hint", "freehands"), ("ext_agent_host_id", host.clone())])
+    "$ISSUER/api/accounts/authorize?$query"
+}
+
+priv struct BrowserGrant { priv client: str, priv code: str }
+
+priv fn callback_query(line: str, state: str) -> Option<BrowserGrant> {
+    let parts = line.split_whitespace()
+    if parts.len() != 3 || parts[0] != "GET" || parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0" { return .None }
+    let query = std.text.strip_prefix(parts[1], "/auth/callback?") ?? return .None
+    let at: u64 = 0
+    let issued: Option<str> = .None
+    let code: Option<str> = .None
+    let matched = false
+    while at < query.len() {
+        let p = std.url.next_param(query, mut at) ?? return .None
+        match p.key {
+            "state" => { if matched || p.value != state { return .None }; matched = true }
+            "client_id" => { if issued is .Some(_) { return .None }; issued = .Some(p.value.clone()) }
+            "code" => { if code is .Some(_) { return .None }; code = .Some(p.value.clone()) }
+            _ => ()
+        }
+    }
+    if !matched { return .None }
+    .Some(BrowserGrant { client: issued ?? "", code: code ?? "" })
+}
+
+priv fn browser_request(move fd: std.os.Fd, state: str, end: u64) -> Option<BrowserGrant> needs {
+    std.sys.Net, std.sys.Clock, std.sys.Poll,
+} {
+    let socket = http.Socket.from_fd(move fd) ?? return .None
+    defer socket.close()
+    let request = (socket.read_line_str(8192, end) ?? return .None) ?? return .None
+    let budget = 32768u64
+    loop {
+        let line = (socket.read_line_str(std.num.min(8192, budget), end) ?? return .None) ?? return .None
+        if line.is_empty() { break }
+        if line.len() >= budget { return .None }
+        budget -= line.len() + 1
+    }
+    let result = callback_query(request, state)
+    let text = if result is .Some(_) { "Return to freehands to check login." } else { "Invalid state" }
+    let _: Option<()> = try socket.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${text.len()}\r\n\r\n$text", end)
+    result
+}
+
+priv fn await_registration(listener: std.os.Fd, state: str) -> BrowserGrant needs {
+    std.sys.Net, std.sys.Poll, std.sys.Clock,
+} fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let end = http.read_deadline(std.sys.Clock.now(), 180_000)
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail provider_error("Login timed out") }
+        if std.sys.Poll.wait(mut poll, mut events, .Some(end - now))? == 0 { continue }
+        let fd = std.sys.Net.accept_nonblocking(listener) ?? continue
+        let until = std.num.min(end, http.read_deadline(std.sys.Clock.now(), 2000))
+        if browser_request(move fd, state, until) is .Some(registration) { return registration }
+    }
+}
+
+priv fn audience_matches(claims: std.json.Value, client: str) -> bool {
+    let aud = claims.get_view("aud") ?? return false
+    if !aud.is_array() { return aud.as_str() == .Some(client.clone()) }
+    for i in 0..aud.len() {
+        if aud.at_view(i) is .Some(item) && item.as_str() == .Some(client.clone()) { return true }
+    }
+    false
+}
+
+/// Only consume ID tokens delivered directly by the verified issuer token
+/// exchange. This checks the binding to this request, not arbitrary JWTs.
+priv fn registered_login(t: Token, client: str, nonce: str, now: u64) -> Login fails { std.sys.IoError } {
+    let jwt = t.id_token ?? fail provider_error("Missing ID token")
+    let parts = jwt.split(".")
+    let invalid = provider_error("Invalid ID token")
+    if parts.len() < 2 { fail invalid }
+    let raw = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? fail invalid
+    let claims = std.json.Value.parse(std.text.from_utf8_slice(raw.view_of()) ?? fail invalid) ?? fail invalid
+    if field(claims, "iss") != ISSUER || field(claims, "nonce") != nonce || (count(claims, "exp") ?? 0) <= now ||
+        field(claims, "sub").is_empty() || !audience_matches(claims, client) { fail provider_error("Unexpected login claims") }
+    let refresh = t.refresh_token ?? fail provider_error("Missing refresh token")
+    if refresh.is_empty() || t.access_token.is_empty() { fail provider_error("Empty login token") }
+    check_bearer(t.access_token)?
+    Login { client_id: client.clone(), access_token: t.access_token.clone(), refresh_token: refresh.clone(), expires_at: now.saturating_add(t.expires_in) }
+}
+
+priv fn complete_registration(home: str, q: BrowserGrant, verifier: str, nonce: str, exchange: |str| -> Result<Token, std.sys.IoError>) needs {
+    std.sys.Fs, std.sys.Clock, std.os.Libc,
+} fails { std.sys.IoError } {
+    if q.client.is_empty() { fail provider_error("Missing issued client ID") }
+    if q.client == DYNAMIC_CLIENT { fail provider_error("Invalid registration") }
+    if q.code.is_empty() { fail provider_error("Login denied") }
+    let form = encode_form([("grant_type", "authorization_code"), ("client_id", q.client.clone()), ("code", q.code.clone()),
+        ("code_verifier", verifier.clone()), ("redirect_uri", REDIRECT.clone()), ("resource", API_BASE.clone())])
+    let t = match exchange(form) {
+        .Ok(t) => t
+        .Err(e) => fail e
+    }
+    let login = registered_login(t, q.client, nonce, now_ms() / 1000)?
+    let guard = auth_guard(home)?
+    defer release(move guard)
+    save_login(child_path(home, "auth.json"), login)?
+}
+
+priv fn revocation_url(body: str) -> str fails { std.sys.IoError } {
+    let data = std.json.Value.parse(body) ?? fail provider_error("Invalid issuer metadata")
+    let url = field(data, "revocation_endpoint")
+    if !url.starts_with("$ISSUER/") { fail provider_error("Unexpected revocation endpoint") }
+    url
+}
+
+priv fn revoke_login(login: Login) -> bool needs { rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let end = http.read_deadline(std.sys.Clock.now(), 15000)
+    let (status, body) = auth_http("$ISSUER/.well-known/openid-configuration", "", "", 1 << 20, end, || false) ?? return false
+    if status < 200 || status >= 300 { return false }
+    let url = revocation_url(body) ?? return false
+    let form = encode_form([("token", login.refresh_token.clone()), ("client_id", login.client_id.clone()), ("token_type_hint", "refresh_token")])
+    let (result, _) = auth_http(url, "Content-Type: application/x-www-form-urlencoded\r\n", form, 1 << 20, end, || false) ?? return false
+    result >= 200 && result < 300
+}
+
+priv fn logout(home: str, revoke: |Login| -> bool) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let guard = auth_guard(home)?
+    defer release(move guard)
+    let path = child_path(home, "auth.json")
+    let raw = try { std.sys.Fs.read_regular_bounded_nofollow(path, 1 << 20)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    std.sys.Fs.remove(path)?
+    let err = provider_error("Invalid login")
+    let login = std.json.decode<Login>(raw.into_str() ?? fail err) ?? fail err
+    .Some(revoke(login))
+}
+
+priv fn browser_command(url: str) -> Option<std.sys.Command> needs { std.sys.Env } {
+    // Pass the URL as one argument, never through a command interpreter.
+    let cmd = match std.os.target() {
+        .Windows => {
+            let root = std.sys.Env.var_non_empty("SystemRoot") ?? return .None
+            let cmd = std.sys.command(child_path(child_path(root, "System32"), "rundll32.exe"))
+            cmd.args = ["url.dll,FileProtocolHandler"]
+            cmd
+        }
+        .MacOs => std.sys.command("/usr/bin/open")
+        _ => std.sys.command("xdg-open")
+    }
+    cmd.args.push(url.clone())
+    cmd.timeout_ns = 5_000_000_000
+    .Some(cmd)
+}
+
+priv fn launch_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+    let cmd = browser_command(url) ?? return
+    let _ = try std.sys.run_bytes(cmd, 4096)
+}
+
+priv fn login_cli(home: str, remove: bool) -> u8 needs {
+    rustls.Native, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env,
+    std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Process,
+} fails { std.sys.IoError } {
+    ensure_home(home)?
+    if remove {
+        match logout(home, |login: Login| revoke_login(login))? {
+            .Some(true) => std.sys.Stdio.write_out("Revoked login\n")?
+            .Some(false) => std.sys.Stdio.eprintln("Removed local login; could not confirm remote revocation")
+            .None => ()
+        }
+        return 0
+    }
+    let state = registration_id()?
+    let nonce = registration_id()?
+    let verifier = "${registration_id()?}${registration_id()?}"
+    let q = {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(1455), std.sys.ListenOptions { reuse_addr: !(std.os.target() is .Windows), backlog: 16 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = authorize_url(installation_id(home)?, state, nonce, verifier)
+        std.sys.Stdio.write_out("Open $url\n")?
+        launch_browser(url)
+        await_registration(listener, state)?
+    }
+    complete_registration(home, q, verifier, nonce, |form: str| try oauth_exchange(form))?
+    0
+}

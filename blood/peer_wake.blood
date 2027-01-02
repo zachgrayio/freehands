@@ -1,0 +1,196 @@
+/// src/peer/roster.rs. Only transient event hints may move to a different
+/// root. The request and the authoritative roster stay in the home namespace.
+namespace freehands.peer
+
+priv const REQUEST: u64 = 2
+
+priv fn wake_root(hash: str, vars: Vec<(str, str)>) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return short_root()? }
+    let home = ""
+    for (key, value) in vars { if key.upper() == "USERPROFILE" { home = value.clone(); break } }
+    if home.is_empty() { fail std.sys.io(.Invalid, "USERPROFILE") }
+    let path = std.path.join_in(.Windows, home, ".fh-wake")
+    let scoped = std.path.join_in(.Windows, path, hash[0..12].clone())
+    let target = if scoped.len() <= iceoryx2.MAX_EVENT_ROOT { scoped } else { path.clone() }
+    for dir in [path, target.clone()] {
+        std.sys.Fs.make_dir_all(dir)?
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { fail std.sys.io(.Denied, dir) }
+    }
+    target
+}
+
+priv fn wake_node(home: str, name: str, vars: Vec<(str, str)>) -> iceoryx2.Node needs { Iox, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, iceoryx2.Error } {
+    let root = ipc_root(home)
+    let hash = std.enc.hex_32(std.crypto.sha256(root))
+    if root.len() <= iceoryx2.MAX_EVENT_ROOT { return open_node(root, "fh${hash[0..12]}_", name)? }
+    let path = wake_root(hash, vars)?
+    if path.len() > iceoryx2.MAX_EVENT_ROOT { fail iceoryx2.Error.Config }
+    open_node(path, "fw${hash[0..12]}_", name, true)?
+}
+
+@repr(C)
+priv struct Address { priv len: u8 = 106, priv family: u8 = 1, priv path: [u8; 104] = [0u8; 104] }
+
+priv fn address(path: str) -> Address fails { iceoryx2.Error } {
+    if path.len() >= 104 { fail iceoryx2.Error.Config }
+    let addr = Address {}
+    for i in 0..path.len() { addr.path[i] = path.byte(i) }
+    addr
+}
+
+priv fn datagram_socket() -> std.os.Fd needs { Iox, std.os.Libc, std.sys.Fs } fails { iceoryx2.Error } {
+    if !(std.os.target() is .MacOs) { fail iceoryx2.Error.Config }
+    let raw = Datagram.socket(1, 2, 0)
+    if raw < 0 { fail iceoryx2.Error.Send(raw) }
+    let fd = std.os.from_raw(raw)
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let _ = Datagram.cloexec(raw, 2, 1) ?? fail iceoryx2.Error.Config
+    std.os.fcntl_nonblocking(raw, true) ?? fail iceoryx2.Error.Config
+    move fd
+}
+
+priv fn send_darwin(fd: std.os.Fd, root: str, instance: std.Uuid, event: u64) needs { Iox } fails { iceoryx2.Error } {
+    if !(std.os.target() is .MacOs) { fail iceoryx2.Error.Config }
+    let addr = address("$root/wake-${instance.text().replace("-", "")}")?
+    let data = [event.to_u8()]
+    if Datagram.datagram(fd.borrow().raw_fd(), data, 0, addr, 106) != 1 { fail iceoryx2.Error.Unavailable }
+}
+
+priv fn notify(notifier: iceoryx2.Notifier, event: u64) needs { Iox } fails { iceoryx2.Error } {
+    iceoryx2.notify(notifier, event.to_u8())?
+}
+
+priv fn wake_request(home: str, scope: str, target: std.Uuid) needs { Iox, std.sys.Fs, std.sys.Env, std.os.Libc } fails { iceoryx2.Error, std.sys.IoError } {
+    if std.os.target() is .MacOs {
+        let sender = datagram_socket()?
+        defer std.sys.Fs.close_quiet(move sender)
+        send_darwin(sender, short_root()?, target, REQUEST)?
+        return
+    }
+    let node = wake_node(home, "fh-wake-cli", std.sys.Env.vars())?
+    defer iceoryx2.close_node(move node)
+    let notifier = iceoryx2.open_notifier(node, "$scope/wake")?
+    defer iceoryx2.close_notifier(move notifier)
+    notify(notifier, REQUEST)?
+}
+
+priv const BUS: u64 = 1
+priv const RESPONSE: u64 = 4
+priv const RELEASED: u64 = 3
+priv const CLAIMED: u64 = 5
+priv const LEFT: u64 = 253
+priv const DEAD: u64 = 254
+priv const JOINED: u64 = 255
+
+@repr(C)
+priv struct Hints { priv incoming: bool = false, priv changed: bool = false, priv lifecycle: bool = false }
+
+priv fn event_hints(events: iceoryx2.Events) -> Hints {
+    let hints = Hints {}
+    for id in [BUS, REQUEST, RESPONSE, RELEASED, CLAIMED, LEFT, DEAD, JOINED] {
+        if events.contains(id.to_u8()) { hint(id, mut hints) }
+    }
+    hints
+}
+
+priv fn release_listener(move listener: std.sync.Shared<std.sync.Mutex<iceoryx2.Listener>>) needs { Iox } {
+    std.sync.Shared.release_mutex_with(move listener) { move last =>
+        iceoryx2.close_listener(move last)
+    }
+}
+
+priv fn hint(id: u64, mut hints: Hints) {
+    if id == BUS || id == REQUEST || id == RESPONSE { hints.incoming = true }
+    if id == LEFT || id == DEAD || id == JOINED { hints.lifecycle = true }
+    if hints.lifecycle || id == RELEASED || id == CLAIMED { hints.changed = true }
+}
+
+priv linear enum Wake {
+    Events { listener: std.sync.Shared<std.sync.Mutex<iceoryx2.Listener>>, notifier: iceoryx2.Notifier }
+    Darwin { sender: std.os.Fd, socket: std.os.Fd, path: str, root: str }
+}
+
+/// The event service is owned by a separate fh-wake node, not the roster
+/// node whose resources were just recovered. In a short home its namespace
+/// cannot enable automatic cleanup (it contains writer evidence too). On
+/// Windows the last handle can disappear while the descriptor survives.
+/// Check before open_or_create, which otherwise waits for a nonexistent
+/// creator. The workspace ports lock is still exclusive here.
+priv fn check_wake(p: Participant, node: iceoryx2.Node, name: str) needs { Iox } fails { iceoryx2.Error, Invalid, WireError } {
+    if !directory(p)?.members.is_empty() || backing(node, name, EVENT)? != .StaticOnly { return }
+    // A node may have opened ports but not registered. Do not infer its
+    // death from an empty roster. Only this opener may remain in scope.
+    let scan = Scan { inventory: true }
+    expect_owner(mut scan, p.scope, p.state.session, p.node.id)?
+    scan_nodes(p.node, mut scan)?
+    if scan.uncertain || scan.count != 1 { fail iceoryx2.Error.Unavailable }
+    remove_orphan(node, name, EVENT)?
+}
+
+priv fn open_wake(p: Participant) -> Wake needs { Iox, std.sys.Fs, std.os.Libc } fails { iceoryx2.Error, Invalid, WireError, std.sys.IoError } {
+    if std.os.target() is .MacOs {
+        let root = short_root()?
+        let path = "$root/wake-${p.state.instance.text().replace("-", "")}"
+        let addr = address(path)?
+        let sender = datagram_socket()?
+        errdefer std.sys.Fs.close_quiet(move sender)
+        let socket = datagram_socket()?
+        errdefer std.sys.Fs.close_quiet(move socket)
+        if Datagram.bind(socket.borrow().raw_fd(), addr, 106) != 0 { fail iceoryx2.Error.Config }
+        return .Darwin { sender: move sender, socket: move socket, path, root }
+    }
+    let node = wake_node(p.home, "fh-wake/${p.state.session.text()}", p.vars)?
+    defer iceoryx2.close_node(move node)
+    let name = "${p.scope}/wake"
+    check_wake(p, node, name)?
+    let config = iceoryx2.EventConfig { joined: .Some(JOINED.to_u8()), left: .Some(LEFT.to_u8()), dead: .Some(DEAD.to_u8()) }
+    let (listener, notifier) = iceoryx2.open_events(node, name, config)?
+    Wake.Events { listener: std.sync.Shared.new_mutex(move listener), notifier: move notifier }
+}
+
+priv fn drop_wake(move wake: Wake) needs { Iox, std.sys.Fs } {
+    match move wake {
+        .Events { listener, notifier } => { release_listener(move listener); iceoryx2.close_notifier(move notifier) }
+        .Darwin { socket, sender, path, .. } => {
+            std.sys.Fs.close_quiet(move socket)
+            std.sys.Fs.close_quiet(move sender)
+            let _ = try std.sys.Fs.remove(path)
+        }
+    }
+}
+
+priv fn signal(wake: Wake, p: Participant, event: u64) needs { Iox } fails { iceoryx2.Error, WireError } {
+    match wake {
+        .Events { notifier, .. } => notify(notifier, event)?
+        .Darwin { root, sender, .. } => {
+            let r = directory(p)?
+            for m in r.members { let _ = try send_darwin(sender, root, m.instance, event) }
+        }
+    }
+}
+
+priv fn poll_hints(wake: Wake) -> Hints needs { Iox } fails { iceoryx2.Error } {
+    let hints = Hints {}
+    match wake {
+        .Events { listener, .. } => {
+            let events = listener.with_mutex(|mut rx| try iceoryx2.wait(rx))?
+            return event_hints(events)
+        }
+        .Darwin { socket, .. } => {
+            if !(std.os.target() is .MacOs) { fail iceoryx2.Error.Config }
+            let data = [0u8]
+            for _ in 0..256 {
+                match try Datagram.read_hint(socket.borrow().raw_fd(), mut data, 0) {
+                    .Ok(1) => hint(data[0].to_u64(), mut hints)
+                    .Ok(_) => ()
+                    .Err(e) => {
+                        if e.code == std.os.EINTR { continue }
+                        if e.code == std.os.EAGAIN { break }
+                        fail iceoryx2.Error.Receive(e.code)
+                    }
+                }
+            }
+        }
+    }
+    hints
+}

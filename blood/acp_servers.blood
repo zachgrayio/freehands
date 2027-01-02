@@ -1,0 +1,105 @@
+/// src/acp/servers.rs. Only the names are durable. The editor, not the
+/// user's environment, supplies the literal values used by this lane.
+namespace freehands
+
+@derive(Eq)
+priv struct McpServer {
+    priv name: str
+    priv command: str = ""
+    priv shell: str = ""
+    priv args: Vec<str> = []
+    priv env: Vec<(str, str)> = []
+    priv url: str = ""
+    priv headers: Vec<(str, str)> = []
+}
+
+priv fn server_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    for i in 0..name.len() {
+        let ch = name.byte(i)
+        if ch >= 48 && ch <= 57 || ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 { continue }
+        if i == 0 || ch != 95 && ch != 45 && ch != 46 { return false }
+    }
+    true
+}
+
+priv fn server_key(name: str, value: str, header: bool) -> str fails { RpcError } {
+    if name.is_empty() || name.contains("\0") || value.contains("\0") || name.contains("=") { fail bad_params() }
+    if !header { return name.clone() }
+    if http.token_end(name, 0, name.len()) != name.len() { fail bad_params() }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 && c != 9 || c == 127 { fail bad_params() }
+    }
+    std.text.ascii_lower_str(name)
+}
+
+priv fn server_pairs(spec: std.json.Value, key: str) -> Vec<(str, str)> fails { RpcError } {
+    let entries = spec.get_view(key) ?? return []
+    if !entries.is_array() { fail bad_params() }
+    let pairs: Vec<(str, str)> = []
+    for i in 0..entries.len() {
+        let row = entries.at(i) ?? fail bad_params()
+        let value = required_text(row, "value")?
+        let name = server_key(required_text(row, "name")?, value, key == "headers")?
+        pairs.push((name, value))
+    }
+    pairs.sort_by(|a,b| std.Ord.cmp(a.0,b.0))
+    for i in 1..pairs.len() { if pairs[i].0 == pairs[i-1].0 { fail bad_params() } }
+    pairs
+}
+
+priv fn editor_servers(args: std.json.Value) -> Vec<McpServer> fails { RpcError } {
+    let specs = args.get_view("mcpServers") ?? return []
+    if !specs.is_array() || specs.len() > 64 { fail bad_params() }
+    let servers: Vec<McpServer> = []
+    for i in 0..specs.len() {
+        let spec = specs.at(i) ?? fail bad_params()
+        let name = required_text(spec, "name")?
+        if !server_name(name) { fail bad_params() }
+        for s in servers { if s.name == name { fail bad_params() } }
+        if spec.get_view("url") is .Some(_) && spec.get_view("command") is .Some(_) { fail bad_params() }
+        if spec.get_view("type") is .Some(_) {
+            if field(spec, "type") != "http" { fail bad_params() }
+            let url = required_text(spec, "url")?
+            let _ = http.parse_url(url) ?? fail bad_params()
+            servers.push(McpServer { name, url, headers: server_pairs(spec, "headers")? })
+        } else {
+            let command = required_text(spec, "command")?
+            if command.trim_view().is_empty() || command.contains("\0") { fail bad_params() }
+            let args: Vec<str> = if spec.get_view("args") is .Some(a) {
+                std.json.decode<Vec<str>>(std.json.encode(a)) ?? fail bad_params()
+            } else { [] }
+            for arg in args { if arg.contains("\0") { fail bad_params() } }
+            servers.push(McpServer { name, command, args, env: server_pairs(spec, "env")? })
+        }
+    }
+    servers.sort_by(|a,b| std.Ord.cmp(a.name,b.name))
+    servers
+}
+
+priv fn reserved_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "acp_names.json")
+    if !std.sys.Fs.exists(path)? { return [] }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 16 << 20)?
+    std.json.decode_bytes<Vec<str>>(raw.view_of()) ?? fail std.sys.io(.Invalid, path)
+}
+
+priv fn mcp_usage(modes: Route) -> str needs { std.os.Libc } {
+    let exe = std.json.encode((std.os.self_path() ?? "freehands").replace("\\", "/"))
+    let via = if modes.auto { "a command-capable provider" } else { provider_label(modes.modes[0]) }
+    "Use $via to invoke $exe mcp tools SERVER or $exe mcp call SERVER TOOL JSON."
+}
+
+priv fn reserve_servers(dir: str, servers: Vec<McpServer>, modes: Route) -> str needs { std.sys.Fs, std.os.Libc } fails { RpcError } {
+    let known = reserved_names(dir) ?? fail RpcError {}
+    let names: Vec<str> = []
+    for s in servers {
+        names.push(s.name.clone())
+        if !known.contains(s.name) { known.push(s.name.clone()) }
+    }
+    if known.is_empty() { return "" }
+    known.sort_by(|a,b| std.Ord.cmp(a,b))
+    std.sys.Fs.write_atomic(std.path.join(dir,"acp_names.json"), std.json.encode(known)) ?? fail RpcError {}
+    " Current editor MCP servers (replaces earlier editor lists): [${std.text.join(names, ", ")}]. ${mcp_usage(modes)}"
+}

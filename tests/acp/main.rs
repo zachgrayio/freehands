@@ -1,20 +1,26 @@
 //! End-to-end: the actual CLI, JSON-RPC pipes, loopback Responses, and local tools.
 #[path = "../common/barrier.rs"]
 mod barrier;
+mod compaction;
 mod edits;
 #[path = "../common/host.rs"]
 mod host;
 #[path = "../common/marker.rs"]
 mod marker;
 mod mcp;
+#[path = "../common/model.rs"]
+mod model;
 mod notebook;
 #[path = "../common/pty.rs"]
 mod pty;
 mod reconnect;
+mod responses;
 mod sessions;
+mod stored;
 
 use futures_util::{SinkExt, StreamExt};
 use marker::wait_for_file;
+use model::request;
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio};
 use tokio::{
@@ -48,7 +54,36 @@ impl Peer {
         args: &[&str],
         stderr: Stdio,
     ) -> Self {
-        let mut child = Command::new(crate::host::executable())
+        Self::with_memory(root, home, server, args, stderr, "self")
+    }
+    fn with_memory(
+        root: &Path,
+        home: &Path,
+        server: &TcpListener,
+        args: &[&str],
+        stderr: Stdio,
+        memory: &str,
+    ) -> Self {
+        Self::from_executable(
+            crate::host::executable(),
+            root,
+            home,
+            server,
+            args,
+            stderr,
+            memory,
+        )
+    }
+    fn from_executable(
+        executable: &str,
+        root: &Path,
+        home: &Path,
+        server: &TcpListener,
+        args: &[&str],
+        stderr: Stdio,
+        memory: &str,
+    ) -> Self {
+        let mut child = Command::new(executable)
             .current_dir(root)
             .env(
                 "FREEHANDS_TEST_PROBE",
@@ -70,7 +105,7 @@ impl Peer {
                         .expect("mock server should have a local address")
                 ),
             )
-            .args(["--auth", "api", "--memory", "self", "acp"])
+            .args(["--auth", "api", "--memory", memory, "acp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -171,15 +206,6 @@ async fn accept(server: &TcpListener) -> Ws {
     accept_async(stream)
         .await
         .expect("failed to complete mock WebSocket handshake")
-}
-async fn request(ws: &mut Ws) -> Value {
-    let msg = ws
-        .next()
-        .await
-        .expect("WebSocket stream closed unexpectedly")
-        .expect("failed to read WebSocket message");
-    serde_json::from_str(msg.to_text().expect("WebSocket frame should be text"))
-        .expect("WebSocket text frame should be valid JSON")
 }
 async fn send(ws: &mut Ws, event: Value) {
     ws.send(Message::text(event.to_string()))

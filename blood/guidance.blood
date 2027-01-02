@@ -1,0 +1,164 @@
+/// src/workspace/{mod,context}.rs. Only the saved decision for the exact
+/// physical root admits project guidance. A .git marker need not be a repo
+/// we can open (e.g. a linked checkout with an unavailable common dir).
+namespace freehands
+
+priv struct Project {
+    priv root: str
+    priv trusted: Option<bool>
+    priv git: bool
+}
+
+priv struct Guidance {
+    priv block: str
+    priv commands: Map<str, str> = Map.new()
+}
+
+priv fn child_path(base: str, name: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, name)
+}
+
+priv fn project(cwd: str, settings: std.json.Value) -> Project needs { std.sys.Fs } {
+    let root = cwd.clone()
+    let git = loop {
+        if std.sys.Fs.exists(child_path(root, ".git")) ?? false { break true }
+        root = std.path.parent_in(std.path.host_flavor(), root) ?? break false
+    }
+    if !git { root = cwd.clone() }
+    let trusted: Option<bool> = if settings.get_view("projects") is .Some(projects) {
+        match field(projects, root) {
+            "trusted" => .Some(true)
+            "untrusted" => .Some(false)
+            _ => .None
+        }
+    } else { .None }
+    Project { root, git, trusted }
+}
+
+/// File::take(limit).read_to_string: retain the prefix of a large file,
+/// but never repair invalid UTF-8, including a split code point at the limit.
+priv fn instruction(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return .None
+    defer std.sys.Fs.close_quiet(move fd)
+    if (std.sys.Fs.stat_fd(fd) ?? return .None).kind != .File { return .None }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < limit {
+        let at = bytes.len()
+        if (std.sys.Fs.read_at(fd, at, limit - at, mut bytes) ?? return .None) == 0 { break }
+    }
+    (try bytes.into_str()).ok()
+}
+
+priv struct Frontmatter {
+    priv name: Option<str> = .None
+    priv description: str = ""
+    priv manual: bool = false
+    priv start: u64 = 0
+}
+
+priv fn yaml_text(doc: yaml.Doc, id: yaml.NodeId) -> Option<str> {
+    if doc.is_null(id) || doc.as_bool(id) is .Some(_) || doc.as_f64(id) is .Some(_) { return .None }
+    doc.as_str(id)
+}
+
+priv fn frontmatter(text: str) -> Frontmatter {
+    let meta = Frontmatter {}
+    if !text.starts_with("---\n") { return meta }
+    let tail = text[4..text.len()]
+    let end = tail.find("\n---\n") ?? return meta
+    meta.start = 4 + end + 5
+    let doc = yaml.parse(tail[0..end]) ?? return meta
+    let root = doc.root_id() ?? return meta
+    if doc.get(root, "name") is .Some(id) { meta.name = yaml_text(doc, id) }
+    if doc.get(root, "description") is .Some(id) { meta.description = yaml_text(doc, id) ?? "" }
+    if doc.get(root, "disable-model-invocation") is .Some(id) {
+        let word = (yaml_text(doc, id) ?? "").lower()
+        meta.manual = doc.as_bool(id) == .Some(true) || match word { "true" | "yes" | "on" | "1" => true, _ => false }
+    }
+    if doc.get(root, "model_invocation") is .Some(id) && doc.as_bool(id) == .Some(false) { meta.manual = true }
+    meta
+}
+
+priv fn skill_escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", " ").replace("\r", " ")
+}
+
+priv fn under_root(root: str, path: str) -> bool {
+    let style = std.path.host_flavor()
+    path == root || path.starts_with(root) && !root.is_empty() &&
+        (std.path.is_sep_in(style, root.byte(root.len() - 1)) || std.path.is_sep_in(style, path.byte(root.len())))
+}
+
+priv fn visible_path(root: str, path: str) -> bool needs { std.sys.Fs } {
+    !under_root(root, path) || under_root(root, std.sys.Fs.resolve(path) ?? return false)
+}
+
+priv fn index_commands(mut ctx: Guidance, root: str, paths: Vec<str>, skill: bool, limit: u64) needs { std.sys.Fs } {
+    let seen: Vec<str> = []
+    for dir in paths {
+        if seen.contains(dir) { continue }
+        seen.push(dir.clone())
+        if !visible_path(root, dir) { continue }
+        let entries = std.sys.Fs.list(dir) ?? continue
+        entries.sort_by(|a,b| a.name.cmp(b.name))
+        for file in entries {
+            if !skill && (!file.name.ends_with(".md") || file.name.len() == 3) { continue }
+            let entry = child_path(dir, file.name)
+            let path = if skill { child_path(entry, "SKILL.md") } else { entry }
+            if !visible_path(root, path) { continue }
+            let raw = instruction(path, 128000) ?? continue
+            let text = raw.replace("\r\n", "\n")
+            let meta = frontmatter(text)
+            let name = meta.name ?? if skill { file.name.clone() } else { file.name[0..file.name.len()-3].clone() }
+            if ctx.commands.contains_str(name) { continue }
+            if skill {
+                if !meta.manual {
+                    let row = "- ${skill_escape(name)}: ${skill_escape(meta.description)} (${skill_escape(path)})\n"
+                    if ctx.block.len() + row.len() <= limit { ctx.block.push(row) }
+                }
+                ctx.commands.put(name, "Read $path and follow the skill instructions. $$ARGUMENTS")
+            } else { ctx.commands.put(name, text[meta.start..text.len()].clone()) }
+        }
+    }
+}
+
+priv fn guidance(p: Project, home: str, cwd: str, move block: str) -> Guidance needs { std.sys.Fs, std.sys.Env } {
+    let ctx = Guidance { block }
+    if instruction(child_path(home, "AGENTS.md"), 32000) is .Some(user) {
+        ctx.block.push("<user_instructions>$user</user_instructions>\n")
+    }
+    let skills: Vec<str> = [child_path(home, "skills")]
+    let commands: Vec<str> = [child_path(home, "commands")]
+    let key = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    if std.sys.Env.var_non_empty(key) is .Some(user) { skills.push(child_path(user, ".agents/skills")) }
+    if p.trusted == .Some(true) && under_root(p.root, cwd) {
+        let ancestors: Vec<str> = [cwd.clone()]
+        let dir = cwd.clone()
+        while dir != p.root {
+            dir = std.path.parent_in(std.path.host_flavor(), dir) ?? break
+            ancestors.push(dir.clone())
+        }
+        while (try ancestors.pop()).ok() is .Some(base) {
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                let path = child_path(base, name)
+                if ctx.block.len() < 96000 && instruction(path, 32000) is .Some(text) {
+                    ctx.block.push("<project_instructions path=\"$path\">$text</project_instructions>\n")
+                }
+            }
+        }
+        for base in [p.root.clone(), cwd.clone()] {
+            skills.push(child_path(base, ".agents/skills"))
+            for name in [".assistant1", ".freehand", ".freehands"] {
+                let dir = child_path(base, name)
+                skills.push(child_path(dir, "skills"))
+                commands.push(child_path(dir, "commands"))
+            }
+        }
+    }
+    ctx.block.push("<skills>\n")
+    let end = ctx.block.len() + 96000
+    index_commands(mut ctx, p.root, skills, true, end)
+    index_commands(mut ctx, p.root, commands, false, end)
+    ctx.block.push("</skills>\n")
+    ctx
+}

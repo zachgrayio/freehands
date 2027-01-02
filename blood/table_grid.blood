@@ -1,0 +1,232 @@
+/// src/bin/freehands/ui/shared/grid/page.rs and inspector/notebook/table.rs.
+/// The turn can replace a cell while a request is in flight. Publish only
+/// into the cell still waiting for the reader's unique request number.
+namespace freehands
+
+@derive(Copy, Eq)
+priv struct GridPage {
+    priv expanded: bool = false
+    priv row: u64 = 0
+    priv column: u64 = 0
+    priv sort: Option<u64> = .None
+    priv descending: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum GridAction { Left, Right, Up, Down, Home, End, Sort(u64), Export, Expand }
+priv struct GridHit { priv cell: u64, priv line: u64, priv left: u64, priv right: u64, priv action: GridAction }
+priv struct GridRead { priv page: GridPage, priv grid: Table, priv file: Option<str>, priv export_dir: Option<str> }
+priv struct GridReply { priv page: GridPage, priv rows: Vec<Vec<Option<str>>> = [], priv notice: str = "" }
+
+priv fn available_rows(t: Table) -> u64 { std.num.max(t.cached_rows, t.rows.len()) }
+
+priv fn step_grid(mut page: GridPage, t: Table, action: GridAction) {
+    match action {
+        .Expand => { page.row = 0; page.expanded = !page.expanded }
+        .Left => page.column = page.column.saturating_sub(1)
+        .Right if page.column + 1 < t.columns.len() => page.column += 1
+        .Home => page.row = 0
+        .End => page.row = available_rows(t).saturating_sub(1) / PAGE_ROWS * PAGE_ROWS
+        .Up => page.row = page.row.saturating_sub(PAGE_ROWS)
+        .Down if page.row + PAGE_ROWS < available_rows(t) => page.row += PAGE_ROWS
+        .Sort(index) if index < t.columns.len() => {
+            page.row = 0
+            if page.sort == .Some(index) {
+                if page.descending { page.sort = .None }
+                page.descending = !page.descending
+            } else { page.sort = .Some(index); page.descending = false }
+        }
+        _ => ()
+    }
+}
+
+// DuckDB decimals and HUGEINTs can differ below the precision of f64.
+// Only on a tie, compare the decimal point position and significant digits.
+// Trim both ends so 001, 1.00 and 10e-1 have the same key.
+priv fn grid_significand(text: str) -> (i64,str) {
+    let start = if text.starts_with("-") || text.starts_with("+") { 1u64 } else { 0u64 }
+    let end = text.find("e") ?? text.find("E") ?? text.len()
+    let exponent = 0i64
+    if end < text.len() {
+        let n = std.num.parse_i64(text[end+1..text.len()]) ?? 0i64
+        exponent = std.num.clamp(n,-1000000000i64,1000000000i64)
+    }
+    let point = text.find(".") ?? end
+    let digits = text[start..end].clone().replace(".","")
+    let a = 0u64
+    let b = digits.len()
+    while a < b && digits.byte(a) == 48 { a += 1 }
+    if a == b { return (-2000000000i64,"") }
+    while b > a && digits.byte(b-1) == 48 { b -= 1 }
+    (point.to_i64()-start.to_i64()-a.to_i64()+exponent,digits[a..b].clone())
+}
+
+priv fn grid_number(a: str, b: str) -> std.Ordering {
+    if a == b { return .Equal }
+    let x = std.num.parse_f64(a) ?? return a.cmp(b)
+    let y = std.num.parse_f64(b) ?? return a.cmp(b)
+    if x != y { return x.cmp(y) }
+    let (i,left) = grid_significand(a)
+    let (j,right) = grid_significand(b)
+    let minus = a.starts_with("-") && !left.is_empty()
+    if minus != (b.starts_with("-") && !right.is_empty()) { return if minus { .Less } else { .Greater } }
+    let order = i.cmp(j).then(left.cmp(right))
+    if minus { order.reverse() } else { order }
+}
+
+priv fn sort_grid(mut rows: Vec<Vec<Option<str>>>, t: Table, page: GridPage) {
+    let index = page.sort ?? return
+    if index >= t.columns.len() { return }
+    let numeric = index < t.numeric.len() && t.numeric[index]
+    rows.sort_by(|a, b| {
+        if a[index] is .Some(x) && b[index] is .Some(y) {
+            let order = if numeric { grid_number(x, y) } else { x.cmp(y) }
+            if page.descending { order.reverse() } else { order }
+        } else if a[index] is .Some(_) { std.Ordering.Less }
+        else if b[index] is .Some(_) { std.Ordering.Greater }
+        else { std.Ordering.Equal }
+    })
+}
+
+priv fn csv_field(mut text: str, value: str) {
+    text.push("\"")
+    text.push(value.replace("\"", "\"\""))
+    text.push("\"")
+}
+
+priv fn grid_csv(columns: Vec<str>, rows: Vec<Vec<Option<str>>>) -> str {
+    let text = ""
+    for i in 0..columns.len() {
+        if i != 0 { text.push(",") }
+        csv_field(mut text, columns[i])
+    }
+    text.push("\r\n")
+    for row in rows { csv_row(mut text, row) }
+    text
+}
+
+priv fn csv_row(mut text: str, row: Vec<Option<str>>) {
+    for j in 0..row.len() {
+        if j != 0 { text.push(",") }
+        if row[j] is .Some(value) { csv_field(mut text, value) }
+    }
+    text.push("\r\n")
+}
+
+priv fn export_grid(home: str, columns: Vec<str>, rows: Vec<Vec<Option<str>>>) -> str needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let downloads = child_path(home, "Downloads")
+    let target = if (try std.sys.Fs.stat(downloads)) is .Ok(info) && info.kind == .Dir { downloads.clone() } else { home.clone() }
+    let id = std.Uuid.v4() ?? fail provider_error("Missing random source")
+    let tag = id.text().replace("-", "")[0..12].clone()
+    let file = child_path(target, "freehands-preview-$tag.csv")
+    // Match NamedTempFile::persist_noclobber: a collision never overwrites
+    // the existing export and readers never see an incomplete final name.
+    let stage = std.sys.AtomicFile.create(file, 0x180)?
+    try {
+        stage.write_all(grid_csv(columns, []))?
+        for row in rows {
+            let line = ""
+            csv_row(mut line, row)
+            stage.write_all(line)?
+        }
+    } catch { err => { std.sys.AtomicFile.abort(move stage); fail err } }
+    let (temp, fd) = std.sys.AtomicFile.into_parts(move stage)
+    defer { let _ = try std.sys.Fs.remove_os(temp) }
+    std.sys.Fs.close(move fd)?
+    let name = temp.to_str() ?? fail provider_error("Invalid export path")
+    publish_new(name, file)?
+    file
+}
+
+priv fn read_grid(request: GridRead) -> GridReply needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let page = request.page
+    let t = request.grid
+    let first = page.row
+    let limit = std.num.min(PAGE_ROWS, available_rows(t).saturating_sub(first))
+    let all = page.sort is .Some(_) || request.export_dir is .Some(_)
+    if !all && first + limit <= t.rows.len() {
+        return GridReply { page, rows: t.rows[first..first+limit].to_vec() }
+    }
+    let rows = if t.cached_rows > t.rows.len() && request.file is .Some(path) {
+        if !all { return GridReply { page, rows: cached_page(path, t.columns.len(), first, limit)? } }
+        cached_page(path, t.columns.len(), 0, t.cached_rows)?
+    } else { t.rows.clone() }
+    sort_grid(mut rows, t, page)
+    if request.export_dir is .Some(home) {
+        let file = export_grid(home, t.columns, rows)?
+        return GridReply { page, notice: "Saved ${rows.len()} of ${t.total_rows} rows: $file" }
+    }
+    if first + limit > rows.len() { fail provider_error("Incomplete result cache") }
+    GridReply { page, rows: rows[first..first+limit].to_vec() }
+}
+
+/// Like the inspector's mouse controls, shortcuts operate only on grids
+/// actually drawn in this viewport. A folded/offscreen result never wins.
+priv fn grid_key(code: u32, mods: u8) -> Option<GridAction> {
+    if (code == 'e' || code == 'E') && (mods == terminal.MOD_ALT || mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)) { return .Some(.Export) }
+    if mods != terminal.MOD_ALT { return .None }
+    if code == terminal.KEY_HOME { return .Some(.Home) }
+    if code == terminal.KEY_END { return .Some(.End) }
+    if code == terminal.KEY_LEFT { return .Some(.Left) }
+    if code == terminal.KEY_RIGHT { return .Some(.Right) }
+    if code == terminal.KEY_UP { return .Some(.Up) }
+    if code == terminal.KEY_DOWN { return .Some(.Down) }
+    .None
+}
+
+priv fn grid_click(mut e: Dispatcher, mut sheet: Sheet, row: u64, col: u64) -> bool needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc, std.sys.Env,
+} {
+    for hit in sheet.grid_hits {
+        if hit.line == row && col >= hit.left && col < hit.right {
+            return grid_action(mut e,mut sheet,hit.cell,hit.action)
+        }
+    }
+    false
+}
+
+priv fn grid_action(mut e: Dispatcher, mut sheet: Sheet, i: u64, action: GridAction) -> bool needs {
+    std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.os.Libc, std.sys.Env,
+} {
+    if i >= sheet.cells.len() { return false }
+    if sheet.cells[i].loading is .Some(_) { return true }
+    let table = sheet.cells[i].table ?? return false
+    let page = sheet.cells[i].grid
+    step_grid(mut page, table, action)
+    if page == sheet.cells[i].grid && action != .Export { return true }
+    let home: Option<str> = .None
+    if action is .Export {
+        let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+        home = std.sys.Env.var_non_empty(name)
+        if home is .None { sheet.diagnostic = "No home directory"; return true }
+    } else if page.column != sheet.cells[i].grid.column {
+        sheet.cells[i].grid = page
+        return true
+    }
+    let request = GridRead { page, grid: table.clone(), file: sheet.cells[i].table_file.clone(), export_dir: home }
+    let id = request_page(mut e, .Rows { request }) ?? { sheet.diagnostic = "History reader busy"; return true }
+    sheet.cells[i].loading = .Some(id)
+    sheet.diagnostic = "Loading…"
+    return true
+}
+
+priv fn show_grid(mut s: Chat, id: u64, move reply: Result<GridReply, std.sys.IoError>) {
+    for i in 0..s.sheets.len() {
+        for j in 0..s.sheets[i].cells.len() {
+            if s.sheets[i].cells[j].loading != .Some(id) { continue }
+            s.sheets[i].cells[j].loading = .None
+            match move reply {
+                .Err(error) => s.sheets[i].diagnostic = "Cannot load result: ${single(error.path)}"
+                .Ok(done) => {
+                    if done.notice.is_empty() {
+                        s.sheets[i].cells[j].grid = done.page
+                        s.sheets[i].cells[j].grid_rows = done.rows
+                    }
+                    if !done.notice.is_empty() && s.worksheet != .Some(i) { s.notice = done.notice.clone() }
+                    s.sheets[i].diagnostic = done.notice
+                }
+            }
+            return
+        }
+    }
+}

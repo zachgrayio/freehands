@@ -1,0 +1,77 @@
+/// ui/shared/selection.rs. Drag coordinates are in painted cells, not bytes
+/// or logical lines. Never copy the underlying markup, hidden rows or URLs.
+namespace freehands
+
+priv struct TextDrag {
+    priv x: u64
+    priv y: u64
+    priv col: u64
+    priv row: u64
+    priv right: u64
+    priv released: bool = false
+    priv control: Option<ComposerAction> = .None
+}
+
+/// A stationary press belongs to the widget only on release. A drag keeps
+/// its origin pane even if the pointer crosses a splitter on the way out.
+priv fn drag_start(mut s: Chat, ev: terminal.Event, right: u64) -> bool {
+    if ev is .Mouse { kind: terminal.MOUSE_PRESS, button: 0, row, col, .. } {
+        let x = col.to_u64()
+        let y = row.to_u64()
+        if x >= right { return false }
+        s.drag = .Some(TextDrag { x, y, col: x, row: y, right })
+        return true
+    }
+    false
+}
+
+priv fn drag_event(mut s: Chat, ev: terminal.Event) -> bool {
+    let d = s.drag.take() ?? return false
+    if ev is .Mouse { kind, button: 0, row, col, .. } && (kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_RELEASE) {
+        d.col = col.to_u64()
+        d.row = row.to_u64()
+        d.released = kind == terminal.MOUSE_RELEASE
+        if d.released && d.col == d.x && d.row == d.y { return false }
+        s.drag = .Some(d)
+        s.press = .None
+        return true
+    }
+    if ev is .Mouse { kind: terminal.MOUSE_MOVE, .. } { s.drag = .Some(d) }
+    else { s.press = .None }
+    false
+}
+
+/// Called exactly once after layout and all overlays, before encoding or GPU
+/// upload. Skip the trailing cells of a wide glyph even on backward drags.
+priv fn paint_drag(mut s: Chat, mut g: terminal.Grid, depth: std.sys.ColorDepth) {
+    let d = s.drag.take() ?? return
+    let width = std.num.min(g.cols, d.right)
+    if width == 0 || g.rows == 0 || g.cols != s.width || g.rows != s.height { return }
+    if !d.released { s.drag = .Some(d.clone()) }
+    if d.x == d.col && d.y == d.row { return }
+    let a = std.num.min(g.rows-1, d.y) * width + std.num.min(width-1, d.x)
+    let b = std.num.min(g.rows-1, d.row) * width + std.num.min(width-1, d.col)
+    let first = std.num.min(a, b)
+    let last = std.num.max(a, b)
+    let t = appearance(s.theme, depth)
+    let style = if depth == .Mono || depth == .C16 { terminal.style_full(.Default, .Default, terminal.ATTR_REVERSE) }
+        else { tui.to_term_style(t.base, t.accent.foreground, 0) }
+    let out = std.bytes.Bytes.new()
+    for y in first/width..last/width+1 {
+        let x = if y == first/width { first % width } else { 0u64 }
+        let stop = if y == last/width { last % width + 1 } else { width }
+        while x > 0 && terminal.cell_width(g, x, y) == 0 { x -= 1 }
+        if d.released && y > first/width { out.push_byte(10) }
+        while x < stop {
+            let n = terminal.cell_width(g, x, y).to_u64()
+            if d.released { terminal.write_cell_utf8(g, terminal.cell(g, x, y).a, mut out) }
+            else if n != 0 {
+                let glyph = terminal.cell_text(g, x, y)
+                terminal.put_grapheme(mut g, x, y, glyph, style)
+            }
+            x += std.num.max(1u64, n)
+        }
+        while out.len() > 0 && out.view_of()[out.len()-1] == 32 { out.truncate(out.len()-1) }
+    }
+    if out.len() != 0 { s.copy = (try out.into_str()).ok() }
+}

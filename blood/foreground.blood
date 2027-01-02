@@ -1,0 +1,68 @@
+/// src/shell/monitor/{mod,history}. The command title and inspector are
+/// local UI state. Headless exec/ACP don't opt in to foreground sampling.
+namespace freehands
+
+priv struct Running {
+    priv id: str = ""
+    priv command: str
+    priv recent: u64 = 0
+    priv status: str = ""
+    priv elapsed: f64 = 0.0
+    priv finished: bool = false
+    priv report: ProcessReport = ProcessReport { cpu: .None, ram: .None }
+}
+
+priv fn record_resources(session: str, code: str, output: str, start: u64, h: Samples) needs { std.sys.Fs, std.sys.Clock } {
+    if h.cpu is .None && h.ram is .None && h.members.is_empty() { return }
+    let elapsed = std.sys.Clock.now().saturating_sub(start).to_f64() / 1e9
+    let data = "{\"output_file\":${std.json.encode(output)},\"command\":${std.json.encode(code)},\"duration_s\":${std.json.encode(elapsed)},\"cpu\":${std.json.encode(h.cpu)},\"ram\":${std.json.encode(h.ram)},\"members\":${std.json.encode(h.members)}}"
+    event_row(session, "resources", data) ?? ()
+}
+
+priv fn submit_watched(mut jobs: Jobs, mut worker: Interpreter, p: Plugin, cwd: str, session: str, cell: Cell, output: str, deadline: u64, fresh: bool, update: |Running| -> bool, cache: Option<str> = .None) -> (CellResult, ProcessReport) needs { rustls.Native, std.sys.Dns, CensusSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Clock, std.sys.Fs } fails { WireError } {
+    let start = std.sys.Clock.now()
+    let changed = std.sync.Channel.new<()>(1)
+    defer std.sync.Channel.release(move changed)
+    let meter = sampler(start, std.sync.Shared.new_mutex<Samples>(Samples {}), changed.sink())
+    defer close_meter(move meter)
+    let leader = worker.leader
+    let command = if cell.action == .Pop { "pop" } else { cell.code.clone() }
+    let live = Running { command: tool_title(command) }
+    let cancelled = update(live)
+    meter.display = true
+    if !fresh {
+        // A persistent worker's counters include all preceding calls.
+        let baseline = read_sample(mut meter, worker.child, leader, start)
+        meter.baseline = if baseline is .Some(r) { .Some(r.cpu) } else { .None }
+        meter.last = std.sys.Clock.now()
+        meter.checked = meter.last
+    }
+    let result = try submit_with(mut jobs, mut worker, p, cwd, session, cell, output, deadline, { child =>
+        sample_due(mut meter, child, leader)
+        if changed.try_recv() is .Ok(_) {
+            live.elapsed = std.sys.Clock.now().saturating_sub(start).to_f64()/1e9
+            live.report = process_report(latest(meter.history), meter.commands, leader, [], false)
+            cancelled = cancelled || update(live)
+        }
+        let due = meter.checked.saturating_add(meter.interval)
+        let wait = std.num.max(due.saturating_sub(std.sys.Clock.now()), 1u64)
+        if cancelled { 0u64 } else { std.num.min(wait, INTERRUPT_SLICE) }
+    }, cache)
+    live.elapsed = std.sys.Clock.now().saturating_sub(start).to_f64()/1e9
+    live.finished = true
+    let samples = latest(meter.history)
+    record_resources(session, command, output, start, samples)
+    match move result {
+        .Err(error) => {
+            live.report = process_report(samples, meter.commands, leader, [], true)
+            let _ = update(live)
+            fail error
+        }
+        .Ok(done) => {
+            let report = process_report(samples, meter.commands, leader, done.completed.launches, true)
+            live.report = report.clone()
+            let _ = update(live)
+            (move done, move report)
+        }
+    }
+}

@@ -297,3 +297,191 @@ async fn ignored_writes_report_locations_without_content_on_completion_and_load(
     client.close().await;
     Ok(())
 }
+
+/// Read the child host's persisted records through the public session API, not
+/// test-only JSON projections. A command can observe changes it doesn't own.
+#[tokio::test]
+async fn command_checkpoint_reopens_and_restores_only_the_declared_file() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use freehands::session::{self, Mode, Session, journal, undo::Snapshots};
+    let (root, server, mut client) = setup().await;
+    let cwd = root.path().join("project");
+    std::fs::create_dir(&cwd)?;
+    std::fs::write(cwd.join("mine"), "before")?;
+    client.init().await;
+    let sid = client.new_session(&cwd, json!([])).await;
+    client.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    request(&mut ws).await;
+    edit(
+        &mut ws,
+        "printf after > mine; printf private > unrelated",
+        &["mine"],
+    )
+    .await;
+    finish(&mut ws, "done").await;
+    assert_eq!(client.reply(3).await["result"]["stopReason"], "end_turn");
+    client.close().await;
+
+    let home = root.path().join("home");
+    let meta = session::resolve(&home, &sid)?;
+    let saved = Session::open(
+        &home,
+        &meta.cwd,
+        Mode::Local,
+        meta.model,
+        meta.effort,
+        Some(&sid),
+    )?;
+    let rows = std::fs::read_to_string(saved.dir.join("journal.jsonl"))?;
+    let rows = rows
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    let row = |role: &str| {
+        rows.iter()
+            .find(|v| v["role"] == role)
+            .context("missing journal row")
+    };
+    assert_eq!(row("tool")?["edits"]["paths"], json!(["mine"]));
+    let id = row("inline_diff")?["text"]
+        .as_str()
+        .context("inline diff id")?;
+    let (summary, patch, actions) = journal::read_diff(&saved.dir, id)?;
+    assert_eq!(summary, "Workspace");
+    assert!(
+        patch.contains("+after") && !patch.contains("private"),
+        "{patch}"
+    );
+    assert_eq!(actions.len(), 1);
+    let history = Snapshots::new(&saved)?;
+    assert!(history.changes(false, "mine").await?.contains("+after"));
+    actions["M mine"].apply(&saved).await?;
+    assert_eq!(std::fs::read_to_string(cwd.join("mine"))?, "before");
+    assert_eq!(std::fs::read_to_string(cwd.join("unrelated"))?, "private");
+    Ok(())
+}
+
+// Exercise the real host rather than the in-process agent in protocol/responses.
+// The request is our barrier: only the previous complete input is editable.
+#[tokio::test]
+async fn rejected_transcript_retries_without_repeating_the_tool() -> anyhow::Result<()> {
+    for status in [400, 422] {
+        let (root, server, mut client) = setup().await;
+        client.init().await;
+        let sid = client.new_session(root.path(), json!([])).await;
+        let dir = root.path().join("home/sessions").join(&sid);
+        let live = dir.join("transcript.json");
+        let good = dir.join("last_good.json");
+        client.ask(3, &sid).await;
+        let mut ws = accept(&server).await;
+        let first = request(&mut ws).await;
+        std::fs::write(&live, r#"[{"role":"user","content":"bad edit"}]"#)?;
+        bash(&mut ws, "echo once >> marker; echo completed").await;
+        let edited = request(&mut ws).await;
+        assert!(edited["previous_response_id"].is_null());
+        let items = edited["input"].as_array().expect("edited input");
+        assert_eq!(items[0], first["input"][0]);
+        assert_eq!(items[1]["content"], "bad edit");
+        assert_eq!(items[2]["type"], "function_call");
+        assert_eq!(items[3]["type"], "function_call_output");
+        assert_eq!(items[3]["call_id"], items[2]["call_id"]);
+        assert!(
+            items[3]["output"]
+                .as_str()
+                .expect("tool output")
+                .contains("completed")
+        );
+        assert_eq!(
+            items.last().expect("edit note")["content"][0]["text"],
+            "Loaded edited transcript"
+        );
+        let fallback: Value = serde_json::from_slice(&std::fs::read(&good)?)?;
+        assert_ne!(std::fs::read(&live)?, std::fs::read(&good)?);
+        assert_eq!(fallback["items"][2]["call_id"], items[2]["call_id"]);
+        send(
+            &mut ws,
+            json!({"type":"error","status":status,"error":{"message":"Invalid input"}}),
+        )
+        .await;
+        let mut ws = accept(&server).await;
+        let restored = request(&mut ws).await;
+        let retry = restored["input"].as_array().expect("restored input");
+        assert_eq!(
+            &retry[..3],
+            first["input"].as_array().expect("initial input")
+        );
+        assert_eq!(&retry[3..retry.len() - 1], &items[2..]);
+        assert_eq!(
+            retry.last().expect("warning")["content"][0]["text"],
+            format!(
+                "[harness] HTTP {status}: transcript edit rejected. Restored the unedited history with recent work."
+            )
+        );
+        finish(&mut ws, "ok").await;
+        assert_eq!(client.reply(3).await["result"]["stopReason"], "end_turn");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("marker"))?.trim(),
+            "once"
+        );
+        assert_eq!(std::fs::read(&live)?, std::fs::read(&good)?);
+        client.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn appended_transcript_image_follows_the_complete_batch() -> anyhow::Result<()> {
+    let (root, server, mut client) = setup().await;
+    client.init().await;
+    let sid = client.new_session(root.path(), json!([])).await;
+    let dir = root.path().join("home/sessions").join(&sid);
+    let live = dir.join("transcript.json");
+    let good = dir.join("last_good.json");
+    client.ask(3, &sid).await;
+    let mut ws = accept(&server).await;
+    let first = request(&mut ws).await;
+    let image = json!({"type":"message","role":"user","content":[
+        {"type":"input_text","text":"IMG-1"},
+        {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
+    ]});
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&live)?)?;
+    doc["items"]
+        .as_array_mut()
+        .expect("saved input")
+        .push(image.clone());
+    std::fs::write(&live, serde_json::to_vec(&doc)?)?;
+    let args = json!({"action":"eval","code":"echo completed","description":"example"});
+    send(
+        &mut ws,
+        json!({"type":"response.completed","response":{"id":"parent","output":[
+            {"type":"reasoning","encrypted_content":"opaque"},
+            {"type":"function_call","name":"bash","call_id":"a","arguments":args.to_string()}
+        ]}}),
+    )
+    .await;
+    let edited = request(&mut ws).await;
+    assert!(edited["previous_response_id"].is_null());
+    let input = edited["input"].as_array().expect("full history");
+    assert_eq!(
+        &input[..3],
+        first["input"].as_array().expect("initial input")
+    );
+    assert_eq!(input[3]["encrypted_content"], "opaque");
+    assert_eq!(input[4]["type"], "function_call");
+    assert_eq!(input[5]["type"], "function_call_output");
+    assert_eq!(input[input.len() - 2], image);
+    let fallback: Value = serde_json::from_slice(&std::fs::read(&good)?)?;
+    assert_eq!(fallback["items"][4]["call_id"], "a");
+    assert!(
+        !fallback["items"]
+            .as_array()
+            .expect("recovery")
+            .contains(&image)
+    );
+    finish(&mut ws, "done").await;
+    assert_eq!(client.reply(3).await["result"]["stopReason"], "end_turn");
+    assert_eq!(std::fs::read(&live)?, std::fs::read(&good)?);
+    client.close().await;
+    Ok(())
+}

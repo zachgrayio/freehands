@@ -1,0 +1,206 @@
+/// src/workspace/worktree.rs::Layout. Create exactly one new branch from
+/// a pinned commit. The destination lease is taken before Git registration.
+namespace freehands
+
+priv fn branch_slug(name: str) -> str fails { std.sys.IoError } {
+    let slug = ""
+    for (_, c) in preview_chars(name, 48).char_indices() {
+        match c {
+            47 | 60 | 62 | 58 | 34 | 124 | 63 | 42 | 92 => slug.push("-")
+            _ => std.text.push_char(mut slug, c)
+        }
+    }
+    while slug.ends_with(".") || slug.ends_with(" ") { slug = slug[0..slug.len()-1].clone() }
+    let device = std.text.ascii_upper_str(slug.split(".")[0].trim())
+    if slug.is_empty() || device == "CON" || device == "PRN" || device == "AUX" || device == "NUL" ||
+        device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.byte(3) >= '1' && device.byte(3) <= '9' {
+        fail provider_error("Reserved worktree name")
+    }
+    slug
+}
+
+priv fn validate_checkout(layout: Layout, name: str, base: Option<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    if name.is_empty() { fail provider_error("Enter a branch name") }
+    let refname = "refs/heads/$name"
+    if name.starts_with("-") || name == "HEAD" || git_policy(layout.current, ["check-ref-format", refname.clone()]) is .None {
+        fail provider_error("Invalid branch name: $name")
+    }
+    let _ = branch_slug(name)?
+    if git_policy(layout.current, ["show-ref", "--verify", "--quiet", refname]) is .Some(_) { fail provider_error("Branch already exists: $name") }
+    let revision = base ?? "HEAD"
+    let tip = git_policy(layout.current, ["rev-parse", "--verify", "--end-of-options", "$revision^{commit}"]) ?? fail provider_error("Invalid base revision: $revision")
+    let id = git.Oid.try_from_hex(tip.trim()) ?? fail provider_error("Invalid base revision: $revision")
+    id.to_hex()
+}
+
+priv fn managed_parent(layout: Layout, home: str) -> str fails { std.sys.IoError } {
+    let base = std.path.file_name_in(std.path.host_flavor(), layout.main) ?? fail provider_error("Missing repository name")
+    let repo = ""
+    for (_, c) in preview_chars(base, 32).char_indices() {
+        if c < 128 && (std.text.is_ascii_alnum(c.to_u8()) || c == '.' || c == '-' || c == '_') { std.text.push_char(mut repo, c) }
+        else { repo.push("-") }
+    }
+    let hash = std.enc.hex_32(std.crypto.sha256(layout.main))
+    child_path(child_path(home, "worktrees"), "$repo-${hash[0..8]}")
+}
+
+priv fn checkout_destination(layout: Layout, home: str, name: str) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let dir = managed_parent(layout, home)?
+    std.sys.Fs.make_dir_all(dir)?
+    let parent = std.os.physical_path(dir) ?? fail provider_error("Missing worktree parent")
+    if under_root(layout.main, parent) || under_root(layout.current, parent) { fail provider_error("Worktree directory would be nested inside a checkout") }
+    let slug = branch_slug(name)?
+    for n in 1..10000 {
+        let path = child_path(parent, if n == 1 { slug.clone() } else { "$slug-$n" })
+        if (try std.sys.Fs.lstat(path)) is .Err(std.sys.IoError { kind: .NotFound, .. }) { return path }
+    }
+    fail provider_error("No available worktree directory")
+}
+
+priv struct NewCheckout {
+    priv root: str
+    priv branch: str
+    priv tip: str
+    priv installed: Map<str, str> = Map.new()
+}
+
+priv fn matches_include(rules: walk.Ignore, path: str) -> bool {
+    if rules.verdict(path, .File) is .Some(choice) { return choice }
+    let dir = path.clone()
+    loop {
+        let parent = std.path.parent(dir) ?? break
+        if parent == dir || parent.is_empty() { break }
+        if rules.verdict(parent, .Dir) is .Some(choice) { return choice }
+        dir = parent
+    }
+    false
+}
+
+priv fn include_file(mut dest: NewCheckout, from: str, path: str) needs { std.sys.Fs, std.os.Libc, std.sys.Random } fails { std.sys.IoError } {
+    let parts = path.split("/")
+    let parent = dest.root.clone()
+    let src = from.clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part == "" || part == "." || part == ".." || part.eq_ignore_ascii_case(".git") || part.contains(":") || part.contains("\\") {
+            fail provider_error("Unsafe include path")
+        }
+        src = child_path(src, part)
+        if i+1 == parts.len() { break }
+        parent = child_path(parent, part)
+        if !std.sys.Fs.exists(parent)? { std.sys.Fs.create_dir(parent)? }
+        if std.sys.Fs.lstat(parent)?.kind != .Dir || (std.os.physical_path(parent) ?? "") != parent { fail provider_error("Unsafe include directory") }
+    }
+    if (std.os.physical_path(src) ?? "") != src || std.sys.Fs.lstat(src)?.kind != .File { fail provider_error("Unsafe included file $path") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(src, 32 << 20)?
+    let file = child_path(parent, parts[parts.len()-1])
+    let tmp = child_path(parent, ".include-${(std.Uuid.v4() ?? fail provider_error("Missing random source")).text()}")
+    let fd = std.sys.Fs.open(tmp, .CreateNew)?
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    {
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+    }
+    publish_new(tmp, file)?
+    let _ = dest.installed.put(path.clone(), std.enc.hex_32(std.crypto.sha256(bytes.view_of())))
+}
+
+priv fn checkout_includes(mut runner: ProjectGit, mut dest: NewCheckout, from: str) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let file = child_path(from, ".worktreeinclude")
+    let meta = try { std.sys.Fs.lstat(file)? } catch { std.sys.IoError { kind: .NotFound, .. } => return, _ => ? }
+    if meta.kind != .File { fail provider_error("Expected a regular .worktreeinclude file") }
+    let text = std.sys.Fs.read_regular_bounded_nofollow(file, 32 << 20)?.into_str() ?? fail provider_error("Invalid .worktreeinclude")
+    for line in text.split("\n") {
+        if line.contains(":") || line.contains("\\") || line.split("/").contains("..") { fail provider_error("Unsafe .worktreeinclude pattern") }
+    }
+    let rules = walk.Ignore.empty()
+    rules.add("", text)
+    let data = project_git(mut runner, from, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])?
+    if data.contains("�") { fail provider_error("Invalid included path") }
+    for path in data.split("\0") {
+        if !path.is_empty() && matches_include(rules, path) { include_file(mut dest, from, path)? }
+    }
+}
+
+/// Roll back only our untouched new checkout and the exact ref we created.
+/// No force, no reset, no recursive delete; retain any uncertain state.
+priv fn rollback_checkout(mut runner: ProjectGit, home: str, main: str, dest: NewCheckout, lease: freehands.peer.Leases) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let root = dest.root
+    freehands.peer.fence_root(lease, root) ?? fail provider_error("Worktree in use")
+    if !active_under(home, root, matching_sessions(home, .None)?).is_empty() { fail provider_error("Worktree in use") }
+    verify_checkout(main, root)?
+    let tree = git_checkout(root)?
+    if checkout_branch(tree)? != dest.branch || checkout_head(tree)? != dest.tip { fail provider_error("Checkout changed") }
+    let status = git.status.status(tree, git.status.Options { include_ignored: true }) ?? fail provider_error("Cannot verify new checkout")
+    for entry in status {
+        if (entry.xy() != "!!" && entry.xy() != "??") || !dest.installed.contains_str(entry.path) { fail provider_error("Unexpected changes at ${entry.path}") }
+    }
+    let files: Vec<str> = []
+    for (path, digest) in dest.installed.entries() {
+        let file = child_path(root, path.replace("/", if std.os.target() is .Windows { "\\" } else { "/" }))
+        if (std.os.physical_path(file) ?? "") != file { fail provider_error("Changed directory at $path") }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 32 << 20)?
+        if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != digest { fail provider_error("New checkout changed at $path") }
+        files.push(file)
+    }
+    for file in files { std.sys.Fs.remove(file)? }
+    remove_checkout(mut runner, home, main, root, false)?
+    let _ = project_git(mut runner, main, ["update-ref", "-d", "refs/heads/${dest.branch}", dest.tip.clone()])?
+}
+
+priv fn create_checkout(layout: Layout, dest: NewCheckout, source: freehands.peer.Leases, target: freehands.peer.Leases) -> ProjectGit needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let writers = freehands.peer.grants(source) ?? fail provider_error("Missing source reservation")
+    for g in freehands.peer.grants(target) ?? fail provider_error("Missing target reservation") { writers.push(g) }
+    let runner = ProjectGit { writers }
+    freehands.peer.fence_root(target, dest.root) ?? fail provider_error("Worktree in use")
+    let _ = project_git(mut runner, layout.current, ["worktree", "add", "-b", dest.branch.clone(), "--", dest.root.clone(), dest.tip.clone()])?
+    runner
+}
+
+priv fn unwind_checkout(mut runner: ProjectGit, home: str, main: str, dest: NewCheckout, target: freehands.peer.Leases, error: std.sys.IoError) -> std.sys.IoError needs {
+    std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Env,
+} {
+    try { rollback_checkout(mut runner, home, main, dest, target)? } catch {
+        std.sys.IoError { path: reason, .. } => return std.sys.io(error.kind, "Source unchanged; kept ${dest.root}: $reason: ${error.path}")
+    }
+    error.clone()
+}
+
+priv fn setup_checkout(home: str, layout: Layout, mut dest: NewCheckout, source: freehands.peer.Leases, target: freehands.peer.Leases, trust: Option<bool>) needs {
+    std.sys.Fs, std.os.Libc, std.sys.Random, std.sys.Process, std.sys.Env,
+} fails { std.sys.IoError } {
+    let runner = create_checkout(layout, dest, source, target)?
+    try {
+        freehands.peer.fence_root(target, dest.root) ?? fail provider_error("Worktree in use")
+        checkout_includes(mut runner, mut dest, layout.current)?
+        if trust is .Some(value) { let _ = decide(home, dest.root, value)? }
+    } catch { error => fail unwind_checkout(mut runner, home, layout.main, dest, target, error) }
+}
+
+priv fn add_checkout(home: str, cwd: str, branch: str, base: Option<str>) -> str needs { std.sys.Poll,
+    freehands.peer.Iox, freehands.peer.WriterSys, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Threads, std.sys.Random, std.sys.Env,
+} fails { std.sys.IoError } {
+    let layout = checkout_layout(cwd)?
+    let trust = project(cwd, config(home)?).trusted
+    let source = freehands.peer.acquire_leases(home, [layout.current.clone()])?
+    let result: Result<str, std.sys.IoError> = try {
+        let tip = validate_checkout(layout, branch, base)?
+        let root = checkout_destination(layout, home, branch)?
+        let dest = NewCheckout { root: root.clone(), branch: branch.clone(), tip }
+        std.sys.Fs.create_dir(root)?
+        errdefer { let _ = try std.os.rmdir(root) }
+        let target = freehands.peer.acquire_leases(home, [root.clone()])?
+        let setup: Result<(), std.sys.IoError> = try setup_checkout(home, layout, mut dest, source, target, trust)
+        freehands.peer.release_leases(move target) ?? fail provider_error("Releasing target reservation")
+        if setup is .Err(error) { fail error }
+        root
+    }
+    freehands.peer.release_leases(move source) ?? fail provider_error("Releasing source reservation")
+    match result { .Ok(root) => root, .Err(error) => fail error }
+}

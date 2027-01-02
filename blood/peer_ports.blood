@@ -1,0 +1,34 @@
+/// src/peer/roster/gate/worker/exchange.rs. Preserve the service settings
+/// of the original application and use the actual capacity of an existing
+/// bus, including an 8-entry legacy bus without publisher history.
+namespace freehands.peer
+
+priv linear struct Mailbox { priv bus: iceoryx2.Bus, priv server: iceoryx2.Server }
+
+priv fn drop_mailbox(move box: Mailbox) needs { Iox } {
+    let Mailbox { bus, server } = move box
+    iceoryx2.close_server(move server)
+    iceoryx2.close_bus(move bus)
+}
+
+priv fn mailbox(p: Participant) -> Mailbox needs { Iox } fails { iceoryx2.Error } {
+    let bus = iceoryx2.open_bus(p.node, "${p.scope}/bus", iceoryx2.BusConfig { max_bytes: 16384, min_capacity: 8 })?
+    errdefer iceoryx2.close_bus(move bus)
+    let server = iceoryx2.server(p.node, "${p.scope}/p/${p.state.session.text()}", 2048, 32768)?
+    Mailbox { bus: move bus, server: move server }
+}
+
+priv fn send_sample(box: Mailbox, message: Envelope) needs { Iox } fails { iceoryx2.Error, WireError } {
+    let data = encode(message)?
+    if data.len() > 16384 { fail WireError.Size }
+    iceoryx2.publish(box.bus, data)?
+}
+
+priv fn next_sample(box: Mailbox, p: Participant) -> Option<Envelope> needs { Iox } fails { iceoryx2.Error } {
+    loop {
+        let sample = try { iceoryx2.receive(box.bus)? } catch { iceoryx2.Error.Layout => continue, _ => ? }
+        let data = sample ?? return .None
+        let value = receive(data.view_of(), p.workspace, p.state.instance, false) ?? continue
+        return .Some(value)
+    }
+}

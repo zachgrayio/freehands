@@ -1,0 +1,60 @@
+namespace freehands
+
+/// Derive the folder set from Git, never from paths in untrusted session metadata.
+priv fn siblings(cwd: str) -> Map<str, str> needs { std.sys.Fs } {
+    let branches = Map.new<str, str>()
+    let repo = git.discover(cwd) ?? return branches
+    let trees = repo.worktrees() ?? return branches
+    for tree in trees {
+        if tree.root == cwd { continue }
+        let branch = git.refs.head_branch(tree) ?? .None
+        branches.put(tree.root.clone(), branch ?? "detached")
+    }
+    branches
+}
+
+priv fn badge(cwd: str) -> Option<str> needs { std.sys.Fs } {
+    let marker = std.sys.Fs.stat(std.path.join(cwd, ".git")) ?? return .None
+    if marker.kind != .File { return .None }
+    let repo = git.discover(cwd) ?? return .None
+    if repo.git_dir == repo.common_dir { return .None }
+    let name = git.refs.head_branch(repo) ?? .None
+    .Some(name ?? "detached")
+}
+
+priv fn project_rows(home: str, cwd: str, all: bool) -> Vec<Meta> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let branches = siblings(cwd)
+    let rows = inventory(home, .None)?
+    let root = std.path.join(home, "sessions")
+    rows.retain(|m| all || m.cwd == cwd || branches.contains_str(m.cwd))
+    for i in 0..rows.len() {
+        fill_title(mut rows[i], root)
+        if branches.get_cloned_str(rows[i].cwd) is .Some(branch) && branch != rows[i].title &&
+            (rows[i].calls > 0 || !rows[i].title.is_empty()) {
+            rows[i].title = "[${single(branch)}] ${title(rows[i])}"
+        }
+    }
+    rows.retain(|m| m.calls > 0 || m.title != "")
+    rows
+}
+
+priv fn timestamp(ms: u64) -> str needs { std.sys.Clock } {
+    if ms > 9_223_372_036_854 { return "unknown date" }
+    let dt = std.time.local(std.time.Timestamp { ns: ms.to_i64() * 1_000_000 }) ?? return "unknown date"
+    std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let spaces = " ".repeat(width.saturating_sub(text.len()))
+    "${spaces}$text"
+}
+
+priv fn display_name(m: Meta) -> str {
+    let label = title(m)
+    let pos: u64 = 0
+    for _ in 0..60 {
+        if pos == label.len() { return label }
+        pos += std.bytes.utf8_step(label, pos) ?? 1
+    }
+    label[0..pos].clone()
+}

@@ -1,0 +1,224 @@
+/// Retain only the placements from the last frame, not encoded copies of the
+/// images. Feed and document readers own the (already bounded) pixel data.
+namespace freehands
+
+@derive(Copy, Eq)
+priv struct RasterArea {
+    priv id: u64
+    priv slot: u64 = 0
+    priv photo: Option<u64> = .None
+    priv col: u64 = 4
+    priv row: u64
+    priv cols: u64
+    priv rows: u64
+    priv cut: u64 = 0
+    priv x: Axis = Axis {}
+    priv y: Axis = Axis {}
+}
+
+priv struct Graphics {
+    priv enabled: bool = false
+    priv queried: bool = false
+    priv hidden: bool = false
+    priv mode: Raster = .Blocks
+    priv cell: (u64,u64) = preview_cell()
+    priv placements: Vec<RasterArea> = []
+    priv uploads: Vec<u32> = []
+    priv counter: u32 = 0
+    priv base: ui.tokens.PackedColor = ui.tokens.PackedColor.default()
+    priv size: (u64,u64) = preview_cell()
+}
+
+priv fn allow_graphics() -> bool needs { std.sys.Env } {
+    let mode = std.sys.Env.var("FREEHANDS_IMAGES") ?? ""
+    let remote = std.sys.Env.var("SSH_CONNECTION") is .Some(_) || std.sys.Env.var("SSH_TTY") is .Some(_)
+    console_images() && mode != "blocks" && (!remote || mode == "probe")
+}
+
+priv fn graphics_metrics(g: Graphics) -> Option<tui.gpu.Options> {
+    if g.mode == .Blocks { return .None }
+    .Some(tui.gpu.Options { width: g.cell.0.to_f32(), height: g.cell.1.to_f32() })
+}
+
+priv fn raster_mode(c: terminal.Caps) -> Raster {
+    if c.graphics_disabled || c.in_screen || !(c.mux is .None) { return .Blocks }
+    if c.kind is .ITerm2 && c.image_protocol is .Auto { return .Iterm }
+    match c.resolve_image_protocol() {
+        .Kitty => .Kitty
+        .Sixel => .Sixel
+        _ => .Blocks
+    }
+}
+
+priv fn unobscured(grid: terminal.Grid, a: RasterArea, base: ui.tokens.PackedColor) -> bool {
+    if a.cols == 0 || a.rows == 0 || a.col+a.cols > grid.cols || a.row+a.rows > grid.rows { return false }
+    for y in a.row..a.row+a.rows {
+        for x in a.col..a.col+a.cols {
+            let c = terminal.cell(grid,x,y)
+            if terminal.unpack_glyph(c.a) != 32 || terminal.unpack_bg_raw(c.b) != base.raw() || terminal.unpack_attr(c.a).bits & terminal.ATTR_REVERSE.bits != 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn gallery_regions(g: Gallery, grid: terminal.Grid, base: ui.tokens.PackedColor) -> Vec<RasterArea> {
+    let found: Vec<RasterArea> = []
+    if !g.visible_frame || !g.gpu { return found }
+    for a in g.visible {
+        let item = g.items[a.slot]
+        if item.image is .None { continue }
+        let first = std.num.max(g.first,a.first)
+        let last = std.num.min(g.first+g.page,a.last)
+        if first >= last { continue }
+        let area = RasterArea { id: item.id, slot: a.slot, col: g.left+4, row: g.top+first-g.first,
+            cols: item.cols, rows: last-first, cut: (first-a.first)*g.cell.1 }
+        if unobscured(grid, area, base) { found.push(area) }
+    }
+    found
+}
+
+priv fn raster_regions(s: Chat, grid: terminal.Grid, base: ui.tokens.PackedColor) -> Vec<RasterArea> {
+    if !s.images { return [] }
+    let trusted = s.folder.trusted == .Some(true)
+    if s.viewer is .Some(doc) {
+        if !trusted { return [] }
+        if doc.picture is .Some(p) {
+            if grid.rows <= 2 || p.x.size == 0 || p.y.size == 0 { return [] }
+            return [RasterArea { id: doc.id, col: 0, row: 1, cols: grid.cols, rows: grid.rows-2, x: p.x, y: p.y }]
+        }
+        return gallery_regions(doc.gallery, grid, base)
+    }
+    // Workspace images require trust. Draft previews use only clipboard pixels.
+    let regions: Vec<RasterArea> = if trusted { gallery_regions(s.feed.gallery, grid, base) } else { [] }
+    for i in 0..s.photos.len() {
+        for area in gallery_regions(s.photos[i].preview,grid,base) {
+            let a = area
+            a.photo = .Some(i)
+            regions.push(a)
+        }
+    }
+    regions
+}
+
+priv fn clip_gallery(g: Gallery, a: RasterArea) -> Option<image.Image> {
+    if g.items[a.slot].image is .Some(pic) {
+        let bottom = std.num.min(pic.h.to_u64(),a.cut+a.rows*g.cell.1)
+        if bottom <= a.cut { return .None }
+        // Pad the last cell instead of stretching a 13×11 image to 20×20.
+        let w = a.cols * g.cell.0
+        let h = a.rows * g.cell.1
+        let stride = pic.w.to_u64()*4
+        if w < pic.w.to_u64() { return .None }
+        let pixels = Vec.with_capacity_u8(w*h*4)
+        let pad = Vec.filled<u8>(w*4,0)
+        let src = pic.pixels.view_of()
+        for y in a.cut..bottom {
+            pixels.push_bytes(src[y*stride..(y+1)*stride])
+            pixels.push_bytes(pad.view_of()[stride..w*4])
+        }
+        for _ in bottom..a.cut+h { pixels.push_bytes(pad.view_of()) }
+        return .Some(image.Image { w: w.to_u32(), h: h.to_u32(), pixels })
+    }
+    .None
+}
+
+/// Only sample the visible rectangle. Zooming to 400% never allocates a
+/// 400% bitmap. Project directly into rows between the heading and footer.
+priv fn raster_pixels(s: Chat, a: RasterArea, base: ui.tokens.PackedColor) -> Option<image.Image> {
+    if s.viewer is .Some(doc) {
+        if doc.picture is .Some(p) {
+            let pixels = Vec.with_capacity_u8(p.width*p.height*4)
+            for y in 0..p.height {
+                for x in 0..p.width {
+                    let c = picture_sample(p,x,y,base).raw()
+                    pixels.push(((c>>16)&255).to_u8())
+                    pixels.push(((c>>8)&255).to_u8())
+                    pixels.push((c&255).to_u8())
+                    pixels.push(255)
+                }
+            }
+            return .Some(image.Image { w: p.width.to_u32(), h: p.height.to_u32(), pixels })
+        }
+        return clip_gallery(doc.gallery,a)
+    }
+    if a.photo is .Some(i) { return clip_gallery(s.photos[i].preview,a) }
+    clip_gallery(s.feed.gallery,a)
+}
+
+priv fn clear_uploads(mut g: Graphics, mut grid: terminal.Grid, mut out: std.bytes.Bytes) {
+    for id in g.uploads { out.push_str("\u{1b}_Ga=d,d=I,i=$id,q=2\u{1b}\\") }
+    if !g.placements.is_empty() && g.mode != .Kitty { terminal.invalidate(mut grid) }
+    g.hidden = false
+    g.uploads.clear()
+    g.placements.clear()
+}
+
+priv fn image_layer(mut g: Graphics, s: Chat, mut grid: terminal.Grid, caps: terminal.Caps,
+    form: terminal.InputForm, mut out: std.bytes.Bytes, closing: bool) -> bool {
+    if closing { clear_uploads(mut g, mut grid, mut out); return false }
+    if !g.enabled { return false }
+    let cell = (form.w.to_u64(),form.h.to_u64())
+    let measured = cell.0 > 0 && cell.0 <= 64 && cell.1 > 0 && cell.1 <= 128
+    if !g.queried && measured && caps.mux is .None && !caps.in_screen && !caps.graphics_disabled && caps.image_protocol is .Auto {
+        terminal.write_graphics_probe(mut out)
+        g.queried = true
+    }
+    let mode = if measured && grid.cols*grid.rows*cell.0*cell.1 <= 4_194_304 { raster_mode(caps) } else { Raster.Blocks }
+    if mode != g.mode || mode != .Blocks && g.cell != cell {
+        clear_uploads(mut g, mut grid, mut out)
+        g.mode = mode
+        g.cell = cell
+        return true
+    }
+    if mode == .Blocks { return false }
+    let base = appearance(s.theme,caps.color).base
+    let regions = raster_regions(s,grid,base)
+    let size = (grid.cols,grid.rows)
+    if mode == .Kitty && !g.uploads.is_empty() && regions.is_empty() && s.viewer is .None &&
+        !s.feed.gallery.visible_frame && s.folder.trusted == .Some(true) && !s.feed.gallery.items.is_empty() {
+        // A modal covers the feed. Remove placements, not the backing data.
+        if !g.hidden {
+            for id in g.uploads { out.push_str("\u{1b}_Ga=d,d=i,i=$id,q=2\u{1b}\\") }
+            g.hidden = true
+        }
+        return false
+    }
+    if regions == g.placements && g.base == base && g.size == size {
+        if g.hidden {
+            for i in 0..regions.len() {
+                let a = regions[i]
+                out.push_str("\u{1b}7\u{1b}[${a.row+1};${a.col+1}H")
+                out.push_str("\u{1b}_Ga=p,i=${g.uploads[i]},c=${a.cols},r=${a.rows},C=1,q=2\u{1b}\\\u{1b}8")
+            }
+            g.hidden = false
+        }
+        return false
+    }
+    clear_uploads(mut g, mut grid, mut out)
+    g.base = base
+    g.size = size
+    for a in regions {
+        let img = raster_pixels(s,a,base) ?? continue
+        out.push_str("\u{1b}7\u{1b}[${a.row+1};${a.col+1}H")
+        let ok = true
+        match mode {
+            .Kitty => {
+                g.counter = if g.counter == 0xffff_ffff { 1 } else { g.counter+1 }
+                kitty_upload(mut out,g.counter,img,a.cols,a.rows)
+                g.uploads.push(g.counter)
+            }
+            .Sixel => sixel_upload(mut out,img,base)
+            .Iterm => ok = iterm_upload(mut out,img,a.cols,a.rows)
+            .Blocks => ()
+        }
+        out.push_str("\u{1b}8")
+        if !ok {
+            clear_uploads(mut g, mut grid, mut out)
+            g.mode = .Blocks
+            g.enabled = false
+            return true
+        }
+        g.placements.push(a)
+    }
+    false
+}

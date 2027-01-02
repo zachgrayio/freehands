@@ -1,0 +1,751 @@
+/// ui/chat/feed/fold. A single log of logical rows backs classic Chat and
+/// notebook view. Screen coordinates are ephemeral; tool IDs never are.
+namespace freehands
+
+priv enum FeedRow { Help, Worked { duration: str }, Command { text: str }, Resume { caption: str }, Notice { text: str }, Answer { text: str, body: Body, starts: Vec<u64> }, Patch { index: u64 }, Text { text: str, body: Body }, Prompt { text: str, body: Body }, Tasks { index: u64 }, Call { index: u64 } }
+priv struct TaskGroup { priv count: u64 = 0, priv open: bool = true }
+priv struct FeedCell {
+    priv started: Option<u64> = .None
+    priv source_style: Option<CodeLayout> = .None
+    priv finished: bool = false
+    priv resources: Option<ProcessReport> = .None
+    priv processes: bool = false
+    priv group: Option<u64>
+    priv mode: str
+    priv title: str
+    priv label: str
+    priv description: str = ""
+    priv code: str
+    priv body: str = ""
+    priv source_tail: Option<PackedOutput> = .None
+    priv packed: Option<PackedOutput> = .None
+    priv status: str = ""
+    priv failed: bool = false
+    priv isolated: bool = false
+    priv number: Option<u64> = .None
+    priv table: Option<Table> = .None
+    priv grid: GridPage = GridPage {}
+    priv ordered: Vec<Vec<Option<str>>> = []
+    priv expanded: bool
+    priv classic: bool
+    priv source_all: bool = false
+    priv result_all: bool = false
+}
+priv enum Disclosure { Processes, Grid(GridHit), Patch, DiffButton { length: u64, collapse: bool }, Restore { file: u64, col: u64, length: u64 }, File { file: u64 }, FileButton { file: u64, length: u64 }, Tasks, Cell, Classic, Source, Result }
+priv struct FeedHit { priv row: u64, priv index: u64, priv action: Disclosure }
+priv struct ChatFeed {
+    priv compressor: lz4.CompressScratch = lz4.CompressScratch.new()
+    priv stream: MarkdownStream = MarkdownStream {}
+    priv reflow: bool = true
+    priv cache: FeedCache = FeedCache {}
+    priv gallery: Gallery = Gallery {}
+    priv diffs: Vec<FeedDiff> = []
+    priv preview: Option<(u64, u64)> = .None
+    priv patches: PatchWindow = PatchWindow {}
+    priv reveal_patch: Option<(u64,u64)> = .None
+    priv styles: Vec<StyledRow> = []
+    priv project: ProjectLinks = ProjectLinks {}
+    priv dirty_messages: Vec<u64> = []
+    priv description: str = ""
+    priv selected: Option<u64> = .None
+    priv highlight: Option<(u64, u64)> = .None
+    priv reveal_copy: bool = false
+    priv search: Option<FeedSearch> = .None
+    priv lines: Vec<FeedRow> = []
+    priv cells: Vec<FeedCell> = []
+    priv running: Vec<(str, u64)> = []
+    priv groups: Vec<TaskGroup> = []
+    priv active: Option<u64> = .None
+    priv hits: Vec<FeedHit> = []
+    priv scroll: u64 = 0
+    priv visible: u64 = 0
+    priv first: u64 = 0
+    priv reveal: Option<u64> = .None
+    priv reveal_offset: u64 = 0
+    priv reveal_end: u64 = 0
+    priv jump: Option<u64> = .None
+    priv prompts: Vec<u64> = []
+    priv calls: Vec<u64> = []
+    priv turns: Vec<u64> = []
+}
+
+/// A final sampler notification can be dropped when the UI channel fills.
+/// Never leave the last live PID painted as running after the tool exits.
+priv fn freeze_cell(mut c: FeedCell) {
+    c.started = .None
+    c.finished = true
+    if c.resources.take() is .Some(report) {
+        for i in 0..report.members.len() { report.members[i].running = false }
+        c.resources = .Some(move report)
+    }
+}
+
+priv fn feed_finish(mut f: ChatFeed) {
+    clear_preview(mut f)
+    if f.active is .Some(_) || !f.running.is_empty() { f.reflow = true }
+    if f.active.take() is .Some(group) { f.groups[group].open = false }
+    for (_, i) in f.running { freeze_cell(mut f.cells[i]); f.cells[i].status = "Interrupted" }
+    f.running.clear()
+}
+
+priv fn feed_prompt(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.description = ""
+    f.dirty_messages.push(f.lines.len())
+    f.prompts.push(f.lines.len())
+    f.lines.push(.Prompt { text: text.clone(), body: Body {} })
+}
+
+priv fn feed_push(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.dirty_messages.push(f.lines.len())
+    f.lines.push(.Text { text: text.clone(), body: Body {} })
+}
+
+priv fn feed_answer(mut f: ChatFeed, text: str) {
+    feed_finish(mut f)
+    f.dirty_messages.push(f.lines.len())
+    f.lines.push(.Answer { text: text.clone(), body: Body {}, starts: [] })
+}
+
+/// chat/feed/mod.rs::delta. A partial table or fence must not churn the
+/// viewport or become an interactive image. Keep one raw answer for copy
+/// and search; each complete block starts a new rail in its display.
+priv struct MarkdownStream {
+    priv partial: str = ""
+    priv block: str = ""
+    priv fence: u64 = 0
+    priv marker: u8 = 0
+    priv active: bool = false
+}
+
+priv fn flush_stream(mut f: ChatFeed) {
+    let block = std.mem.replace(mut f.stream.block, "")
+    if !f.stream.active {
+        if block.trim_view().is_empty() { return }
+        feed_answer(mut f,terminal.sanitize(block))
+        f.stream.active = true
+    } else { feed_append(mut f, terminal.sanitize(block), !block.trim_view().is_empty()) }
+}
+
+priv fn end_stream(mut f: ChatFeed) {
+    let rest = std.mem.replace(mut f.stream.partial, "")
+    f.stream.block.push(rest)
+    if !f.stream.block.is_empty() { flush_stream(mut f) }
+    // One final whole-document parse resolves forward link definitions,
+    // loose lists and other constructs that can cross block boundaries.
+    if f.stream.active && !f.lines.is_empty() {
+        let i = f.lines.len()-1
+        if f.lines[i] is .Answer { .. } {
+            if f.dirty_messages.is_empty() || f.dirty_messages[f.dirty_messages.len()-1] != i { f.dirty_messages.push(i) }
+        }
+    }
+    f.stream = MarkdownStream {}
+}
+
+priv fn feed_delta(mut f: ChatFeed, delta: str) {
+    let start = 0u64
+    for i in 0..delta.len() {
+        if delta.byte(i) != 10 { continue }
+        f.stream.partial.push(delta[start..i+1])
+        start = i+1
+        let line = std.mem.replace(mut f.stream.partial, "")
+        f.stream.block.push(line)
+        let text = line.trim_view()
+        if f.stream.fence > 0 {
+            if text.len() < f.stream.fence { continue }
+            let count = 0u64
+            while count < text.len() && text.byte(count) == f.stream.marker { count += 1 }
+            if count != text.len() { continue }
+            f.stream.fence = 0
+            flush_stream(mut f)
+        } else if text.is_empty() { flush_stream(mut f) }
+        else if text.starts_with("~~~") || text.starts_with("```") {
+            f.stream.marker = text.byte(0)
+            while f.stream.fence < text.len() && text.byte(f.stream.fence) == f.stream.marker { f.stream.fence += 1 }
+        }
+    }
+    if start < delta.len() { f.stream.partial.push(delta[start..delta.len()]) }
+}
+
+priv fn feed_append(mut f: ChatFeed, delta: str, section: bool = false) {
+    let last = f.lines.pop() ?? return
+    match move last {
+        .Answer { text, starts, body } => {
+            if !section && !delta.trim_view().is_empty() { body = Body {} }
+            if section { starts.push(text.len()) }
+            text.push(delta)
+            if f.dirty_messages.is_empty() || f.dirty_messages[f.dirty_messages.len()-1] != f.lines.len() { f.dirty_messages.push(f.lines.len()) }
+            f.lines.push(.Answer { text, body, starts })
+        }
+        other => f.lines.push(other)
+    }
+}
+
+priv fn feed_label(title: str) -> str {
+    let end = title.rfind(" · exit ") ?? title.len()
+    single(title[0..end].clone())
+}
+
+priv fn feed_start(mut f: ChatFeed, id: str, mode: str, title: str, code: str, started: Option<u64> = .None) {
+    f.reflow = true
+    let description = feed_label(title)
+    // The short journal fallback is not a description: never expose it in
+    // window titles. Retain only the compact form for tab activity.
+    let fallback = !code.is_empty() && single(tool_title(code)) == description
+    f.description = if fallback { "" } else { tool_title(description) }
+    let user = description == "User REPL"
+    if user { feed_finish(mut f) }
+    else {
+        if f.active is .None {
+            let index = f.groups.len()
+            f.lines.push(.Tasks { index })
+            f.groups.push(TaskGroup {})
+            f.active = .Some(index)
+        }
+        if f.active is .Some(group) { f.groups[group].count += 1 }
+    }
+    let source = terminal.sanitize(code.replace("\t", "    "))
+    if source.ends_with("\n") { source = source[0..source.len()-1].clone() }
+    if source.is_empty() { source = "Details" }
+    let index = f.cells.len()
+    f.calls.push(f.lines.len())
+    f.lines.push(.Call { index })
+    f.cells.push(FeedCell { started, group: f.active, mode: single(mode), title: single(title),
+        description: f.description.clone(), label: if user { "You" } else { description }, code: source, expanded: user, classic: user })
+    f.running.push((id.clone(), index))
+}
+
+/// Only remove a final runner marker. Reset and cancellation diagnostics
+/// are meaningful results. Never modify the journal or the worker response.
+priv fn cell_body(text: str) -> (str, bool) {
+    if text.ends_with("]") && (try text.rfind("\n[")).ok() is .Some(start) &&
+        (try text.rfind(" ")).ok() is .Some(space) && space > start + 2 {
+        let _: i32 = std.num.parse_i32(text[space+1..text.len()-1]) ?? return (terminal.sanitize(text), false)
+        let action = text[start+2..space]
+        match action {
+            "new notebook" | "cell" | "eval" | "inspect" => return (terminal.sanitize(text[0..start].clone()), action == "inspect")
+            _ => ()
+        }
+    }
+    (terminal.sanitize(text), false)
+}
+
+/// Cold tool output dominates long journals. Pack only the sanitized display
+/// copy, never the worker result, transcript or journal. Reuse the hash table;
+/// compress_block() would reserve the whole source length for every result.
+priv struct PackedOutput { priv size: u64, priv data: Vec<u8> }
+
+priv fn compact_text(text: str, mut scratch: lz4.CompressScratch) -> Option<PackedOutput> {
+    let size = text.len()
+    if size < 1024 { return .None }
+    let data: Vec<u8> = []
+    let n = lz4.compress_block_into(text, mut scratch, mut data) ?? return .None
+    if n > size - size/8 { return .None }
+    .Some(PackedOutput { size, data })
+}
+
+priv fn pack_output(mut cell: FeedCell, mut scratch: lz4.CompressScratch) {
+    if cell.expanded || cell.classic { return }
+    cell.source_style = .None
+    // Classic chat needs the first line even when collapsed. Keep the
+    // newline so its ellipsis doesn't require decompressing the rest.
+    if cell.code.len() >= 1024 && cell.source_tail is .None && (try cell.code.find("\n")).ok() is .Some(end) {
+        let tail = compact_text(cell.code[end+1..cell.code.len()], mut scratch)
+        if tail is .Some(_) {
+            cell.source_tail = move tail
+            cell.code = cell.code[0..end+1].clone()
+        }
+    }
+    if cell.body.len() >= 1024 {
+        cell.packed = compact_text(cell.body, mut scratch)
+        if cell.packed is .Some(_) { cell.body = "" }
+    }
+}
+
+priv fn expand_text(packed: PackedOutput) -> str {
+    let bytes = lz4.decompress_block(packed.data.view_of(), packed.size) ?? return "Output unavailable"
+    std.text.from_utf8(bytes) ?? "Output unavailable"
+}
+
+/// Expand once on disclosure, not per frame. No I/O or dependence on a
+/// journal file that might have changed since this cell was displayed.
+priv fn unpack_output(mut cell: FeedCell) {
+    if cell.packed.take() is .Some(packed) {
+        cell.body = expand_text(packed)
+    }
+}
+
+priv fn feed_complete(mut f: ChatFeed, id: str, summary: str, output: str, done: Option<Completed>) {
+    for j in 0..f.running.len() {
+        let (key, index) = f.running[j]
+        if key != id { continue }
+        clear_preview(mut f)
+        f.reflow = true
+        let _ = (try f.running.swap_remove(j)).ok()
+        let (body, isolated) = cell_body(output)
+        f.cells[index].body = body.trim_end()
+        pack_output(mut f.cells[index], mut f.compressor)
+        freeze_cell(mut f.cells[index])
+        f.cells[index].isolated = isolated
+        f.cells[index].title = single(summary)
+        if f.cells[index].group is .Some(_) { f.cells[index].label = feed_label(summary) }
+        if (try summary.rfind(" · exit ")).ok() is .Some(pos) {
+            let suffix = summary[pos+" · exit ".len()..summary.len()]
+            if (try suffix.find(" · ")).ok() is .Some(end) {
+                f.cells[index].failed = suffix[0..end] != "0"
+                f.cells[index].status = single(suffix[end+" · ".len()..suffix.len()].clone())
+            }
+        }
+        if done is .Some(result) && result.status == 0 {
+            if !isolated && result.depth != .Some(0) { f.cells[index].number = result.depth }
+            f.cells[index].table = result.table.clone()
+        }
+        return
+    }
+}
+
+priv fn cell_row(row: u64, owner: u64, prefix: str = "  │  ") -> StyledRow {
+    StyledRow { row, owner, spans: [InkRange { end: prefix.len(), ink: Ink { gutter: true } }] }
+}
+
+priv fn cell_plain(mut rows: Vec<str>, mut styles: Vec<StyledRow>, owner: u64, text: str, tone: syntax.Tone) {
+    let style = cell_row(rows.len(), owner)
+    style.spans.push(InkRange { end: text.len(), ink: Ink { tone } })
+    styles.push(move style)
+    rows.push(text.clone())
+}
+
+/// Wrap at most the visible preview. Lex the original source once, then
+/// intersect byte ranges with each wrapped row. Output is never Markdown.
+priv fn cell_preview(c: FeedCell, width: u64, index: u64, source: bool, mut rows: Vec<str>, mut hits: Vec<FeedHit>, mut styles: Vec<StyledRow>, owner: u64, arrow: bool = false) {
+    let text = if source { c.code } else { c.body }
+    if text.is_empty() { return }
+    let all = if source { c.source_all } else { c.result_all }
+    let at = 0u64
+    let count = 0u64
+    let run = 0u64
+    while at <= text.len() {
+        count += 1
+        if count > 8 && !all { break }
+        let line = ui.tokens.next_wrapped_line(text, width, mut at)
+        let prefix = if arrow && count == 1 { "  │  ▾ " } else { "  │  " }
+        let style = cell_row(rows.len(),owner,prefix)
+        let pos = line.start
+        if source && c.source_style is .Some(layout) {
+            while run < layout.runs.len() && layout.runs[run].end <= pos { run += 1 }
+            while pos < line.end && run < layout.runs.len() {
+                let token = layout.runs[run]
+                pos = std.num.min(line.end,token.end)
+                style.spans.push(InkRange { end: prefix.len()+pos-line.start, ink: Ink { tone: token.tone } })
+                if pos == token.end { run += 1 }
+            }
+        }
+        if pos < line.end {
+            let tone: syntax.Tone = if source { .Property } else if c.failed { .Deletion } else { .Comment }
+            style.spans.push(InkRange { end: prefix.len()+line.end-line.start, ink: Ink { tone } })
+        }
+        styles.push(move style)
+        rows.push("$prefix${text[line.start..line.end]}")
+    }
+    if count > 8 {
+        hits.push(FeedHit { row: rows.len(), index, action: if source { .Source } else { .Result } })
+        let kind = if source { "code" } else { "output" }
+        cell_plain(mut rows,mut styles,owner,if all { "  │  ▴ Less $kind" } else { "  │  ▸ Show all $kind" },.Type)
+    }
+}
+
+/// The process inspector rounds up; compact notebook meters round to
+/// nearest and reserve one lit cell for any non-zero usage. Both retain
+/// the numeric value even when it exceeds the scale (multi-core jobs).
+priv fn gauge(mut out: Body, value: f64, cells: u64, ink: Ink, compact: bool) {
+    let scaled = cells.to_f64() * std.num.clamp(value,0.0,100.0)/100.0
+    let used = if compact && value > 0.0 { std.num.max(1u64,std.f64.round(scaled).to_u64()) }
+        else { std.f64.ceil(scaled).to_u64() }
+    ink_text(mut out,"━".repeat(used),ink)
+    ink_text(mut out,"━".repeat(cells-used),Ink { gutter: true, frozen: ink.frozen })
+}
+
+priv fn cell_meter(mut out: Body, label: str, value: Option<f64>, bars: bool, frozen: bool) {
+    let color: syntax.Tone = if frozen || value is .None { .Comment } else if label == "CPU" { .Number } else { .Addition }
+    let ink = Ink { tone: color, frozen: frozen && value is .Some(_) }
+    ink_text(mut out,"$label ",ink)
+    if bars {
+        gauge(mut out,value ?? 0.0,5,ink,true)
+        ink_text(mut out," ")
+    }
+    ink_text(mut out,"${process_number(utilization(value),5)}  ",ink)
+}
+
+/// Saved command titles can end at 120 characters. The first source line
+/// is resident even on a packed cell. Fit before scanning it or appending
+/// a suffix, so a spinner tick never clones an entire script.
+priv fn cell_caption(c: FeedCell, width: u64, reserved: u64) -> str {
+    let label = if !c.description.is_empty() {
+        if !c.isolated { return tui.kit.status_label(c.label, width, reserved) }
+        ui.tokens.fit(c.label, width, .Right)
+    } else if c.expanded { "" }
+    else {
+        let first = ui.tokens.fit(c.code, width, .Right)
+        if (try first.find("\n")).ok() is .Some(end) { "${first[0..end]}…" } else { first }
+    }
+    if c.isolated { label.push(" · isolated") }
+    tui.kit.status_label(label, width, reserved)
+}
+
+/// Reserve the prefix, a useful preview and the elapsed column before
+/// choosing between bars, numeric samples and a status-only cell.
+priv fn cell_header(c: FeedCell, mark: str, width: u64, now: u64 = 0, screen: bool = false) -> Body {
+    let line = Body {}
+    let muted = Ink { tone: .Comment }
+    ink_text(mut line," $mark ",muted)
+    ink_text(mut line,c.mode,Ink { tone: .Keyword })
+    // Stateless workers have no prompt number. Don't pad an empty slot.
+    if c.number is .Some(n) { ink_text(mut line," [$n]",Ink { tone: .Type }) }
+    let status = c.status.clone()
+    if c.started is .Some(start) {
+        let elapsed = now.saturating_sub(start)
+        ink_text(mut line," ${spinner(elapsed,screen)}",Ink { tone: .Type })
+        status = process_elapsed(elapsed.to_f64()/1_000_000_000.0)
+    }
+    ink_text(mut line,"  ",muted)
+    let prefix = std.text.str_width(line.text)
+    if prefix > width {
+        let short = Body {}
+        ink_text(mut short, ui.tokens.fit(line.text,width,.Right), muted)
+        return short
+    }
+    let remaining = width - prefix
+    let end = Body {}
+    let time = process_number(status,7)
+    // Keep the original breakpoints. Spend the saved padding on the
+    // description, not wider meters that truncate it again.
+    let budget = std.num.max(prefix, std.text.str_width(c.mode)+12)
+    let room = width.saturating_sub(budget+time.len()+if c.description.is_empty() { 3u64 } else { 14u64 })
+    if room >= 22 && c.resources is .Some(r) && (r.cpu is .Some(_) || r.ram is .Some(_)) {
+        cell_meter(mut end,"CPU",r.cpu,room >= 34,c.finished)
+        cell_meter(mut end,"RAM",r.ram,room >= 34,c.finished)
+    }
+    if !status.is_empty() || !end.text.is_empty() {
+        ink_text(mut end,time,if c.failed { Ink { tone: .Deletion } } else { muted })
+    }
+    let length = std.text.str_width(end.text)
+    let show = length > 0 && length+2 <= remaining
+    ink_text(mut line,cell_caption(c,remaining,if show { length } else { 0u64 }),muted)
+    if show {
+        let offset = 0u64
+        for span in end.spans { ink_text(mut line,end.text[offset..span.end],span.ink); offset = span.end }
+    }
+    line
+}
+
+/// Spinner and elapsed time are paint-only. Reuse the cached row height,
+/// lexical runs and hit rectangles even with multiple simultaneous calls.
+priv fn live_headers(mut f: ChatFeed, width: u64, first: u64, last: u64, now: u64, screen: bool, mut rows: Vec<str>) {
+    if f.running.is_empty() { return }
+    for h in f.hits {
+        if h.row >= last { break }
+        if h.row < first || !(h.action is .Cell) { continue }
+        let c = f.cells[h.index]
+        if c.started is .None { continue }
+        let i = visible_style(f.styles,h.row)
+        if i >= f.styles.len() || f.styles[i].row != h.row { continue }
+        let head = cell_header(c,if c.expanded { "▾" } else { "▸" },width,now,screen)
+        rows[h.row] = head.text
+        f.styles[i].spans = head.spans
+    }
+}
+
+priv fn cell_lines(mut c: FeedCell, index: u64, notebook: bool, width: u64, mut rows: Vec<str>, mut hits: Vec<FeedHit>, mut styles: Vec<StyledRow>, owner: u64) {
+    let open = if notebook { c.expanded } else { c.classic }
+    let mark = if open { "▾" } else { "▸" }
+    hits.push(FeedHit { row: rows.len(), index, action: if notebook { .Cell } else { .Classic } })
+    if notebook {
+        let head = cell_header(c,mark,width)
+        styles.push(StyledRow { row: rows.len(), owner, cell_header: true, spans: head.spans })
+        rows.push(head.text)
+    } else {
+        let end = c.code.find("\n") ?? c.code.len()
+        let more = if end < c.code.len() { "…" } else { "" }
+        cell_plain(mut rows,mut styles,owner,"  │  ${c.title}",.Comment)
+        hits[hits.len()-1].row = rows.len()
+        if !open { cell_plain(mut rows,mut styles,owner,"  │  $mark ${c.code[0..end]}$more",.Property); return }
+    }
+    if !open { return }
+    let inner = std.num.max(1u64, width.saturating_sub(5))
+    if c.source_tail.take() is .Some(tail) { c.code.push(expand_text(tail)) }
+    if c.source_style is .None {
+        let layout = CodeLayout {}
+        syntax_runs(mut layout,c.code,c.mode)
+        c.source_style = .Some(move layout)
+    }
+    cell_preview(c, inner, index, true, mut rows, mut hits, mut styles, owner, !notebook)
+    if notebook && width >= 17 && c.table is .Some(table) {
+        let controls: Vec<GridHit> = []
+        let ordered = if c.ordered.is_empty() { table.rows.view_of() } else { c.ordered.view_of() }
+        let first = std.num.min(c.grid.row, ordered.len())
+        grid_lines(table, c.grid, ordered[first..ordered.len()], inner, index, true, mut rows, mut controls)
+        for h in move controls { hits.push(FeedHit { row: h.line, index, action: .Grid(move h) }) }
+    }
+    else {
+        unpack_output(mut c)
+        if !notebook && !c.body.is_empty() { cell_plain(mut rows,mut styles,owner,"  │  Output",.Comment) }
+        cell_preview(c, inner, index, false, mut rows, mut hits, mut styles, owner)
+    }
+    if c.resources is .Some(report) && !report.members.is_empty() {
+        hits.push(FeedHit { row: rows.len(), index, action: .Processes })
+        draw_members(report, c.processes, width, mut rows, mut styles, owner)
+    }
+    if notebook { rows.push("") }
+}
+
+/// A batch of streamed deltas gets one parse per rendered frame. Resizing,
+/// repainting and changing the theme do not invalidate parsed answers.
+/// Dirty indices are unique and ordered. Keep the unvisited prefix for
+/// scrolling or explicit full-text search; do not parse it while typing.
+priv fn dirty_from(indices: Vec<u64>, start: u64) -> u64 {
+    let hi = indices.len()
+    if hi == 0 || indices[hi-1] < start { return hi }
+    let lo = 0u64
+    while lo < hi {
+        let mid = lo + (hi-lo)/2
+        if indices[mid] < start { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn prepare_messages(mut f: ChatFeed, from: u64 = 0) {
+    let first = dirty_from(f.dirty_messages,from)
+    for i in first..f.dirty_messages.len() {
+        prepare_message(mut f,f.dirty_messages[i])
+    }
+    f.dirty_messages.truncate(first)
+}
+
+priv fn prepare_message(mut f: ChatFeed, index: u64) {
+    let old = std.mem.replace(mut f.lines[index], .Help)
+    f.lines[index] = match move old {
+        .Answer { text, starts, body } => {
+            let first = 0u64
+            if f.stream.active && index+1 == f.lines.len() && body.parsed > 0 && body.parsed < text.len() {
+                first = body.media.len()
+                for j in dirty_from(starts,body.parsed)..starts.len() {
+                    let end = if j+1 < starts.len() { starts[j+1] } else { text.len() }
+                    let part = markdown_body(text[starts[j]..end])
+                    mark_files(mut part,f.project)
+                    append_block(mut body,move part)
+                }
+            } else {
+                body = markdown_body(text,starts)
+                mark_files(mut body, f.project)
+            }
+            body.parsed = text.len()
+            bind_media(mut f.gallery, mut body, index,first)
+            .Answer { text, body, starts }
+        }
+        .Prompt { text, .. } => .Prompt { text, body: literal_body(text, f.project) }
+        .Text { text, .. } => .Text { text, body: literal_body(text, f.project) }
+        other => move other
+    }
+}
+
+priv fn feed_layout(mut f: ChatFeed, notebook: bool, width: u64, mut rows: Vec<str>) {
+    reset_flow(mut f)
+    append_layout(mut f, notebook, width, 0, mut rows)
+    let n = rows.len()
+    show_patch_rows(mut f,width,0,n,mut rows)
+}
+
+priv fn reset_flow(mut f: ChatFeed) {
+    f.patches = PatchWindow {}
+    f.styles.clear()
+    f.gallery.areas.clear()
+    f.hits.clear()
+    f.turns.clear()
+    f.highlight = .None
+}
+
+priv fn append_layout(mut f: ChatFeed, notebook: bool, width: u64, from: u64, mut rows: Vec<str>) {
+    prepare_messages(mut f,from)
+    layout_range(mut f, notebook, width, from, f.lines.len(), mut rows)
+}
+
+priv fn layout_range(mut f: ChatFeed, notebook: bool, width: u64, from: u64, until: u64, mut rows: Vec<str>) {
+    f.cache.measured += until-from
+    for i in from..until {
+        if i+1 == f.lines.len() { f.cache.tail = rows.len() }
+        let start_row = rows.len()
+        let line = f.lines[i]
+        match line {
+            .Patch { index } => diff_lines(f.diffs[index], index, width, mut rows, mut f.hits, mut f.styles,mut f.patches)
+            .Command { text } => {
+                if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
+                let label = " ▸ ${single(text)}"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,prompt: true,spans: [
+                    InkRange { end: " ▸ ".len, ink: Ink { tone: .Info } },
+                    InkRange { end: label.len(), ink: Ink {} },
+                ] })
+                rows.push(label)
+                rows.push("")
+            }
+            .Help => wrap_body(command_sheet(width),width,mut rows,mut f.styles,"",i)
+            .Resume { caption } => {
+                let label = "── • Resumed · $caption "
+                rows.push("")
+                rows.push("$label${"─".repeat(width.saturating_sub(std.text.str_width(label)))}")
+                rows.push("")
+            }
+            .Worked { duration } => {
+                rows.push(" │")
+                let label = " ╰─ ✓ Worked for $duration"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,spans: [
+                    InkRange { end: " ╰─ ".len,ink: Ink { gutter: true } },
+                    InkRange { end: label.len(),ink: Ink { tone: .Addition } },
+                ] })
+                rows.push(label)
+            }
+            .Notice { text } => {
+                let at = rows.len()
+                chat_tail(text, std.num.max(1u64, width.saturating_sub(2)), mut rows)
+                for j in at..rows.len() { rows[j] = "  ${rows[j]}" }
+            }
+            .Prompt { body, .. } => {
+                if !rows.is_empty() && !rows[rows.len()-1].is_empty() { rows.push("") }
+                f.turns.push(rows.len())
+                message_rows(mut f, body, width, i, false, "", mut rows)
+            }
+            .Text { body, .. } => {
+                if body.links.is_empty() { chat_tail(body.text, width, mut rows) }
+                else { wrap_body(body, width, mut rows, mut f.styles, "", i) }
+            }
+            .Answer { body, .. } => message_rows(mut f, body, width, i, true, "", mut rows)
+            .Tasks { index } => {
+                if notebook { continue }
+                let g = f.groups[index]
+                let mark = if g.open { "▾" } else { "▸" }
+                f.hits.push(FeedHit { row: rows.len(), index, action: .Tasks })
+                let edge = if width >= 12 { " │  " } else { " " }
+                let label = "$edge$mark Tasks (${g.count})"
+                f.styles.push(StyledRow { row: rows.len(),owner: i,spans: [
+                    InkRange { end: edge.len(),ink: Ink { gutter: true } },
+                    InkRange { end: label.len(),ink: Ink { tone: .Keyword } },
+                ] })
+                rows.push(label)
+            }
+            .Call { index } => {
+                if !notebook && f.cells[index].group is .Some(i) && !f.groups[i].open { continue }
+                cell_lines(mut f.cells[index], index, notebook, width, mut rows, mut f.hits, mut f.styles, i)
+                if f.preview is .Some((cell, slot)) && cell == index {
+                    diff_lines(f.diffs[slot],slot,width,mut rows,mut f.hits,mut f.styles,mut f.patches)
+                }
+                if f.reveal == .Some(index) { f.reveal_end = rows.len() }
+            }
+        }
+        if f.selected == .Some(i) { f.highlight = .Some((start_row, rows.len())) }
+    }
+}
+
+priv fn feed_viewport(mut f: ChatFeed, total: u64, page: u64) -> (u64, u64) {
+    let tail = total.saturating_sub(page)
+    if f.cache.pinned {
+        let first = std.num.min(f.cache.cut,tail)
+        f.scroll = PINNED_SCROLL
+        f.reveal_patch = .None
+        f.first = first
+        f.visible = std.num.min(total,page)
+        f.reveal = .None
+        f.reveal_offset = 0
+        f.reveal_end = 0
+        f.reveal_copy = false
+        return (first,first+f.visible)
+    }
+    if f.jump.take() is .Some(n) && n > 0 && n <= f.turns.len() { f.scroll = tail.saturating_sub(f.turns[n-1]) }
+    if f.reveal_patch.take() is .Some((index,file)) {
+        for hit in f.hits {
+            if hit.index != index || !(hit.action is .File { file: k }) || file != k { continue }
+            // Keep the disclosure visible even when a long patch pushes
+            // the rest of the turn below the viewport.
+            f.scroll = std.num.max(f.scroll,tail.saturating_sub(hit.row))
+            break
+        }
+    }
+    if f.reveal.take() is .Some(index) {
+        for hit in f.hits {
+            if hit.index != index || !(hit.action is .Cell) { continue }
+            // Keep the old top if the whole disclosure fits. Otherwise show
+            // its bottom, but never scroll the clicked anchor out of view.
+            let last = std.num.max(hit.row+1,f.reveal_end)
+            let anchor = std.num.min(last-1,hit.row+f.reveal_offset)
+            let old = f.first
+            f.scroll = tail.saturating_sub(std.num.min(anchor,std.num.max(old,last.saturating_sub(page))))
+            break
+        }
+        f.reveal_offset = 0
+        f.reveal_end = 0
+    }
+    if f.reveal_copy && f.highlight is .Some((first, last)) {
+        f.reveal_copy = false
+        let top = tail.saturating_sub(f.scroll)
+        if first < top || last > top + page { f.scroll = tail.saturating_sub(first) }
+    }
+    f.scroll = std.num.min(tail, f.scroll)
+    f.visible = std.num.min(total, page)
+    f.first = tail - f.scroll
+    (f.first, total - f.scroll)
+}
+
+priv fn feed_input(mut f: ChatFeed, ev: terminal.Event) -> bool {
+    if ev is .Mouse { kind, button, row, col, .. } {
+        if kind == terminal.MOUSE_SCROLL_UP { f.scroll = f.scroll.saturating_add(3); return true }
+        if kind == terminal.MOUSE_SCROLL_DOWN { f.scroll = f.scroll.saturating_sub(3); return true }
+        if kind != terminal.MOUSE_PRESS || button != 0 { return false }
+        for hit in f.hits {
+            if hit.row != f.first + row.to_u64() { continue }
+            f.reflow = true
+            let i = hit.index
+            match hit.action {
+                .Grid(h) => {
+                    if col.to_u64() < h.left || col.to_u64() >= h.right { continue }
+                    let table = f.cells[i].table ?? continue
+                    let page = f.cells[i].grid
+                    if h.action is .Down && page.row + PAGE_ROWS >= table.rows.len() { continue }
+                    step_grid(mut page, table, h.action)
+                    if h.action is .Sort(_) {
+                        let ordered = table.rows.clone()
+                        sort_grid(mut ordered, table, page)
+                        f.cells[i].ordered = ordered
+                    }
+                    f.cells[i].grid = page
+                }
+                .Processes => {
+                    f.cells[i].processes = !f.cells[i].processes
+                    f.reveal = .Some(i)
+                    for h in f.hits { if h.index == i && h.action is .Cell { f.reveal_offset = hit.row.saturating_sub(h.row); break } }
+                }
+                .Restore { .. } => continue
+                .DiffButton { length,collapse } => {
+                    if col < 7 || col.to_u64() >= 7+length { continue }
+                    if collapse {
+                        for k in 0..f.diffs[i].files.len() { f.diffs[i].files[k].expanded = false }
+                    } else { f.diffs[i].expanded = !f.diffs[i].expanded }
+                }
+                .Patch => f.diffs[i].expanded = !f.diffs[i].expanded
+                .File { file } | .FileButton { file, .. } => {
+                    if hit.action is .FileButton { length, .. } && (col < 9 || col.to_u64() >= 9+length) { continue }
+                    f.diffs[i].files[file].expanded = !f.diffs[i].files[file].expanded
+                    if f.diffs[i].files[file].expanded { f.reveal_patch = .Some((i,file)) }
+                }
+                .Tasks => f.groups[i].open = !f.groups[i].open
+                .Cell | .Classic => {
+                    if hit.action is .Cell { f.cells[i].expanded = !f.cells[i].expanded; f.reveal = .Some(i) }
+                    else { f.cells[i].classic = !f.cells[i].classic }
+                    pack_output(mut f.cells[i], mut f.compressor)
+                }
+                .Source => { f.cells[i].source_all = !f.cells[i].source_all; f.reveal = .Some(i) }
+                .Result => { f.cells[i].result_all = !f.cells[i].result_all; f.reveal = .Some(i) }
+            }
+            return true
+        }
+    }
+    false
+}

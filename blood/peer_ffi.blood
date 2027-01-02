@@ -1,0 +1,17 @@
+/// Darwin uses a dedicated datagram wake channel, independent of Iceoryx2.
+namespace freehands.peer
+
+pub layer Iox = { iceoryx2.Native, Datagram }
+
+priv shareable extern service Datagram {
+    @target(os: "macos")
+    priv fn socket(domain: i32, kind: i32, proto: i32) -> i32 = "socket"
+    @target(os: "macos")
+    priv fn datagram(fd: i32, data: [u8], flags: i32, address: Address, len: u32) -> i64 = "sendto"
+    @target(os: "macos")
+    priv fn cloexec(raw: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    @target(os: "macos")
+    priv fn bind(raw: i32, address: Address, len: u32) -> i32 = "bind"
+    @target(os: "macos")
+    priv fn read_hint(raw: i32, mut data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+}

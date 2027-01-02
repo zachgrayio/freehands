@@ -1,0 +1,203 @@
+/// ui/settings/schema.rs. The embedded schema is the output of Rust's
+/// settings deserializers. Object keys (including paths with dots and slashes)
+/// are kept as separate components. Never round-trip through a partial config.
+namespace freehands
+
+priv struct SettingField {
+    priv path: Vec<str>
+    priv spec: std.json.Value
+    priv kind: str
+    priv description: str
+    priv required: bool
+    priv current: Option<std.json.Value>
+    priv choices: Vec<str> = []
+}
+
+priv struct FieldTree {
+    priv rows: Vec<SettingField> = []
+    priv tools: Vec<str> = []
+    priv pending: Vec<str> = []
+    priv bundled: Vec<str> = []
+    priv tabs: Vec<str> = []
+    priv selected: u64 = 0
+    priv top: u64 = 0
+    priv cursor: Option<u64> = .None
+    priv text: Option<tui.TextInputState> = .None
+    priv capacity: u64 = 0
+}
+
+priv fn field_type(spec: std.json.Value) -> str {
+    let ty = spec.get_view("type") ?? return "json"
+    ty.as_str() ?? (ty.at_view(0) ?? return "json").as_str() ?? "json"
+}
+
+priv fn field_choices(spec: std.json.Value) -> Vec<str> {
+    let options: Vec<str> = []
+    for key in ["enum", "oneOf"] {
+        let items = spec.get_view(key) ?? continue
+        let i = 0u64
+        while items.at_view(i) is .Some(value) {
+            if value.as_str() is .Some(s) { options.push(s) }
+            else if !field(value,"const").is_empty() { options.push(field(value,"const")) }
+            i += 1
+        }
+    }
+    options
+}
+
+priv fn collect_fields(mut form: FieldTree, path: Vec<str>, parent: std.json.Value, data: std.json.Value) {
+    let fixed = (try parent.get("properties")).ok()
+    let names = if fixed is .Some(props) { props } else { data }
+    if names is .Object { keys, .. } {
+        let required = std.json.decode<Vec<str>>(std.json.encode(parent.get("required") ?? .Null)) ?? []
+        for k in 0..keys.len() {
+            let key = keys[k]
+            let spec = if fixed is .Some(props) { props.get(key) ?? continue } else { parent.get("additionalProperties") ?? continue }
+            let current = (try data.get(key)).ok()
+            let location = path.clone()
+            location.push(key.clone())
+            let choices = field_choices(spec)
+            let kind = field_type(spec)
+            if path.is_empty() && key == "tool" { choices = ["auto"]; for id in form.tools { choices.push(id.clone()) } }
+            if path.is_empty() && key == "theme" { choices = theme_names() }
+            if kind == "boolean" { choices = ["true", "false"] }
+            if path.is_empty() && key == "auto_providers" { kind = "tabs"; choices = form.tools.clone() }
+            if kind == "object" && spec.get_view("properties") is .Some(_) { kind = "group" }
+            else if kind == "object" && spec.get_view("additionalProperties") is .Some(x) && x.is_object() { kind = "map" }
+            form.rows.push(SettingField { path: location.clone(), kind: kind.clone(), spec: spec.clone(), current: current.clone(),
+                description: field(spec,"description"), required: required.contains(key), choices })
+            if kind == "map" || kind == "group" { collect_fields(mut form, location, spec, current ?? .Null) }
+        }
+    }
+}
+
+priv fn rebuild_fields(mut form: FieldTree, data: std.json.Value) {
+    let schema = std.json.Value.parse(settings_template) ?? return
+    form.rows.clear()
+    collect_fields(mut form, [], schema, data)
+    form.selected = std.num.min(form.selected, form.rows.len().saturating_sub(1))
+    form.cursor = .None
+    form.text = .None
+    form.tabs = std.json.decode<Vec<str>>(std.json.encode(data.get("auto_providers") ?? .Null)) ?? form.bundled.clone()
+}
+
+priv fn put_field(data: std.json.Value, path: Vec<str>, at: u64, value: Option<std.json.Value>) -> std.json.Value {
+    let key = path[at]
+    if at+1 == path.len() { return replace_key(data,key,value) }
+    let nested = put_field(data.get(key) ?? .Null,path,at+1,value)
+    if nested is .Object { keys, .. } && keys.len() == 0 { return replace_key(data,key,.None) }
+    replace_key(data,key,.Some(nested))
+}
+
+priv fn edit_field(mut p: Preferences, value: Option<std.json.Value>) {
+    let data = std.json.Value.parse(p.json.text()) ?? { p.message = "Invalid JSON"; return }
+    let next = put_field(data,p.tree.rows[p.tree.selected].path,0,value)
+    p.json.set_text(std.json.encode_pretty(next))
+    p.message = ""
+    rebuild_fields(mut p.tree,next)
+}
+
+priv fn field_text(v: std.json.Value) -> str { v.as_str() ?? std.json.encode(v) }
+
+priv fn field_label(item: SettingField) -> str {
+    if item.kind == "map" { return "+ Add" }
+    if item.kind == "group" { return "" }
+    if item.kind == "tabs" {
+        let list = std.json.decode<Vec<str>>(std.json.encode(item.current ?? .Null)) ?? return "Bundled ▾"
+        return "${list.len()} enabled ▾"
+    }
+    let value = if item.current is .Some(v) { single(field_text(v)) }
+        else if item.spec.get_view("default") is .Some(v) && !v.is_null() { "${field_text(v)} (default)" }
+        else if item.required { "required" } else { "default" }
+    if item.choices.is_empty() { value } else { "$value ▾" }
+}
+
+priv fn begin_field(mut p: Preferences) {
+    let item = p.tree.rows[p.tree.selected]
+    if item.kind == "group" { p.tree.selected += 1; return }
+    if !item.choices.is_empty() {
+        let current = field_text(item.current ?? item.spec.get("default") ?? .Null)
+        p.tree.cursor = .Some(item.choices.index_of(current) ?? 0)
+    } else {
+        let editor = tui.TextInputState.single_line()
+        if item.current is .Some(v) && item.kind != "map" { editor.set_text(field_text(v)); editor.select_all() }
+        p.tree.text = .Some(move editor)
+    }
+}
+
+priv fn scalar_value(item: SettingField, text: str) -> Option<std.json.Value> {
+    if item.kind == "string" || item.kind == "json" && !item.choices.is_empty() { return .Some(.Str { value: text.clone() }) }
+    let v = std.json.Value.parse(text) ?? return .None
+    if item.kind == "integer" && v.as_u64() is .None { return .None }
+    if item.kind == "integer" || item.kind == "number" {
+        let n = v.as_f64() ?? return .None
+        for key in ["minimum", "maximum"] {
+            let bound = (item.spec.get_view(key) ?? continue).as_f64() ?? continue
+            if key == "minimum" && n < bound || key == "maximum" && n > bound { return .None }
+        }
+    }
+    .Some(v)
+}
+
+priv fn advance_field(mut p: Preferences, code: u32, mods: u8, kind: u8) {
+    let item = p.tree.rows[p.tree.selected]
+    p.message = ""
+    if code == terminal.KEY_ESCAPE {
+        p.tree.text = .None
+        p.tree.cursor = .None
+        if item.kind == "tabs" {
+            p.tree.tabs = std.json.decode<Vec<str>>(std.json.encode(item.current ?? .Null)) ?? p.tree.bundled.clone()
+        }
+        return
+    }
+    if p.tree.cursor is .Some(pos) {
+        let id = item.choices[pos]
+        if code == terminal.KEY_UP { p.tree.cursor = .Some(pos.saturating_sub(1)) }
+        if code == terminal.KEY_DOWN { p.tree.cursor = .Some(std.num.min(item.choices.len()-1,pos+1)) }
+        if item.kind == "tabs" {
+            if code == terminal.KEY_DELETE { edit_field(mut p,.None); return }
+            if code == 32 {
+                if (try p.tree.tabs.index_of(id)) is .Ok(i) {
+                    if p.tree.tabs.len() == 1 { p.message = "Keep at least one provider enabled"; return }
+                    let _ = try p.tree.tabs.remove(i)
+                }
+                else { p.tree.tabs.push(id.clone()) }
+            } else if code == terminal.KEY_ENTER {
+                if p.tree.tabs.is_empty() { p.message = "Enable at least one worker"; return }
+                if p.tree.tabs == p.tree.bundled && item.current is .None { p.tree.cursor = .None; return }
+                let list = std.json.Value.parse(std.json.encode(p.tree.tabs)) ?? return
+                edit_field(mut p,.Some(list))
+            }
+        } else if code == terminal.KEY_ENTER { edit_field(mut p,scalar_value(item,id)) }
+        return
+    }
+    if p.tree.text.take() is .Some(draft) {
+        let entry = draft
+        if code == terminal.KEY_ENTER {
+            let value = entry.text().trim()
+            if item.kind == "map" {
+                let obj = item.current ?? .Null
+                if value.is_empty() || obj.get_view(value) is .Some(_) { p.message = "Enter a new name" }
+                else {
+                    let next = if item.path[0] == "projects" { std.json.Value.Str { value: "untrusted" } } else { std.json.object().finish() }
+                    edit_field(mut p,.Some(replace_key(obj,value,.Some(next))))
+                    return
+                }
+            } else if scalar_value(item,value) is .Some(v) { edit_field(mut p,.Some(v)); return }
+            else { p.message = "Invalid ${item.kind}" }
+        } else {
+            let _ = entry.handle_editor_key(tui.KeyEvent { code, mods, kind },true)
+        }
+        p.tree.text = .Some(move entry)
+        return
+    }
+    let step = std.num.max(1u64, p.tree.capacity.saturating_sub(1))
+    if code == terminal.KEY_UP { p.tree.selected = p.tree.selected.saturating_sub(1) }
+    if code == terminal.KEY_DOWN { p.tree.selected = std.num.min(p.tree.rows.len()-1,p.tree.selected+1) }
+    if code == terminal.KEY_HOME { p.tree.selected = 0 }
+    if code == terminal.KEY_END { p.tree.selected = p.tree.rows.len()-1 }
+    if code == terminal.KEY_PAGE_UP { p.tree.selected = p.tree.selected.saturating_sub(step) }
+    if code == terminal.KEY_PAGE_DOWN { p.tree.selected = std.num.min(p.tree.rows.len()-1,p.tree.selected+step) }
+    if code == terminal.KEY_ENTER || code == 32 { begin_field(mut p) }
+    if code == terminal.KEY_DELETE && item.current is .Some(_) { edit_field(mut p,.None) }
+}

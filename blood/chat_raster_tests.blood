@@ -1,0 +1,124 @@
+namespace freehands
+
+priv fn red_image(w: u32, h: u32) -> image.Image {
+    let pixels = Vec.with_capacity_u8(w.to_u64()*h.to_u64()*4)
+    for _ in 0..w.to_u64()*h.to_u64() { pixels.push_bytes(b"\xff\x00\x00\xff") }
+    image.Image { w, h, pixels }
+}
+
+test "terminal: Kitty chunks end on base64 boundaries and use the caller's image ID" {
+    let img = red_image(31, 32)
+    let out = std.bytes.Bytes.new()
+    kitty_upload(mut out, 42, img, 4, 2)
+    let text = out.into_str()?
+    let parts = text.split("\u{1b}\\")
+    assert parts.len() == 3 && parts[2].is_empty()
+    assert parts[0].starts_with("\u{1b}_Ga=T,f=32,t=d,i=42,s=31,v=32,c=4,r=2,C=1,q=2,m=1;")
+    assert parts[1].starts_with("\u{1b}_Gq=2,m=0;")
+    let a = parts[0].split(";")[1]
+    let b = parts[1].split(";")[1]
+    assert a.len == 4096 && "$a$b" == std.enc.base64_str(img.pixels.view_of(), .Standard)
+}
+
+test "terminal: Sixel RLE and clipped last band; iTerm uses a bounded PNG" {
+    let img = red_image(16,7)
+    let out = std.bytes.Bytes.new()
+    sixel_upload(mut out, img, ui.tokens.PackedColor.default())
+    assert out.into_str()? == "\u{1b}P0;1;0q\"1;1;16;7$$#180;2;100;0;0!16~-$$#180!16@\u{1b}\\"
+    let file = std.bytes.Bytes.new()
+    assert iterm_upload(mut file, img, 2, 1)
+    let text = file.into_str()?
+    assert text.starts_with("\u{1b}]1337;File=inline=1;width=2;height=1;preserveAspectRatio=0:iVBORw0KGgo")
+    assert text.byte(text.len-1) == 7
+}
+
+priv fn raster_chat() -> Chat {
+    let s = Chat { width: 12, height: 5, cwd: "/", folder: Project { root: "/", trusted: .Some(true), git: false } }
+    let item = Thumbnail { id: 23, source: "small.png", vector: false, cols: 2, rows: 1, image: .Some(red_image(13,11)) }
+    s.feed.gallery = Gallery { gpu: true, visible_frame: true, items: [move item], top: 1, page: 3,
+        visible: [ImageArea { slot: 0, first: 0, last: 1 }] }
+    s
+}
+
+priv fn raster_grid(s: Chat) -> terminal.Grid {
+    let grid = terminal.new_grid(s.width,s.height)
+    let style = tui.to_term_style(ui.tokens.PackedColor.default(), appearance(s.theme,.Truecolor).base, 0)
+    let _ = terminal.put_str(mut grid,4,1,"  ",style)
+    grid
+}
+
+priv fn raster_draw(mut g: Graphics, s: Chat, mut grid: terminal.Grid, proto: terminal.ImageProtocol, closing: bool = false) -> str {
+    let out = std.bytes.Bytes.new()
+    let caps = terminal.Caps { color: .Truecolor, glyphs: .Octant, glyph_override: false, image_protocol: proto }
+    let _ = image_layer(mut g,s,mut grid,caps,terminal.InputForm { w: 10, h: 20 },mut out,closing)
+    out.into_str() ?? "invalid"
+}
+
+test "terminal_raster_does_not_expand_to_fill_spare_cells" {
+    let s = raster_chat()
+    let grid = raster_grid(s)
+    let regions = raster_regions(s,grid,appearance(s.theme,.Truecolor).base)
+    assert regions.len() == 1
+    let img = clip_gallery(s.feed.gallery,regions[0]) ?? fail Usage {}
+    assert img.w == 20 && img.h == 20
+    let bytes = img.pixels.view_of()
+    assert bytes[(10*20+12)*4+3] == 255 && bytes[(10*20+13)*4+3] == 0 && bytes[11*20*4+3] == 0
+}
+
+test "kitty_survives_modal_and_releases_data_on_scroll" {
+    let s = raster_chat()
+    let grid = raster_grid(s)
+    let g = Graphics { enabled: true, mode: .Kitty, counter: 93 }
+    let upload = raster_draw(mut g,s,mut grid,.Kitty)
+    assert upload.contains("i=94,s=20,v=20,c=2,r=1,")
+    assert raster_draw(mut g,s,mut grid,.Kitty).is_empty()
+    s.feed.gallery.visible_frame = false
+    assert raster_draw(mut g,s,mut grid,.Kitty).contains("d=i,i=94,")
+    s.feed.gallery.visible_frame = true
+    let restored = raster_draw(mut g,s,mut grid,.Kitty)
+    assert restored.contains("a=p,i=94,") && !restored.contains("a=T")
+    s.feed.gallery.visible.clear()
+    assert raster_draw(mut g,s,mut grid,.Kitty) == "\u{1b}_Ga=d,d=I,i=94,q=2\u{1b}\\"
+    assert raster_draw(mut g,s,mut grid,.Kitty,true).is_empty()
+}
+
+test "sixel_skips_unchanged_frames_but_repaints_after_occlusion_and_scroll" {
+    let s = raster_chat()
+    let grid = raster_grid(s)
+    let g = Graphics { enabled: true, mode: .Sixel }
+    assert raster_draw(mut g,s,mut grid,.Sixel).contains("\u{1b}P")
+    assert raster_draw(mut g,s,mut grid,.Sixel).is_empty()
+    let _ = terminal.put_str(mut grid,5,1,"dialog",terminal.default_style())
+    assert raster_draw(mut g,s,mut grid,.Sixel).is_empty()
+    assert g.placements.is_empty()
+    grid = raster_grid(s)
+    assert raster_draw(mut g,s,mut grid,.Sixel).contains("\u{1b}P")
+    s.feed.gallery.first = 2
+    s.feed.gallery.page = 1
+    s.feed.gallery.visible[0] = ImageArea { slot: 0, first: 0, last: 6 }
+    s.feed.gallery.items[0].image = .Some(red_image(13,120))
+    let next = raster_draw(mut g,s,mut grid,.Sixel)
+    assert next.contains("q\"1;1;20;20") && g.placements[0].cut == 40
+}
+
+test "terminal clipboard previews are independent of workspace image trust" {
+    let s = raster_chat()
+    let grid = raster_grid(s)
+    let base = appearance(s.theme,.Truecolor).base
+    // Put both galleries at a visible position so the trust filter alone
+    // decides whether workspace pixels are eligible for upload.
+    let png = image.png_encode(red_image(13,11))?
+    assert attach_photo(mut s,png.view_of()).is_empty()
+    s.photos[0].preview = s.feed.gallery.clone()
+    s.photos[0].preview.items[0].id = 42
+    let untrusted: Vec<Option<bool>> = [.Some(false), .None]
+    for trust in untrusted {
+        s.folder.trusted = trust
+        let areas = raster_regions(s,grid,base)
+        assert areas.len() == 1 && areas[0].photo == .Some(0) && areas[0].id == 42
+        let g = Graphics { enabled: true, mode: .Kitty }
+        assert raster_draw(mut g,s,mut grid,.Kitty).contains("a=T,")
+    }
+    s.images = false
+    assert raster_regions(s,grid,base).is_empty()
+}

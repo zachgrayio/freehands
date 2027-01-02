@@ -1,0 +1,118 @@
+namespace freehands
+
+priv const CALL: str = "{\"type\":\"function_call\",\"call_id\":\"read\"}"
+priv const RESULT: str = "{\"type\":\"function_call_output\",\"call_id\":\"read\",\"output\":\"data\"}"
+priv const BASE: str = "{\"items\":[{\"role\":\"user\"}]}"
+// Raw-byte digest of BASE in the reference pending.json byte-array format.
+priv const BASE_HASH: str = "[91,194,194,137,204,218,166,13,155,119,45,26,222,94,63,24,91,102,70,120,208,122,44,16,183,226,44,7,139,130,141,66]"
+
+priv fn pending_text(items: str = CALL, through: u64 = 1) -> str {
+    """
+    {"version":1,"base":$BASE_HASH,"items":[$items],"through":$through}
+    """
+}
+
+test "SELF admits array and envelope, never non-object items" {
+    assert document(b"[]")?.items.len() == 0
+    assert document(std.bytes.of_str(BASE).view_of())?.items.len() == 1
+    for invalid in ["{}", "null", "{\"items\":[1]}", "[{}] garbage", "{}{}"] {
+        assert (try document(std.bytes.of_str(invalid).view_of())).ok() is .None
+    }
+}
+
+test "repair consumes IDs once and appends interruptions in call order" {
+    let text = """
+        [$RESULT,$CALL,$CALL,$RESULT,$RESULT,{"type":"function_call"},
+        {"type":"function_call","call_id":"z"},{"type":"function_call","call_id":"a"}]
+        """
+    let doc = document(std.bytes.of_str(text).view_of())?
+    assert !paired(doc.items)
+    assert repair(mut doc.items) == 6
+    assert doc.items.len() == 6 && paired(doc.items)
+    assert field(doc.items[4], "call_id") == "z" && field(doc.items[5], "call_id") == "a"
+    assert field(doc.items[1], "output") == "data"
+    assert repair(mut doc.items) == 0
+}
+
+test "prefer valid live items except for private pending_tools; retain a divergent fallback" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/last_good.json", BASE)?
+        std.sys.write_text("/transcript.json", "[")?
+        assert load_history("/")?.items.len() == 1
+        std.sys.write_text("/transcript.json", "[]")?
+        let edited = load_history("/")?
+        assert edited.items.len() == 0 && edited.rollback is .Some(_)
+        std.sys.write_text("/last_good.json", "{\"pending_tools\":true,\"items\":[$CALL]}")?
+        let restored = load_history("/")?
+        assert restored.items.len() == 2 && restored.repaired == 1
+        assert std.sys.Fs.read_text("/transcript.json")? == "[]"
+    }
+}
+
+test "v1 crash before publishing results replays exactly once against matching raw bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/last_good.json", BASE)?
+        std.sys.write_text("/pending.json", pending_text())?
+        let first = load_history("/")?
+        assert first.repaired == 1 && first.items.len() == 3 && paired(first.items)
+        assert field(first.items[2], "output") == "[interrupted before completion]"
+        assert load_history("/")?.items == first.items
+        std.sys.write_text("/last_good.json", "$BASE ")?
+        assert (try load_history("/")) is .Err(Broken.ForeignBase)
+        std.sys.write_text("/last_good.json", BASE)?
+        std.sys.write_text("/pending.json", pending_text(CALL, 2))?
+        assert (try load_history("/")) is .Err(Broken.Boundary)
+    }
+}
+
+test "v1 crash between renames prefers completed private history and rejects foreign or incomplete results" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/pending.json", pending_text())?
+        std.sys.write_text("/transcript.json", BASE)?
+        for bad in ["[{},$CALL]", "[{},$CALL,$RESULT,$RESULT]", "[{},$CALL,$RESULT]".replace("read", "other")] {
+            std.sys.write_text("/last_good.json", bad)?
+            assert (try load_history("/")) is .Err(Broken.ForeignBase)
+        }
+        let good = "[{},$CALL,$RESULT]"
+        std.sys.write_text("/last_good.json", good)?
+        let h = load_history("/")?
+        assert h.repaired == 0 && field(h.items[2], "output") == "data"
+        std.sys.write_text("/transcript.json", good)?
+        assert load_history("/")?.items == h.items
+    }
+}
+
+test "v2 pre-tool steer retains both prefixes across both renames" {
+    provide { std.sys.MemFs } {
+        let batch = """
+            {"version":2,"base":$BASE_HASH,"through":2,"rollback_through":1,"full":true,"items":[{},{},$CALL]}
+            """
+        std.sys.write_text("/pending.json", batch)?
+        std.sys.write_text("/last_good.json", BASE)?
+        std.sys.write_text("/transcript.json", "[{},{}]")?
+        for phase in 0..3 {
+            if phase == 1 { std.sys.write_text("/last_good.json", "[{\"role\":\"user\"},$CALL,$RESULT]")? }
+            if phase == 2 { std.sys.write_text("/transcript.json", "[{},{},$CALL,$RESULT]")? }
+            let h = load_history("/")?
+            assert h.items.len() == 4 && paired(h.items)
+            let previous = h.rollback ?? fail Broken.Document
+            assert previous.len() == 3 && paired(previous)
+            assert field(previous[0], "role") == "user"
+            assert h.items[3] == previous[2]
+            assert h.repaired == (if phase == 0 { 2 } else { 0 })
+        }
+    }
+}
+
+test "unsupported checkpoints and malformed result-bearing suffixes fail closed" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/last_good.json", BASE)?
+        for batch in [pending_text("$CALL,$RESULT"), pending_text("{}"),
+                      "{\"version\":1,\"base\":null,\"through\":0,\"items\":[$CALL]}",
+                      "{\"version\":2,\"through\":0,\"full\":true,\"items\":[$CALL]}",
+                      "{\"version\":3,\"through\":0,\"full\":true,\"items\":[$CALL]}"] {
+            std.sys.write_text("/pending.json", batch)?
+            assert (try load_history("/")) is .Err(Broken.Batch)
+        }
+    }
+}

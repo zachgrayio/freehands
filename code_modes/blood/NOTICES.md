@@ -1,6 +1,6 @@
 # Blood
 
-Source: https://github.com/zachgrayio/blood/tree/e0c94ebfd7fcc82690bed354ce370fa3d154cda5
+Source: https://github.com/zachgrayio/blood/tree/324c2215ffac44dfd11539ec53b6a0d31a94775b
 
 ## LICENSE
 
@@ -134,7 +134,7 @@ The following tables and vectors are derived from Ghostty / `libghostty-vt` (MIT
   `RGB` from `terminfo/Source.zig`).
 - `pkg/vt/protocol/osc_ext.blood`: 782-entry X11 named color table and color parsing matching
   `terminal/color.zig` and `terminal/x11_color.zig`.
-- `pkg/vt/kitty/unicode.blood`: 297-entry Kitty graphics protocol Unicode placeholder diacritic
+- `pkg/ui/tokens/kitty.blood`: 297-entry Kitty graphics protocol Unicode placeholder diacritic
   table, sourced from MIT-licensed `libghostty-vt` 1.1.0 (`terminal/kitty/graphics_unicode.zig`).
 
 - Copyright (c) Mitchell Hashimoto and Ghostty contributors
@@ -275,6 +275,43 @@ upstream `wayland-protocols` XML definitions and retain their upstream MIT heade
 - `cursor-shape-v1`: Copyright 2018 The Chromium Authors; Copyright 2023 Simon Ser
 - Licensed under the MIT License (text below)
 - Source: <https://gitlab.freedesktop.org/wayland/wayland-protocols>
+
+## wlr-protocols (wlr-layer-shell) — HPND-sell-variant
+
+The generated Wayland protocol client stubs in `pkg/ui/linux/protocols/`
+(`wlr-layer-shell-unstable-v1-client-protocol.h` and `wlr-layer-shell-unstable-v1-protocol.c`),
+included by `pkg/ui/linux/wayland_linux.c`, are produced with `wayland-scanner` 1.23.1 from
+upstream `wlr-protocols` (`unstable/wlr-layer-shell-unstable-v1.xml`) and retain their upstream
+header.
+
+- Copyright © 2017 Drew DeVault
+- Licensed under the permissive notice below (HPND-sell-variant)
+- Source: <https://github.com/swaywm/wlr-protocols/blob/b010a03648b88d143236de193bddbfea0c08bc84/unstable/wlr-layer-shell-unstable-v1.xml>
+
+```text
+Copyright © 2017 Drew DeVault
+
+Permission to use, copy, modify, distribute, and sell this
+software and its documentation for any purpose is hereby granted
+without fee, provided that the above copyright notice appear in
+all copies and that both that copyright notice and this permission
+notice appear in supporting documentation, and that the name of
+the copyright holders not be used in advertising or publicity
+pertaining to distribution of the software without specific,
+written prior permission.  The copyright holders make no
+representations about the suitability of this software for any
+purpose.  It is provided "as is" without express or implied
+warranty.
+
+THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
+SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
 
 ## MIT License
 

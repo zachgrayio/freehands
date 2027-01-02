@@ -1,0 +1,169 @@
+namespace freehands
+
+// ui/chat/view/tests/diffs.rs::peer_turns_have_green_outlines_during_and_between_turns
+test "peer patch folds preserve the author and open each file independently" {
+    let f = ChatFeed {}
+    let title = "Peer a1b2c3d4 · Turn changes"
+    feed_diff(mut f, title, "A foo.md +1 -0\n@@ -0,0 +1 @@\n+hello\n", true, false)
+    let large = ""
+    for i in 0..8 { large.push("M file-$i.rs +2 -1\n+new-$i\n") }
+    feed_diff(mut f, title, large, true, false)
+    let rows: Vec<str> = []
+    feed_layout(mut f, true, 94, mut rows)
+    let screen = std.text.join(rows, "\n")
+    assert screen.contains("╭─ $title") && screen.contains("▸ $title · 8 files · +16 −8")
+    assert screen.contains("A foo.md") && !screen.contains("+hello") && !screen.contains("file-7.rs")
+    assert feed_input(mut f, drawer_mouse(10, 3, terminal.MOUSE_PRESS))
+    assert feed_input(mut f, drawer_mouse(10, 7, terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f, false, 40, mut rows)
+    let expanded = std.text.join(rows, "\n")
+    assert expanded.contains(title) && expanded.contains("+hello") && expanded.contains("file-7.rs")
+    assert !expanded.contains("+new-") && !expanded.contains("Undo")
+}
+
+test "peer patch is filtered before display and ignored contents never leave the store" {
+    let parts: Vec<PatchPart> = [PatchPart { path: "mine", status: "A", text: "A mine +1 -0\n+public\n" },
+        PatchPart { path: "other", status: "A", text: "A other +1 -0\n+incidental\n" },
+        PatchPart { path: "cache", status: "M", text: "M cache +1 -0\n+private\n" }]
+    let row = PeerCheckpoint { owner: FIRST.clone(), commit: "start", label: "secret", time: 1.0, ignored: ["cache", "../bad"] }
+    assert public_patch(row, [], parts) is .None
+    let patch = public_patch(row, ["mine", "cache", "../bad"], parts) ?? fail Broken.Document
+    assert patch.text == "A mine +1 -0\n+public\nIgnored: cache\n" && !patch.title.contains("secret")
+}
+
+test "inline notices skip empty totals and keep the list control" {
+    let f = ChatFeed {}
+    feed_diff(mut f,"","Ignored: a\nIgnored: b\nIgnored: c\nIgnored: d\n",false,true)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,56,mut rows)
+    assert rows[1].contains("Ignored: a") && rows[4].contains("Show 1 more")
+    assert feed_input(mut f,drawer_mouse(9,4,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,56,mut rows)
+    assert rows[4].contains("Ignored: d")
+
+    let mixed = ChatFeed {}
+    feed_diff(mut mixed,"","M src/lib.rs +1 -0\n+new\nIgnored: a\n",false,true)
+    rows.clear()
+    feed_layout(mut mixed,true,56,mut rows)
+    assert rows[1].contains("1 file · +1 −0") && rows[4].contains("Ignored: a")
+}
+
+// ui/chat/view/tests/diffs.rs::inline previews skip context and never steal
+// the row below them. Reflow regenerates both spans and disclosure targets.
+test "inline patch clips at three edits and its painted link expands then collapses" {
+    let f = ChatFeed {}
+    feed_diff(mut f,"", "M one +3 -1\n@@ -1 +1,3 @@\n-old\n+one\n+two\n+three\n",false,true)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,56,mut rows)
+    let preview = std.text.join(rows,"\n")
+    assert preview.contains("1 file · +3 −1") && preview.contains("-old") && preview.contains("+two")
+    assert !preview.contains("@@") && !preview.contains("+three") && rows[6].contains("▸ Show more")
+    assert !feed_input(mut f,drawer_mouse(9,4,terminal.MOUSE_PRESS))
+    assert !feed_input(mut f,drawer_mouse(8,6,terminal.MOUSE_PRESS))
+    assert !feed_input(mut f,drawer_mouse(33,6,terminal.MOUSE_PRESS))
+    assert feed_input(mut f,drawer_mouse(9,6,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,48,mut rows)
+    assert rows[3].contains("@@") && rows[7].contains("+three") && rows[8].contains("▴ Collapse")
+    assert feed_input(mut f,drawer_mouse(9,8,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,48,mut rows)
+    assert rows[6].contains("▸ Show more")
+    for style in f.styles {
+        let n = style.spans.len()
+        assert n > 0 && style.spans[n-1].end == rows[style.row].len() && std.text.str_width(rows[style.row]) <= 48
+    }
+}
+
+test "patch list shows three names and opens the rest only on its actual control" {
+    let f = ChatFeed {}
+    let patch = ""
+    for i in 0..7 { patch.push("M file-$i +1 -0\n+hello\n") }
+    feed_diff(mut f,"Turn edits",patch,false,false)
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,62,mut rows)
+    assert rows[5].contains("M file-2") && rows[6].contains("Show 4 more")
+    assert !feed_input(mut f,drawer_mouse(55,6,terminal.MOUSE_PRESS))
+    assert feed_input(mut f,drawer_mouse(9,6,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,62,mut rows)
+    assert rows[9].contains("M file-6") && rows[10].contains("Show fewer files")
+}
+
+test "undo confirmation is inert on resize, outside release or a hidden affirmative button" {
+    let d = Confirmation {}
+    let enter = terminal.Event.Key { code: terminal.KEY_ENTER,mods: 0,kind: terminal.KEY_PRESS }
+    d.yes = true
+    assert confirmation_input(mut d,enter) == .Some(false)
+    d.buttons = .Some((43,17))
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
+    assert confirmation_input(mut d,drawer_mouse(45,17,terminal.MOUSE_RELEASE)) is .None
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_PRESS)) is .None
+    assert confirmation_input(mut d,drawer_mouse(52,17,terminal.MOUSE_RELEASE)) == .Some(true)
+}
+
+test "long patch expands at the header and paints only newly visible rows" {
+    let f = ChatFeed {}
+    feed_diff(mut f,"Edited","M src/lib.rs +2 -1\n@@ -1 +1 @@\n-old\n+new\n${" context\n".repeat(1000)}+end",false,false)
+    let before = take_flow(mut f,true,80,20,[])
+    let n = before.len()
+    assert before[3].contains("src/lib.rs") && f.patches.slices.is_empty()
+    let _ = feed_viewport(mut f,n,20)
+    keep_flow(mut f,move before,n)
+    assert feed_input(mut f,drawer_mouse(11,3,terminal.MOUSE_PRESS))
+    let rows = take_flow(mut f,true,80,20,[])
+    let (a,b) = feed_viewport(mut f,rows.len(),20)
+    show_patch_rows(mut f,80,a,b,mut rows)
+    assert rows[4].contains("@@") && a == 3 && f.patches.painted <= 20
+    show_patch_rows(mut f,80,a,b,mut rows)
+    assert f.patches.painted == 0
+    show_patch_rows(mut f,80,a+1,b+1,mut rows)
+    assert f.patches.painted == 1
+    let total = rows.len()
+    keep_flow(mut f,move rows,total)
+    f.scroll = 0
+    let bottom = take_flow(mut f,true,40,15,[])
+    let (lo,hi) = feed_viewport(mut f,bottom.len(),15)
+    show_patch_rows(mut f,40,lo,hi,mut bottom)
+    assert bottom[hi-4].contains("+end") && bottom[hi-3].contains("Collapse") && f.patches.painted <= 15
+    assert feed_input(mut f,drawer_mouse(11,(hi-lo-3).to_u32(),terminal.MOUSE_PRESS))
+    let closed = take_flow(mut f,true,80,20,[])
+    assert closed.len() == n && f.patches.slices.is_empty()
+}
+
+test "visible Git change lists show three green files, counts and a narrowly underlined disclosure" {
+    let f = ChatFeed {}
+    feed_git(mut f, GitUpdate { title: "Git changes", before: "start", after: "end" })
+    let rows: Vec<str> = []
+    feed_layout(mut f,true,80,mut rows)
+    assert f.patches.pending == [(0u64,0u64)]
+    let patch = ""
+    for i in 0..62 { patch.push("M src/file-$i.rs +2 -1\n-old\n+new\n+more\n") }
+    f.diffs[0].loading = .Some(42)
+    complete_git_patch(mut f,41,0,patch)
+    assert f.diffs[0].loading == .Some(42)
+    complete_git_patch(mut f,42,0,patch)
+    rows.clear()
+    feed_layout(mut f,true,80,mut rows)
+    assert rows[1].contains("62 files") && rows[5].contains("file-2.rs") && rows[6].contains("Show 59 more")
+    assert !std.text.join(rows,"\n").contains("file-3.rs") && f.patches.pending.is_empty()
+    let green = false
+    let button = false
+    for style in f.styles {
+        let start = 0u64
+        for span in style.spans {
+            if style.row == 3 && span.ink.tinted {
+                let ink = ink_style(span.ink,appearance(DEFAULT_THEME,.Truecolor))
+                green = ink.foreground == ui.tokens.PackedColor.hex(0x74e5b1) && ink.background != ui.tokens.PackedColor.hex(0x090204)
+            }
+            if span.ink.button { assert rows[style.row][start..span.end] == "▸ Show 59 more"; button = true }
+            start = span.end
+        }
+    }
+    assert green && button && feed_input(mut f,drawer_mouse(9,6,terminal.MOUSE_PRESS))
+    rows.clear()
+    feed_layout(mut f,true,80,mut rows)
+    assert rows[64].contains("file-61.rs") && rows[65].contains("Show fewer files")
+}

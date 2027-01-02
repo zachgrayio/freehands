@@ -1,0 +1,214 @@
+namespace freehands
+
+priv fn test_member(pid: u32, created: u64, parent: u32, name: str) -> ProcessInfo {
+    ProcessInfo { pid, created, image: name.clone(), parent: .Some(parent) }
+}
+
+test "cell process tree: newest preceding parent wins; no cycles or self-parents" {
+    let r = ProcessReport { cpu: .None, ram: .None, members: [
+        test_member(3, 9, 1, "later"), test_member(1, 1, 2, "first"),
+        test_member(2, 2, 1, "child"), test_member(1, 3, 1, "reused"),
+    ] }
+    r.members[3].command = .Some("[arguments hidden]")
+    let lines: Vec<str> = []
+    let styles: Vec<StyledRow> = []
+    draw_members(r, true, 92, mut lines, mut styles, 0)
+    assert styles.len() == lines.len()
+    for style in styles { assert style.spans[0].ink.gutter && style.spans[1].ink.tone == .Comment }
+    assert lines.len() == 5 && lines[0].contains("Processes (4) · sampled")
+    assert lines[1].contains("├─   1  first") && lines[2].contains("│  └─   2  child")
+    assert lines[3].contains("└─   1  reused [arguments hidden]") && lines[4].contains("   └─   3  later")
+}
+
+test "cell process tree: parallel calls update independently and retain the last metrics when closed" {
+    let f = ChatFeed {}
+    let page = ProcessPage {}
+    for id in ["1", "2"] {
+        feed_start(mut f, id, "Bash", "Test $id", "echo same")
+        let r = ProcessReport { cpu: .Some(2.5), ram: .Some(1.0), members: [test_member(5, 1, 2, "worker$id")] }
+        feed_sample(mut f, id, r)
+        observe_foreground(mut page, Running { id: id.clone(), command: "echo same", report: r })
+    }
+    assert page.current.len() == 2
+    observe_foreground(mut page, Running { id: "2", command: "echo same", finished: true })
+    assert page.current.len() == 1 && page.current[0].id == "1" && page.history.len() == 1
+    feed_complete(mut f, "2", "Second · exit 0 · 0.1s", "same", .None)
+    feed_sample(mut f, "2", ProcessReport { cpu: .None, ram: .None })
+    let summary = feed_snapshot(mut f, true)
+    assert summary.contains("CPU ━━━━━  2.5%  RAM ━━━━━  1.0%") && !summary.contains("Processes")
+    let second = f.hits[1].row
+    assert feed_click(mut f, second)
+    assert feed_snapshot(mut f, true).contains("Processes (1)")
+    let disclosure = f.hits[f.hits.len()-1].row
+    assert feed_click(mut f, disclosure)
+    let shown = feed_snapshot(mut f, true)
+    assert shown.contains("worker2") && !shown.contains("worker1")
+}
+
+test "cell process tree: join by output file, never by PID, recover names only" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/session")?
+        let log = "invalid\n"
+        for file in ["b", "a"] {
+            log.push("""
+            {"kind":"resources","data":{"output_file":"$file","members":[{"pid":45,"parent":1,"created":5,"running":true,"image":"/bin/$file","command":"private","bytes":100}]}}
+            """)
+            log.push("\n")
+        }
+        for file in ["a", "b"] {
+            log.push("""
+            {"kind":"tool_call","data":{"output_file":"$file","command":"same"}}
+            """)
+            log.push("\n")
+        }
+        std.sys.write_text("/session/events.jsonl", log)?
+        let f = ChatFeed {}
+        for id in ["a", "b"] { feed_start(mut f, id, "SQL", "query", "same"); feed_complete(mut f, id, "result", "", .None) }
+        replay_samples(mut f, "/session", [std.crypto.sha256("same"), std.crypto.sha256("same")])
+        for i in 0..2 {
+            let report = f.cells[i].resources ?? fail provider_error("missing sample")
+            assert report.members.len() == 1
+            let m = report.members[0]
+            assert !m.running && m.command is .None && m.image == (if i == 0 { "a" } else { "b" })
+        }
+    }
+}
+
+test "process tree: cache unchanged sessions, open and fold by stable key, never revive a saved PID" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST,"/repo",2)?
+        fixture(SECOND,"/repo2",3)?
+        let path = "/home/sessions/$FIRST/events.jsonl"
+        let records = """
+        {"ts":5,"kind":"tool_call","data":{"output_file":"out/a","command":"echo samples","exit_code":0,"duration_s":0.3}}
+        {"ts":5,"kind":"resources","data":{"output_file":"out/a","cpu":0.5,"ram":2,"members":[{"pid":77,"parent":1,"created":3,"running":true,"image":"/bin/collect","command":"never-display","bytes":512}]}}
+        """
+        std.sys.write_text(path,records)?
+        let first = process_catalog("/home",ProcessCatalog {})
+        assert first.groups.len() == 1 && first.scanned == 1
+        let cached = process_catalog("/home",move first)
+        assert cached.scanned == 0 && cached.groups.len() == 1
+        let page = ProcessPage { sid: FIRST,loading: .Some(2) }
+        receive_processes(mut page,1,ProcessCatalog {})
+        assert page.loading == .Some(2)
+        receive_processes(mut page,2,move cached)
+        rebuild_processes(mut page)
+        assert page.total == 1 && page.visible.len() == 2
+        assert process_table(page.visible[0],80).text.ends_with("0.5%     2.0% ")
+        assert page.visible[1].name == "└─▸ echo samples" && page.visible[1].state == "exit 0"
+        process_key(mut page,terminal.KEY_RIGHT)
+        process_key(mut page,terminal.KEY_RIGHT)
+        rebuild_processes(mut page)
+        assert page.visible.len() == 3 && page.scroll == 1 && !page.visible[2].live
+        assert page.visible[2].name == "  └─  77 collect" && page.visible[2].detail == "collect"
+        process_key(mut page,terminal.KEY_DOWN)
+        process_key(mut page,terminal.KEY_LEFT)
+        assert page.scroll == 1
+        process_key(mut page,terminal.KEY_ENTER)
+        assert page.follow == .Some(FIRST)
+        process_key(mut page,97)
+        rebuild_processes(mut page)
+        assert page.visible.is_empty() && page.total == 1
+        let extra = """
+        {"ts":6,"kind":"notebook_job","data":{"output_file":"b","command":"work","reason":"cancelled"}}
+        """
+        std.sys.write_text(path,"$records\n$extra")?
+        let previous = std.mem.replace(mut page.catalog,ProcessCatalog {})
+        let next = process_catalog("/home",move previous)
+        assert next.scanned == 1 && next.groups[0].jobs.len() == 2 && next.groups[0].jobs[0].status == "cancelled"
+    }
+}
+
+test "process tree: completed samples never inflate live usage and history stays folded" {
+    let page = ProcessPage { sid: FIRST, cwd: "/repo" }
+    let old = Running { id: "saved", command: "old", finished: true }
+    old.report.cpu = .Some(90.0)
+    observe_foreground(mut page,move old)
+    let current = Running { id: "active", command: "new" }
+    current.report.cpu = .Some(1.0)
+    observe_foreground(mut page,move current)
+    rebuild_processes(mut page)
+    assert page.visible.len() == 3 && process_table(page.visible[0],80).text.contains("1.0%") && page.total == 2
+    assert page.visible[2].name.contains("History · 1 commands")
+    page.scroll = 2
+    process_key(mut page,32)
+    rebuild_processes(mut page)
+    assert page.visible.len() == 4 && page.visible[3].name.contains("old")
+    assert process_elapsed(302.0) == "5:02" && process_elapsed(3661.0) == "1h01m"
+}
+
+test "cell process tree: resize drops bars then metrics, never duration or disclosure" {
+    let f = ChatFeed {}
+    feed_start(mut f,"x","Bash","Check","date")
+    feed_sample(mut f,"x",ProcessReport { cpu: .Some(0.1),ram: .Some(101.0) })
+    feed_complete(mut f,"x","Check · exit 0 · 0.3s","",.None)
+    for (w,bars,show) in [(107u64,true,true),(68,false,true),(50,false,false)] {
+        let header = cell_header(f.cells[0],"▾",w)
+        assert header.text.starts_with(" ▾ Bash") && header.text.ends_with("0.3s")
+        assert std.text.str_width(header.text) == w
+        assert header.text.contains("━") == bars && header.text.contains("CPU") == show
+    }
+    let marks = Body {}
+    gauge(mut marks,0.1,5,Ink { tone: .Number },true)
+    assert marks.spans.len() == 2 && marks.spans[0].end == "━".len && marks.spans[1].ink.gutter
+}
+
+test "cell process tree: last live sample freezes on cancellation and completion even without a final update" {
+    for stopped in [false,true] {
+        let f = ChatFeed {}
+        feed_start(mut f,"id","Bash","Report","echo example")
+        let m = test_member(7,1,2,"command".repeat(15))
+        m.running = true
+        m.cpu = .Some(4.0)
+        m.bytes = .Some(2048)
+        feed_sample(mut f,"id",ProcessReport { cpu: m.cpu, ram: .None, members: [m] })
+        f.cells[0].expanded = true
+        f.cells[0].processes = true
+        let live = feed_snapshot(mut f,true)
+        assert live.contains("1 running") && live.contains("… CPU")
+        if stopped { feed_finish(mut f) } else { feed_complete(mut f,"id","Report · exit 0 · 0.5s","ok",.None) }
+        let saved = feed_snapshot(mut f,true)
+        assert !saved.contains("1 running") && saved.contains("sampled")
+        let row = f.styles[f.styles.len()-1]
+        assert row.spans[2].ink.tone == .Comment && row.spans[3].ink.frozen && row.spans[4].ink.frozen
+    }
+}
+
+test "collapsed command reflows past the journal title when either pane closes" {
+    let f = ChatFeed {}
+    let command = "echo ${"x".repeat(180)}END"
+    let summary = "${tool_title(command)} · exit 0 · 0.3s"
+    feed_start(mut f, "", "Bash", summary, command)
+    feed_sample(mut f, "", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+    feed_complete(mut f, "", summary, "", .None)
+    for width in [95u64, 201, 260, 201] {
+        let rows = take_flow(mut f, true, width, 20, [])
+        let row = rows[0]
+        assert row.starts_with(" ▸ Bash  echo ")
+        assert std.text.str_width(row) == width
+        assert row.contains("CPU ━") && row.ends_with("0.3s")
+        if width == 260 { assert row.contains(command) && !row.contains("…") }
+        else { assert row.contains("x… CPU") }
+        let count = rows.len()
+        keep_flow(mut f, move rows, count)
+    }
+}
+
+test "descriptions survive completion and replay without clipping at 120 characters" {
+    let description = "Review ${"ab".repeat(78)}界END"
+    let title = cell_title(description, "ls")
+    let summary = "$title · exit 0 · 0.1s"
+    for replay in [false, true] {
+        let f = ChatFeed {}
+        feed_start(mut f, "cell", "Bash", if replay { summary } else { title }, "ls", .Some(100))
+        feed_sample(mut f, "cell", ProcessReport { cpu: .Some(4.0), ram: .Some(2.0) })
+        if !replay { assert cell_header(f.cells[0], "▸", 260, 100).text.contains(description) }
+        feed_complete(mut f, "cell", summary, "ok", .None)
+        let narrow = cell_header(f.cells[0], "▸", 192)
+        assert narrow.text.contains("${"ab".repeat(66)}a… CPU")
+        assert std.text.str_width(narrow.text) == 192
+        let wide = cell_header(f.cells[0], "▸", 260)
+        assert wide.text.contains(description) && !wide.text.contains("…")
+        assert wide.text.ends_with("0.1s") && std.text.str_width(wide.text) == 260
+    }
+}

@@ -23,6 +23,8 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
+    name = "freehands",
+    bin_name = "freehands",
     version,
     subcommand_precedence_over_arg = true,
     after_help = "Embedded tools (no agent startup):\n  freehands rg [ARGS]...    Run ripgrep; see 'freehands rg --help'",

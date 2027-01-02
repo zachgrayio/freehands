@@ -1,0 +1,156 @@
+/// Responses SSE. Only a correlated terminal event commits output. Delta and
+/// output_item events are never a source of calls, even if they contain valid JSON.
+namespace freehands
+
+@derive(Show, Eq, Copy)
+priv enum PostEnd { Done, Eof, Partial }
+
+@derive(Show, Eq, Copy)
+priv enum ModelError {
+    StreamEnd { reason: PostEnd, count: u64 }, Submission { bytes: u64, elapsed: u64, budget: u64 },
+    Auth { reason: AuthReason }, Closed { code: u16 }, Interrupted, Worker, Connect, Http { status: u16, issue: ModelIssue }, Transport, Truncated, Malformed, Correlation,
+    Rejected { status: u16, after: u64 }, ParentMiss, Overflow, Steps, Failed { status: u16, issue: ModelIssue }, Incomplete, Filtered, Limit, Empty, InvalidCall, DuplicateCall, ToolUnavailable,
+}
+
+priv struct StreamState {
+    priv active: str = ""
+    priv parent: str = ""
+    priv first: bool = true
+    priv created: bool = false
+    priv streamed: bool = false
+    priv finished: bool = false
+}
+
+priv enum Update {
+    Ignore,
+    Text { delta: str },
+    Complete { response: std.json.Value },
+}
+
+priv fn StreamState.bind(mut s: StreamState, item: std.json.Value, key: str) fails { ModelError } {
+    let value = item.get_view(key) ?? return
+    let id = value.as_str_view() ?? fail ModelError.Correlation
+    if id.is_empty() || id.len() > 1024 || s.active != "" && s.active != id { fail ModelError.Correlation }
+    if s.active == "" { s.active = id.to_owned() }
+}
+
+priv fn model_event(mut s: StreamState, data: str) -> Update fails { ModelError } {
+    if s.finished { fail ModelError.Correlation }
+    if data == "[DONE]" { fail ModelError.Truncated }
+    let event = std.json.Value.parse(data) ?? fail ModelError.Malformed
+    model_update(mut s, event)?
+}
+
+priv fn model_update(mut s: StreamState, event: std.json.Value, steering: bool = false) -> Update fails { ModelError } {
+    let kind = field(event, "type")
+    let first = s.first
+    s.first = false
+    if kind.is_empty() { fail ModelError.Malformed }
+    if event.get_view("stream_id") is .Some(stream) && stream.as_str() != .Some("main") { fail ModelError.Correlation }
+    if !s.parent.is_empty() {
+        if first && parent_miss(event) { fail ModelError.ParentMiss }
+        if event.get_view("response") is .Some(r) && r.get_view("previous_response_id") is .Some(id) && id.as_str() != .Some(s.parent.clone()) {
+            fail ModelError.Correlation
+        }
+    }
+    if kind == "response.created" {
+        if s.created || s.active != "" { fail ModelError.Correlation }
+        s.created = true
+    }
+    s.bind(event, "response_id")?
+    if event.get_view("response") is .Some(r) { s.bind(r, "id")? }
+    match kind {
+        "error" | "response.failed" => {
+            let code = count(event, "status") ?? 0u64
+            let status = if code >= 100 && code <= 599 { code.to_u16() } else { 0u16 }
+            let issue = model_issue(event, rejection_message(event), status)
+            if first && s.active.is_empty() && edit_rejection(event) is .Some(rejected) { fail ModelError.Http { status: rejected, issue } }
+            fail ModelError.Failed { status, issue }
+        }
+        "response.incomplete" => {
+            if event.get_view("response") is .Some(r) && r.get_view("incomplete_details") is .Some(details) {
+                match field(details, "reason") {
+                    "steered" if steering => {
+                        s.finished = true
+                        return .Complete { response: r.to_owned() }
+                    }
+                    "content_filter" => fail ModelError.Filtered
+                    "max_output_tokens" => fail ModelError.Limit
+                    _ => ()
+                }
+            }
+            fail ModelError.Incomplete
+        }
+        "response.output_text.delta" | "response.refusal.delta" => {
+            let text = field(event, "delta")
+            if text.is_empty() { return .Ignore }
+            s.streamed = true
+            .Text { delta: text }
+        }
+        "response.completed" => {
+            let r = event.get_view("response") ?? fail ModelError.Malformed
+            if field(r, "id") == "" { fail ModelError.Malformed }
+            if r.get_view("status") is .Some(status) && status.as_str() != .Some("completed") { fail ModelError.Malformed }
+            if r.get_view("error") is .Some(err) && !err.is_null() { fail ModelError.Malformed }
+            s.finished = true
+            .Complete { response: r.to_owned() }
+        }
+        _ => .Ignore
+    }
+}
+
+/// src/agent/transport: a plain, initial input rejection is not a generation.
+/// Context overflow belongs to compaction, never to transcript rollback.
+priv fn rejection_message(event: std.json.Value) -> str {
+    let message = ""
+    if event.get_view("error") is .Some(e) {
+        if field(e, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+        message = field(e, "message")
+    }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) {
+        if field(e, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+        if message.is_empty() { message = field(e, "message") }
+    }
+    if field(event, "code") == "context_length_exceeded" { return "context_length_exceeded" }
+    if message.is_empty() { field(event, "message") } else { message }
+}
+
+priv fn edit_rejection(event: std.json.Value) -> Option<u16> {
+    let status = count(event, "status") ?? return .None
+    if status != 400 && status != 422 { return .None }
+    if !no_generation(event) || context_overflow(rejection_message(event)) { return .None }
+    .Some(status.to_u16())
+}
+
+/// Only a structured response.failed overflow can override a response ID.
+/// The caller separately requires that this be the first frame on the request.
+priv fn overflow_rejection(event: std.json.Value, assigned: bool) -> bool {
+    if !no_generation(event) { return false }
+    let status = count(event, "status") ?? 400u64
+    if status < 400 || status >= 500 || status == 401 || status == 403 || status == 429 { return false }
+    if assigned {
+        if field(event, "type") != "response.failed" { return false }
+        let r = event.get_view("response") ?? return false
+        let error = r.get_view("error") ?? return false
+        return field(error, "code") == "context_length_exceeded"
+    }
+    let message = rejection_message(event)
+    if status == 413 {
+        let text = std.text.ascii_lower_str(message).replace("_", " ")
+        return !text.contains("rate limit") && !text.contains("too many requests") && !text.contains("throttl")
+    }
+    context_overflow(message)
+}
+
+priv fn context_overflow(message: str, status: u16 = 0) -> bool {
+    if status == 401 || status == 403 || status == 429 { return false }
+    let text = std.text.ascii_lower_str(message).replace("_", " ")
+    for term in ["rate limit", "too many requests", "throttl"] { if text.contains(term) { return false } }
+    if status == 413 { return true }
+    for term in ["maximum context", "maximum prompt length", "prompt too long", "prompt is too long",
+        "too many tokens in input", "too many tokens in the input", "exceeded model token limit", "reduce the length of the messages"] {
+        if text.contains(term) { return true }
+    }
+    let input = text.contains("context length") || text.contains("context window") || text.contains("input token count")
+    input && (text.contains("exceed") || text.contains("limit") || text.contains("too long")) || text.contains("context size") && text.contains("exceed")
+}

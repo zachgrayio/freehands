@@ -1,0 +1,84 @@
+/// src/shell/notebook.rs::prepare_table. Only host-issued paths can extend
+/// a wire preview. A cell in the journal never confers access to a file.
+namespace freehands
+
+priv const PAGE_ROWS: u64 = 6
+priv const TABLE_BYTES: u64 = 16 << 20
+priv const SHEET_CELLS: u64 = 64
+
+priv struct RowFiles {
+    priv root: str = ""
+    priv files: Vec<(str, str)> = []
+}
+
+priv fn release_rows(move files: RowFiles) needs { std.sys.Fs } {
+    if !files.root.is_empty() { let _ = try std.sys.Fs.remove_tree(files.root) }
+}
+
+priv fn row_file(mut files: RowFiles, env: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs, std.os.Libc, std.sys.Random } {
+    if files.root.is_empty() {
+        let parent = "/tmp"
+        for (name, value) in env {
+            if value.is_empty() { continue }
+            if name == "TMPDIR" || std.os.target() is .Windows && (name == "TEMP" || name == "TMP") { parent = value.clone(); break }
+        }
+        let dir = std.sys.Fs.resolve(parent) ?? return .None
+        // Do not call getenv from a worker; the lane holds an immutable
+        // copy of its parent's environment. Never adopt an existing tree.
+        let nonce = std.Uuid.v4() ?? return .None
+        let root = child_path(dir, "fh-rows-${nonce.text()}")
+        std.os.mkdir(root, 0x1C0) ?? return .None
+        files.root = root
+    }
+    let id = std.Uuid.v4() ?? return .None
+    let file = child_path(files.root, id.text())
+    let fd = std.sys.Fs.open(file, .CreateNew) ?? return .None
+    std.sys.Fs.close_quiet(move fd)
+    .Some(file)
+}
+
+// Mirror the bounded live worksheet, not the transcript. Never reuse an
+// expired path: a delayed click must not read a different cell's rows.
+priv fn remember_rows(mut cache: RowFiles, provider: str, file: Option<str>) needs { std.sys.Fs } {
+    if cache.root.is_empty() { return }
+    let count = 0u64
+    let first = cache.files.len()
+    for i in 0..cache.files.len() {
+        let (owner, _) = cache.files[i]
+        if owner != provider { continue }
+        if count == 0 { first = i }
+        count += 1
+    }
+    if count >= SHEET_CELLS {
+        let (_, old) = cache.files.remove(first) ?? return
+        if !old.is_empty() { let _ = try std.sys.Fs.remove(old) }
+    }
+    cache.files.push((provider.clone(), file.clone() ?? ""))
+}
+
+priv fn cached_page(file: str, width: u64, first: u64, limit: u64) -> Vec<Vec<Option<str>>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, TABLE_BYTES)?
+    let text = bytes.into_str() ?? fail provider_error("Invalid result cache")
+    let rows: Vec<Vec<Option<str>>> = []
+    let at = 0u64
+    for i in 0..first+limit {
+        if at >= text.len() { fail provider_error("Incomplete result cache") }
+        let end = std.text.find_byte_in(text, at, text.len(), 10u8)
+        if i >= first {
+            let row = std.json.decode<Vec<Option<str>>>(text[at..end]) ?? fail provider_error("Invalid result row")
+            if row.len() != width { fail provider_error("Invalid result row") }
+            rows.push(move row)
+        }
+        at = end + 1
+    }
+    rows
+}
+
+priv fn prepare_table(mut t: Table, file: Option<str>) needs { std.sys.Fs } {
+    let path = file ?? { t.cached_rows = 0; return }
+    let count = std.num.min(t.cached_rows, PAGE_ROWS)
+    if t.rows.len() >= count { return }
+    // Wide fields can exhaust the 64 KiB wire limit before a page is full.
+    let extra = cached_page(path, t.columns.len(), t.rows.len(), count - t.rows.len()) ?? { t.cached_rows = 0; return }
+    for row in move extra { t.rows.push(move row) }
+}

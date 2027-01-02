@@ -1,0 +1,90 @@
+/// src/session/undo/evidence.rs::finish. A turn's net diff is distinct from
+/// the incremental command patches. Unresolved competition suppresses rights,
+/// and suppresses unrelated content even when the path itself is visible.
+namespace freehands
+
+/// A saved Git range can suppress a duplicate notice only while *all*
+/// subsequent changes are explained by the same evidence chain.
+priv fn shown_by_git(e: Evidence, mut db: git.object.Store, start: str, end: str, path: str) -> bool needs { std.sys.Fs } {
+    let shown = false
+    for i in e.intervals { if i.git.contains(path) { shown = true; break } }
+    if !shown { return false }
+    let version = version_at(mut db, start, path) ?? return false
+    for i in e.intervals {
+        let local = i.paths.get_cloned_str(path) ?? continue
+        if !local && !i.git.contains(path) { return false }
+        if (version_at(mut db, i.before, path) ?? return false) != version { return false }
+        version = version_at(mut db, i.after, path) ?? return false
+    }
+    (version_at(mut db, end, path) ?? return false) == version
+}
+
+priv fn competitor_claim(peers: Competition, path: str) -> bool {
+    for row in peers.peers { if row.evidence is .Some(e) && claimed_path(e, path) { return true } }
+    false
+}
+
+priv fn turn_diff(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, ignored: Map<str, IgnoredChange>) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} {
+    let start = row.evidence.git_base ?? row.commit
+    let parts = snapshot_parts(repo, start, end) ?? return InlineDiff {}
+    render_checkpoint(mut row, repo, end, peers, parts, true, ignored) ?? InlineDiff {}
+}
+
+priv fn render_checkpoint(mut row: Checkpoint, repo: Snapshots, end: str, peers: Competition, parts: Vec<PatchPart>, restore: bool, ignored: Map<str, IgnoredChange> = Map.new()) -> InlineDiff needs {
+    std.sys.Fs, std.sys.Process, std.sys.Random, std.os.Libc,
+} fails { std.sys.IoError } {
+    let start = row.evidence.git_base ?? row.commit
+    let db = transfer_db(repo, start)?
+    let diff = InlineDiff {}
+    let patches = Map.new<str, str>()
+    for i in row.evidence.intervals {
+        let wanted = std.Set.new<str>()
+        for (name, owned) in i.paths.entries() {
+            if owned && row.evidence.version == 1 && !eligible(row.evidence, name) && (peers.uncertain || row.evidence.git_base is .Some(_) || competitor_claim(peers, name)) {
+                let _ = wanted.insert(name.clone())
+            }
+        }
+        if wanted.is_empty() { continue }
+        for part in snapshot_parts(repo, i.before, i.after) ?? continue {
+            if !wanted.contains(part.path) { continue }
+            let text = patches.get_cloned_str(part.path) ?? ""
+            text.push(part.text)
+            patches.put(part.path.clone(), text)
+        }
+    }
+    for part in parts {
+        let path = part.path
+        let ev = row.evidence
+        let owner = ev.ownership.get_cloned_str(path) ?? .Null
+        let local = eligible(ev, path)
+        // An unfinished checkpoint makes ownership unfit for restore, not
+        // for attribution in the review. Never persist this display hint.
+        let peer = field(owner, "Peer")
+        if peers.uncertain && ev.version == 1 && owner.as_str() == .Some("Unknown") &&
+            competing_owner(ev, mut db, start, end, path, peers) is .Peer { id } { peer = id.clone() }
+        if !peer.is_empty() { diff.text.push("Peer $peer edited $path\n"); continue }
+        let review = !peers.uncertain && ev.version == 1 && ev.git_base is .None && !competitor_claim(peers, path) &&
+            (owner.as_str() == .Some("External") || claimed_path(ev, path))
+        if !local && !ev.display_only.contains(path) {
+            let label = owner.as_str() ?? "Unknown"
+            let shown = !review && label == "Unknown" && !peers.uncertain && ev.version == 1 && !competitor_claim(peers, path) &&
+                shown_by_git(ev, mut db, start, end, path)
+            if !shown || claimed_path(ev, path) && !patches.contains_str(path) { diff.text.push("$label: $path\n") }
+            if !review { diff.text.push(patches.get_cloned_str(path) ?? ""); continue }
+        }
+        diff.text.push(part.text)
+        if !restore || !valid_edit_path(path) { continue }
+        let partial = !local && review && part.status == "M" && (try inverse_edits(repo, mut db, ev, end, path)).ok() is .Some(_)
+        if partial { row.evidence.partial.push(path.clone()) }
+        if local || partial {
+            diff.actions.put("${part.status} $path", Restore { local_only: partial, turn: row.commit.clone(), before: start.clone(),
+                after: end.clone(), status: part.status.clone(), path: path.clone() })
+        }
+    }
+    for name in row.ignored {
+        if !row.evidence.ownership.contains_str(name) { ignored_notice(mut diff, name, ignored.get_cloned_str(name)) }
+    }
+    diff
+}

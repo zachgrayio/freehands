@@ -1,0 +1,135 @@
+/// Translations of tests/state/{main,sessions}.rs, using the actual save
+/// and resume operations (including their independent SELF recovery mirror).
+namespace freehands
+
+test "fifo_delivery_and_lifo_recall" {
+    let s = Chat { cwd: "/repo", folder: Project { root: "/repo", trusted: .None, git: false } }
+    for item in ["a", "b", "c"] { s.followups.push_back(item.clone()) }
+    assert s.followups.pop_back() == .Some("c")
+    assert s.followups.pop_front() == .Some("a")
+    assert s.followups.len() == 1 && s.followups.pop_front() == .Some("b")
+}
+
+test "interrupted_atomic_save_preserves_last_valid_file" {
+    provide { std.sys.MemFs } {
+        let saved = message("user", "keep")
+        let prefix = SavedPrefix { items: [saved.clone()] }
+        publish_history("/", mut prefix)?
+        let live = std.sys.Fs.read_text("/transcript.json")?
+        let mirror = std.sys.Fs.read_text("/last_good.json")?
+        prefix.items.push(std.json.Value.parse(CALL)?)
+        assert (try publish_history("/", mut prefix)) is .Err
+        assert std.sys.Fs.read_text("/transcript.json")? == live
+        assert std.sys.Fs.read_text("/last_good.json")? == mirror
+        assert std.sys.Fs.list("/")?.len() == 2
+        assert resume_prefix("/")?.items == [saved]
+    }
+}
+
+test "malformed_metadata_does_not_hide_or_modify_healthy_sessions" {
+    provide { std.sys.MemFs } {
+        fixture(FIRST, "/repo", 1)?
+        fixture(SECOND, "/repo", 2)?
+        let path = "/home/sessions/$SECOND/session.json"
+        std.sys.write_text(path, "{")?
+        let sessions = inventory("/home", .Some("/repo"))?
+        assert sessions.len() == 1 && sessions[0].id == FIRST
+        assert std.sys.Fs.read_text(path)? == "{"
+    }
+}
+
+test "invalid_transcript_then_bare_list_edit_and_resume" {
+    provide { std.sys.MemFs } {
+        let user = message("user", "old")
+        let prefix = SavedPrefix { items: [user.clone()] }
+        publish_history("/", mut prefix)?
+        for bad in ["{", "null", r#"{"items":[1]}"#] {
+            std.sys.write_text("/transcript.json", bad)?
+            assert !apply_edits("/", mut prefix)?
+            assert prefix.items[0] == user && std.json.encode(prefix.items[prefix.items.len()-1]).contains("Invalid transcript")
+            // Notices go to the caller, not the stored input of Session::edits.
+            prefix.items.truncate(1)
+        }
+        let edit: Vec<std.json.Value> = [message("user", "new"), message("user", "", [TEST_PNG.clone()])]
+        std.sys.write_text("/transcript.json", std.json.encode(edit))?
+        assert apply_edits("/", mut prefix)?
+        assert prefix.items[0] == edit[0] && prefix.items[1] == edit[1]
+        let resumed = resume_prefix("/")?
+        assert resumed.items.len() == 2 && resumed.items[0] == edit[0] && resumed.items[1] == edit[1]
+    }
+}
+
+test "unknown_price_is_not_reported_as_real_spend" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let response = std.json.Value.parse(r#"{"usage":{"input_tokens":1000000,"output_tokens":1000000,"input_tokens_details":{"cached_tokens":1000000}}}"#)?
+        for (id, model) in [(FIRST, "gpt-6-unlisted"), (SECOND, "gpt-6-astra")] {
+            let rec = create_recording("/home", NewSession { id: id.clone(), cwd: "/repo", model: model.clone() }, "hi")?
+            defer close_recording(move rec)
+            let total = UsageTotals {}
+            account(mut total, model_policy(model, std.json.object().finish())?, response)
+            let meta = accounted(rec, total)
+            let summary = chat_usage(meta, 100)
+            if id == FIRST { assert meta.cost == 0.0 && !summary.contains("$$") }
+            else { assert meta.cost == 77.0 && summary.contains("$$77.000") }
+        }
+    }
+}
+
+// Older hosts could save a call in transcript.json before its result. A
+// pending.json checkpoint is used for new calls, but accept that edit boundary.
+test "adopts_edit_keeps_outputs_and_rolls_back_even_after_resume" {
+    provide { std.sys.MemFs } {
+        let initial: Vec<std.json.Value> = [message("developer", "instructions"), message("user", "hello"),
+            std.json.Value.parse(r#"{"type":"function_call","call_id":"abc","id":"lost"}"#)?]
+        let bytes = "{\"items\":${std.json.encode(initial)}}"
+        for name in ["transcript.json", "last_good.json"] { std.sys.write_text("/$name", bytes)? }
+        let hash: Option<[u8; 32]> = .Some(std.crypto.sha256(bytes))
+        let prefix = SavedPrefix { items: initial.clone(), saved: 3, live: hash, good: hash }
+        let edit: Vec<std.json.Value> = [message("user", "edited"), std.json.Value.parse(r#"{"type":"function_call","call_id":"abc"}"#)?]
+        std.sys.write_text("/transcript.json", "{\"items\":${std.json.encode(edit)}}")?
+        prefix.items.push(tool_output("abc", "result"))
+        assert apply_edits("/", mut prefix)?
+        assert field(prefix.items[1], "call_id") == "abc" && field(prefix.items[2], "output") == "result"
+        publish_history("/", mut prefix)?
+        let resumed = resume_prefix("/")?
+        assert rollback_edit(mut resumed)
+        assert resumed.items[0] == initial[0] && resumed.items[1] == initial[1]
+        assert field(resumed.items[3], "output") == "result" && !rollback_edit(mut resumed)
+    }
+}
+
+test "resumed_context_is_not_duplicated_and_dangling_calls_are_repaired" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, rustls.Native, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemProcess } {
+        let _ = {
+            let rec = create_recording("/home", NewSession { id: FIRST.clone(), cwd: "/repo", model: "m" }, "")?
+            defer close_recording(move rec)
+            let prefix = SavedPrefix { items: [message("developer", "instructions")] }
+            publish_history(rec.dir, mut prefix)?
+            let reply = model_output("{\"type\":\"reasoning\",\"id\":\"dropped\"},{\"type\":\"reasoning\",\"id\":\"secret\",\"encrypted_content\":\"keep\"},$MODEL_CALL")?
+            begin_response(rec, mut prefix, reply, envelope(reply, [])?)?
+            save_meta(rec, UsageTotals {})?
+        }
+        let rows = inventory("/home", .Some("/repo"))?
+        let index = resolve(rows, FIRST[0..5]) ?? fail Usage {}
+        let cfg = std.json.object().finish()
+        let lane = reopen("/home", rows[index].id, "/repo", "not added", cfg)?
+        defer release_lane(move lane)
+        let policy = model_policy("m", cfg)?
+        let budget = editor_budget(lane.record.meta, .None, cfg)
+        let body = std.json.Value.parse(request_body(lane.record, policy, [], "SELF", budget, lane.prefix.items, 0, ""))?
+        assert (body.get_view("store") ?? fail Usage {}).as_bool() == .Some(false)
+        // The wire request prepends the SELF prompt to Session::input.
+        let input = body.get_view("input") ?? fail Usage {}
+        assert input.len() == 5 && !std.json.encode(input).contains("not added")
+        let reasoning = input.at_view(2) ?? fail Usage {}
+        assert reasoning.get_view("id") is .None && field(reasoning, "encrypted_content") == "keep"
+        assert field(input.at_view(4) ?? fail Usage {}, "call_id") == "c" && field(input.at_view(4) ?? fail Usage {}, "output") == "[interrupted before completion]"
+        match try claim("/home/sessions", lane.record.meta) {
+            .Ok(fd) => { release(move fd); assert false }
+            .Err(error) => { assert error.kind == .WouldBlock }
+        }
+        let fresh = create_recording("/home", NewSession { id: SECOND.clone(), cwd: "/repo", model: "m" }, "")?
+        defer close_recording(move fresh)
+        assert fresh.dir != lane.record.dir
+    }
+}

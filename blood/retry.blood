@@ -1,0 +1,137 @@
+/// src/agent/transport/retry.rs. Budgets are scoped to a model request,
+/// not a whole turn. A close frame alone never proves replay is safe.
+namespace freehands
+
+priv const RETRY_WINDOW: u64 = 60_000_000_000
+
+priv struct RetryPolicy {
+    priv limit: u64 = 100
+    priv delay_ms: u64 = 5000
+}
+
+priv fn retry_setting(cfg: std.json.Value, field: str, env: str, default_value: u64, min: u64, max: u64) -> u64 needs { std.sys.Env } fails { std.sys.IoError } {
+    let value: Option<u64> = if std.sys.Env.var(env) is .Some(s) { (try std.num.parse_u64(s)).ok() }
+        else if cfg.get_view(field) is .Some(v) && !v.is_null() { v.as_u64() }
+        else { .Some(default_value) }
+    if value is .Some(n) && n >= min && n <= max { return n }
+    fail provider_error("Invalid $field ($env): expected $min..=$max")
+}
+
+priv fn retry_policy(cfg: std.json.Value) -> RetryPolicy needs { std.sys.Env } fails { std.sys.IoError } {
+    let p = RetryPolicy {}
+    p.limit = retry_setting(cfg, "model_retries", "FREEHANDS_MODEL_RETRIES", p.limit, 0, 10000)?
+    p.delay_ms = retry_setting(cfg, "model_retry_delay_ms", "FREEHANDS_MODEL_RETRY_DELAY_MS", p.delay_ms, 1, 3600000)?
+    p
+}
+
+@derive(Copy)
+priv struct RetryBudget {
+    priv connects: u64 = 0
+    priv rejections: u64 = 0
+    priv started: Option<u64> = .None
+}
+
+priv fn no_generation(event: std.json.Value) -> bool {
+    let response = event.get_view("response") ?? return true
+    if response.get_view("status") is .Some(s) && s.as_str() != .Some("failed") { return false }
+    if response.get_view("output") is .Some(items) && (!items.is_array() || items.len() != 0) { return false }
+    if response.get_view("usage") is .Some(u) && u.get_view("output_tokens") is .Some(n) && n.as_u64() != .Some(0) { return false }
+    true
+}
+
+priv fn permanent_error(err: std.json.Value) -> bool {
+    match field(err, "code") {
+        "insufficient_quota" | "previous_response_not_found" | "invalid_api_key" | "invalid_token" |
+        "invalid_access_token" | "token_expired" | "unauthorized" => true
+        _ => field(err, "type") == "insufficient_quota"
+    }
+}
+
+priv fn retry_after(raw: str) -> u64 needs { std.sys.Clock } {
+    if http.parse_retry_after_secs(raw) is .Some(n) { return std.num.min(n, 61u64) * 1_000_000_000 }
+    let text = raw.trim()
+    if text.is_empty() { return 0 }
+    // Decimal seconds too large for u64 exceed the window, not a short retry.
+    let decimal = true
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { decimal = false; break } }
+    if decimal { return RETRY_WINDOW + 1 }
+    let now = std.sys.Clock.wall()
+    let date = http.parse_date_at(text, now) ?? return 0
+    if date.ns <= now.ns { 0 } else { date.ns.to_u64().wrapping_sub(now.ns.to_u64()) }
+}
+
+priv fn retry_rejection(event: std.json.Value) -> Option<ModelError> needs { std.sys.Clock } {
+    let status = count(event, "status") ?? return .None
+    if status != 429 && (status < 500 || status > 599) { return .None }
+    if !no_generation(event) || permanent_error(event) { return .None }
+    if event.get_view("error") is .Some(e) && permanent_error(e) { return .None }
+    if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && permanent_error(e) { return .None }
+    let after = 0u64
+    if event.get_view("headers") is .Some(headers) && headers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if std.text.ascii_lower_str(keys[i]) == "retry-after" {
+                after = retry_after(values[i].as_str() ?? "")
+                break
+            }
+        }
+    }
+    .Some(.Rejected { status: status.to_u16(), after })
+}
+
+// Never regenerate across a steer or a stored response. A malformed frame,
+// explicit [DONE], policy close or provider error isn't a connection loss.
+priv fn reconnectable(error: ModelError, stored: bool, steered: bool) -> bool {
+    if steered { return false }
+    if error is .Connect { return true }
+    if stored { return false }
+    match error {
+        .Closed { code } => match code {
+            1000 | 1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1014 => true
+            _ => false
+        }
+        .StreamEnd { reason, .. } => reason != .Done
+        .Transport | .Truncated => true
+        _ => false
+    }
+}
+
+priv fn wait_connection(mut budget: RetryBudget, jobs: Jobs, policy: RetryPolicy) -> bool needs {
+    std.sys.Clock, std.sys.Process,
+} fails { ModelError } {
+    if budget.connects >= policy.limit { return false }
+    budget.connects += 1
+    if jobs.editor is .Some(editor) {
+        let text = "Connection interrupted. Discarding partial response. Reconnecting in ${policy.delay_ms} ms (${budget.connects}/${policy.limit})."
+        if editor.console { emit_live(editor, .Line { text })? }
+        else { emit_text(editor, "\n[$text]\n", false)? }
+    }
+    retry_sleep(jobs, std.sys.Clock.now().saturating_add(policy.delay_ms * 1_000_000))?
+    true
+}
+
+// Provider throttling keeps its short, independent jittered window.
+priv fn wait_rejection(mut budget: RetryBudget, jobs: Jobs, after: u64) -> bool needs {
+    std.sys.Clock, std.sys.Random, std.sys.Process,
+} fails { ModelError } {
+    if budget.rejections >= 2 || after > RETRY_WINDOW { return false }
+    let now = std.sys.Clock.now()
+    let started = budget.started ?? now
+    budget.started = .Some(started)
+    let half = 250_000_000u64 << budget.rejections
+    let bytes = std.sys.Random.bytes(1) ?? fail ModelError.Connect
+    let delay = std.num.max(after, half + half * bytes[0].to_u64() / 255)
+    let end = now.saturating_add(delay)
+    if end.saturating_sub(started) > RETRY_WINDOW { return false }
+    budget.rejections += 1
+    retry_sleep(jobs, end)?
+    std.sys.Clock.now().saturating_sub(started) <= RETRY_WINDOW
+}
+
+priv fn retry_sleep(jobs: Jobs, end: u64) needs { std.sys.Clock, std.sys.Process } fails { ModelError } {
+    loop {
+        if stopping(jobs) { fail ModelError.Interrupted }
+        let current = std.sys.Clock.now()
+        if current >= end { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(INTERRUPT_SLICE, end - current).to_i64() })
+    }
+}

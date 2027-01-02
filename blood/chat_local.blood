@@ -1,0 +1,145 @@
+/// src/bin/freehands/ui/chat/feed/local.rs. A link is a document-relative
+/// URL, never a shell argument or permission to navigate outside the checkout.
+namespace freehands
+
+priv fn link_text(value: str) -> bool {
+    if value.is_empty() { return false }
+    for (_, c) in value.char_indices() { if c < 32 || c >= 127 && c <= 159 { return false } }
+    true
+}
+
+priv fn web_link(link: str) -> bool {
+    if !link_text(link) { return false }
+    let url = std.url.parse_view(link) ?? return false
+    !url.host.is_empty() && (std.text.eq_ignore_ascii_case(url.scheme, "http") || std.text.eq_ignore_ascii_case(url.scheme, "https"))
+}
+
+priv fn normalized_link(path: str, windows: bool) -> str {
+    if !windows { return path.clone() }
+    let value = path.replace("\\", "/")
+    if value.starts_with("//?/") { value = value[4..value.len()].clone() }
+    value
+}
+
+priv fn strip_checkout(root: str, name: str, windows: bool) -> Option<str> {
+    let dir = normalized_link(root, windows)
+    let prefix = if dir.ends_with("/") { dir } else { "$dir/" }
+    if name.len() <= prefix.len() { return .None }
+    if windows {
+        if !std.text.ascii_lower_str(name).starts_with(std.text.ascii_lower_str(prefix)) { return .None }
+    } else if !name.starts_with(prefix) { return .None }
+    .Some(name[prefix.len()..name.len()].clone())
+}
+
+priv fn local_link(root: str, base: str, link: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    if !link_text(link) || link.starts_with("//") || link.starts_with("\\") { return .None }
+    let end = std.num.min(link.find("?") ?? link.len(), link.find("#") ?? link.len())
+    if end == 0 { return .None }
+    let win = std.os.target() is .Windows
+    let raw = normalized_link(link[0..end].clone(), win)
+    let absolute = std.path.is_abs_in(std.path.host_flavor(), raw)
+    let parts: Vec<str> = []
+    let rest = raw.clone()
+    let decode = true
+    if absolute {
+        let literal = strip_checkout(root, raw, win)
+        if literal is .Some(name) && (!raw.contains("%") || (std.sys.Fs.exists(raw) ?? false)) {
+            rest = name.clone()
+        } else {
+            let path = ""
+            std.enc.push_percent_decode(mut path, raw) ?? return .None
+            let real = std.os.physical_path(root) ?? return .None
+            rest = strip_checkout(root, path, win) ?? strip_checkout(real, path, win) ?? return .None
+        }
+        decode = false
+    } else if !base.is_empty() {
+        for part in base.split("/") { parts.push(part.clone()) }
+    }
+    for piece in rest.split("/") {
+        if piece.is_empty() { continue }
+        let part = ""
+        if decode { std.enc.push_percent_decode(mut part, piece) ?? return .None } else { part.push(piece) }
+        if part == "." { continue }
+        if part == ".." {
+            if absolute || parts.is_empty() { return .None }
+            let _ = try parts.pop()
+            continue
+        }
+        if !link_text(part) || part.contains(":") || part.contains("/") || part.contains("\\") { return .None }
+        parts.push(part)
+    }
+    if parts.is_empty() { return .None }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// Pin each directory while opening the next one. Nonblocking opens keep
+/// a substituted FIFO from stalling the reader before descriptor validation.
+priv fn read_local(root: str, name: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let bad = provider_error("Cannot preview file")
+    let real = std.os.physical_path(root) ?? fail bad
+    let parts = name.split("/")
+    for part in parts {
+        if !link_text(part) || part == "." || part == ".." || part.contains(":") || part.contains("\\") { fail bad }
+    }
+    if std.os.target() is .Windows {
+        let at = real.clone()
+        for part in parts {
+            let _ = branch_slug(part)?
+            if part.ends_with(" ") || part.ends_with(".") { fail bad }
+            at = child_path(at, part)
+            if std.sys.Fs.lstat(at)?.kind == .Symlink { fail bad }
+        }
+        let resolved = std.os.physical_path(at) ?? fail bad
+        if strip_checkout(real, normalized_link(resolved, true), true) is .None { fail bad }
+        return std.sys.Fs.read_regular_bounded_nofollow(resolved, limit)?
+    }
+    let dir = std.os.DirFd.open_dir_nofollow(real) ?? fail bad
+    defer std.os.DirFd.close_quiet(move dir)
+    let last = parts.len()-1
+    for i in 0..last {
+        let next = dir.open_dir_at_nofollow(parts[i]) ?? fail bad
+        std.os.DirFd.close_quiet(std.mem.replace(mut dir, move next))
+    }
+    let flags = std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(parts[last], flags, 0) ?? fail bad
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_regular_bounded_fd(fd, limit)?
+}
+
+priv fn load_document(root: str, name: str) -> Option<Body> needs { std.sys.Fs, std.os.Libc } {
+    let bytes = read_local(root, name, 1 << 20) ?? return .None
+    let text = bytes.into_str() ?? return .None
+    if text.contains("\0") { return .None }
+    let ext = if (try name.rfind(".")).ok() is .Some(i) { name[i+1..name.len()].lower() } else { "" }
+    if ext == "md" || ext == "markdown" || ext == "mdx" { return .Some(markdown_body(text)) }
+    let source = Body {}
+    let filename = std.path.file_name(name) ?? ""
+    let hint = match filename {
+        "Makefile" | "Dockerfile" => "bash"
+        "BUILD" | "WORKSPACE" | "BUILD.bazel" | "MODULE.bazel" => "starlark"
+        _ => ext
+    }
+    if text.starts_with("#!") {
+        let first = text[0..text.floor_char_boundary(std.bytes.find_byte(text,0,std.num.min(text.len(),256u64),'\n'))]
+        if first.contains("python") { hint = "python" }
+        else if first.contains("node") { hint = "javascript" }
+        else if first.contains("sh") { hint = "bash" }
+    }
+    let lexer = syntax.start(syntax_label(hint))
+    let offset = 0u64
+    let tokens: Vec<syntax.Span> = []
+    let n = 0u64
+    let clean = terminal.sanitize(text.replace("\t", "    "))
+    let last = if clean.ends_with("\n") { clean.len()-1 } else { clean.len() }
+    for line in clean[0..last].clone().split("\n") {
+        if n > 0 { ink_text(mut source, "\n") }
+        n += 1
+        ink_text(mut source, "$n  ", Ink { tone: .Comment })
+        offset += line.len()+1
+        if offset > 128*1024 || line.len() >= 16384 { ink_text(mut source,line); continue }
+        syntax.lex_line(mut lexer, line, mut tokens)
+        if hint == "bash" || hint == "sh" { shell_commands(line,mut tokens) }
+        for token in tokens { ink_text(mut source, line[token.start..token.end], Ink { tone: token.tone }) }
+    }
+    .Some(move source)
+}

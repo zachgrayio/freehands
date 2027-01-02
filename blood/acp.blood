@@ -1,0 +1,259 @@
+/// ACP v1 dispatcher. An idle session owns a Lane; while busy the turn
+/// thread owns it, with only a cancellation handle left in the dispatcher.
+namespace freehands
+
+priv const ACP_INIT: str = r#"{"protocolVersion":1,"agentInfo":{"name":"freehands","version":"0.2.0"},"authMethods":[],"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"embeddedContext":true,"audio":false},"mcpCapabilities":{"http":true,"sse":false},"auth":{"status":{}},"sessionCapabilities":{"list":{},"resume":{},"close":{},"title":{},"delete":{}}}}"#
+
+priv struct EditorDefaults {
+    priv login: Vec<(str,str)> = []
+    priv notices: bool = false
+    priv home: str
+    priv options: ExecOptions
+    priv modes: Route
+    priv cfg: std.json.Value
+    priv endpoint: ApiEndpoint
+}
+
+priv linear struct Dispatcher {
+    priv http_pool: PlanPool = plan_pool()
+    priv permits: std.sync.Shared<std.sync.Semaphore> = inspector_budget()
+    // Like the console Control, the inbox survives automatically chained
+    // turns. ACP clients never enqueue instructions or open the window.
+    priv priority: std.sync.Shared<std.sync.Mutex<Priority>> = std.sync.Shared.new_mutex<Priority>(Priority {})
+    priv defaults: EditorDefaults
+    priv drafts: Option<DraftService> = .None
+    priv deletion: Option<std.os.Fd> = .None
+    priv checking: Option<ProviderCheck> = .None
+    priv files: Option<FileIndex> = .None
+    priv branch: Option<ChatTask> = .None
+    priv discovery: Option<ChatTask> = .None
+    priv discovery_id: u64 = 0
+    priv pages: Vec<PageReader> = Vec.new_linear<PageReader>()
+    priv page_id: u64 = 0
+    priv initialized: bool = false
+    priv setup: Vec<PendingSetup> = Vec.new_linear<PendingSetup>()
+    priv busy: Vec<ActiveTurn>
+    priv ready: Vec<Lane>
+    priv output: std.sync.Sink<TurnEvent>
+    priv console: bool = false
+}
+
+priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let Dispatcher { http_pool, permits, ready, busy, setup, output, priority, drafts, pages, branch, discovery, files, checking, deletion, .. } = move e
+    close_plan_pool(move http_pool)
+    std.sync.Shared.release(move permits)
+    close_pin(move deletion)
+    if move checking is .Some(job) { stop_check(move job) }
+    if move files is .Some(idx) { close_index(move idx) }
+    if move discovery is .Some(job) { stop_task(move job) }
+    if move branch is .Some(w) { stop_task(move w) }
+    for reader in move pages { close_reader(move reader) }
+    if move drafts is .Some(service) { close_drafts(move service) }
+    std.sync.Shared.release_mutex(move priority)
+    for task in busy.view_linear() { task.cancel.close() }
+    for task in move setup { if move join_setup(move task) is .Some(lane) { release_lane(move lane) } }
+    for task in move busy { release_lane(join_turn(move task)) }
+    for lane in move ready { release_lane(move lane) }
+    output.close()
+    std.sync.Sink.release(move output)
+}
+
+priv fn editor_request(mut e: Dispatcher, id: str, method: str, args: std.json.Value) -> Option<str> needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} fails { RpcError } {
+    if method == "initialize" {
+        let version = count(args, "protocolVersion") ?? fail bad_params()
+        if version > 65535 { fail bad_params() }
+        if e.initialized || version == 0 { fail bad_request() }
+        if args.get_view("clientCapabilities") is .Some(caps) && caps.get_view("session") is .Some(session) &&
+            session.get_view("notices") is .Some(notices) && notices.is_object() { e.defaults.notices = true }
+        e.initialized = true
+        return .Some(ACP_INIT)
+    }
+    if !e.initialized { fail bad_request() }
+    let methods: Vec<str> = ["auth/status", "session/new", "session/delete", "session/resume", "session/load", "session/list", "session/close", "session/prompt", "session/set_title", "session/set_config_option"]
+    if !methods.contains(method) {
+        fail RpcError { code: -32601, reason: "Method not found" }
+    }
+    if !args.is_object() { fail bad_params() }
+    if method == "auth/status" {
+        let state = auth_status(e.defaults.endpoint, e.defaults.options.memory)
+        return .Some("{\"state\":\"$state\"}")
+    }
+    if method == "session/list" { return .Some(list_page(e.defaults.home, args)?) }
+    let fresh = method == "session/new"
+    let sid = if fresh { "" } else { required_text(args, "sessionId")? }
+    let n = e.setup.len_linear()
+    while n > 0 {
+        n -= 1
+        let pending = e.setup.view_linear()[n]
+        let selected = !fresh && pending.sid == sid
+        let closing = selected && method == "session/close"
+        if closing {
+            let queued = pending.closes.with_mutex(|mut q: CloseQueue| {
+                if q.sealed { return 0u64 }
+                if q.ids.len() >= 63 { return 2u64 }
+                q.ids.push(id.clone())
+                1u64
+            })
+            if queued == 1 { return .None }
+            if queued == 2 { fail setup_limit() }
+        }
+        if closing || pending.done.len() > 0 || pending.thread.is_finished() {
+            let task = e.setup.swap_remove(n) ?? fail RpcError {}
+            if move join_setup(move task) is .Some(lane) { e.ready.push_linear(move lane) }
+        } else if !fresh && pending.sid == sid { fail busy(sid) }
+    }
+    let j = e.busy.len_linear()
+    while j > 0 {
+        j -= 1
+        let selected = e.busy.view_linear()[j].sid == sid
+        if selected && method == "session/close" {
+            let active = e.busy.swap_remove(j) ?? fail RpcError {}
+            active.cancel.close()
+            start_setup(mut e, id, method, sid, args, .None, .Some(move active))?
+            return .None
+        }
+        if e.busy.view_linear()[j].done.len() > 0 {
+            let active = e.busy.swap_remove(j) ?? fail RpcError {}
+            e.ready.push_linear(join_turn(move active))
+        } else if selected { fail busy(sid) }
+    }
+    let d = e.defaults
+    let index = 0u64
+    while index < e.ready.len_linear() && e.ready.view_linear()[index].record.meta.id != sid { index += 1 }
+    let open = index < e.ready.len_linear()
+    let root = std.path.join(d.home, "sessions")
+    match method {
+        "session/close" => {
+            if !open { return .Some("{}") }
+            let lane = e.ready.swap_remove(index) ?? fail RpcError {}
+            start_setup(mut e, id, method, sid, args, .Some(move lane), .None)?
+            .None
+        }
+        "session/delete" => {
+            let uuid = full_id(sid)?
+            if open { fail busy(sid) }
+            if metadata(root, sid) is .Some(selected) {
+                try { remove_session(d.home, selected, uuid, false)? } catch {
+                    std.sys.IoError { kind, path } => fail storage_error(sid, std.sys.IoError { kind, path })
+                }
+            }
+            .Some("{}")
+        }
+        "session/set_title" => {
+            let _ = full_id(sid)?
+            let title = field(args, "title").trim()
+            if title.is_empty() || picker_title(title) != title || single(title) != title { fail bad_params() }
+            let result = try {
+                if open { update_property(std.path.join(root, sid), "title", title)? }
+                else {
+                    let row = metadata(root, sid) ?? fail std.sys.io(.NotFound, sid)
+                    rename_session(d.home, row, title)?
+                }
+            }
+            if result is .Err(error) { fail storage_error(sid, error) }
+            if open {
+                let lane = e.ready.swap_remove(index) ?? fail RpcError {}
+                lane.record.meta.title = title.clone()
+                let _ = try publish_session(mut lane.peering, lane.record.meta, lane.prefix, "idle")
+                e.ready.push_linear(move lane)
+            }
+            .Some("{\"title\":${std.json.encode(title)}}")
+        }
+        "session/set_config_option" => {
+            let lane = e.ready.swap_remove(index) ?? fail missing(sid)
+            defer e.ready.push_linear(move lane)
+            .Some(configure(mut lane.record, config(d.home) ?? fail RpcError {}, args)?)
+        }
+        "session/new" | "session/load" | "session/resume" => {
+            if !open && e.ready.len_linear() + e.busy.len_linear() + e.setup.len_linear() >= 64 { fail setup_limit() }
+            let existing: Option<Lane> = if open { .Some(e.ready.swap_remove(index) ?? fail RpcError {}) } else { .None }
+            start_setup(mut e, id, method, sid, args, move existing, .None)?
+            .None
+        }
+        "session/prompt" => {
+            if !open { fail missing(sid) }
+            let prompt = editor_prompt(args)?
+            launch_turn(mut e, index, id, prompt)?
+            .None
+        }
+        _ => fail RpcError { code: -32601, reason: "Method not found" }
+    }
+}
+
+priv fn receive_editor(mut e: Dispatcher, move frame: Result<std.json.Value, RpcError>) -> Option<str> needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.os.Libc, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Net,
+} {
+    let msg = match move frame {
+        .Ok(value) => value
+        .Err(error) => return .Some(rpc_reply("null", .Err(error)))
+    }
+    let method = required_text(msg, "method") ?? return .Some(rpc_reply("null", .Err(bad_request())))
+    if field(msg, "jsonrpc") != "2.0" { return .Some(rpc_reply("null", .Err(bad_request()))) }
+    let args = msg.get("params") ?? std.json.object().finish()
+    let key = msg.get_view("id") ?? {
+        if method == "session/cancel" {
+            for active in e.busy.view_linear() { if active.sid == field(args, "sessionId") { active.cancel.close() } }
+        }
+        return .None
+    }
+    if !key.is_null() && !key.is_str() && key.as_i64() is .None { return .Some(rpc_reply("null", .Err(bad_request()))) }
+    let id = std.json.encode(key)
+    match try editor_request(mut e, id, method, args) {
+        .Ok(.None) => .None
+        .Ok(.Some(value)) => .Some(rpc_reply(id, .Ok(value)))
+        .Err(error) => .Some(rpc_reply(id, .Err(error)))
+    }
+}
+
+priv fn serve_editor(login: Vec<(str,str)>, home: str, options: ExecOptions, endpoint: ApiEndpoint, cfg: std.json.Value, modes: Route) -> u8 needs { freehands.peer.Iox, freehands.peer.WriterSys, rustls.Native, std.sys.Dns,
+    CensusSys, std.os.Libc, std.sys.Process, std.sys.Threads, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Stdio,
+} fails { std.sys.IoError } {
+    let lines = std.sync.Channel.new<TurnEvent>(1024)
+    let output = lines.sink()
+    let writing = std.sync.Channel.new<()>(2)
+    let progress = writing.sink()
+    let priority = std.sync.Shared.new_mutex<Priority>(Priority {})
+    defer std.sync.Shared.release_mutex(move priority)
+    let monitor = EditorWatch { home: endpoint.home.clone(), priority: priority.share(), writing: move writing, stop: output.share() }
+    let watchdog = match std.sys.Thread.spawn(move monitor, std.sys.Thread.Options {}, watch_editor) {
+        .Ok(handle) => handle
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let EditorWatch { writing, stop, priority: shared, .. } = move arg
+            std.sync.Shared.release_mutex(move shared)
+            std.sync.Sink.release(move stop)
+            std.sync.Sink.release(move progress)
+            std.sync.Channel.release(move writing)
+            std.sync.Channel.release(move lines)
+            std.sync.Sink.release(move output)
+            fail provider_error("ACP output monitor")
+        }
+    }
+    defer std.sys.Thread.join(move watchdog)
+    let task = EditorWriter { lines: move lines, progress: move progress }
+    let writer = match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, write_editor) {
+        .Ok(handle) => handle
+        .Err(error) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move error
+            let EditorWriter { lines, progress } = move arg
+            std.sync.Sink.release(move progress)
+            std.sync.Channel.release(move lines)
+            std.sync.Sink.release(move output)
+            fail provider_error("ACP output thread")
+        }
+    }
+    defer std.sys.Thread.join(move writer)
+    let defaults = EditorDefaults { login: login.clone(), home: home.clone(), options: options.clone(), modes: modes.clone(), cfg: cfg.clone(), endpoint: endpoint.clone() }
+    defaults.modes.interactive = true
+    let e = Dispatcher { defaults, priority: priority.share(), output: move output, ready: Vec.new_linear<Lane>(), busy: Vec.new_linear<ActiveTurn>() }
+    defer shutdown_editor(move e)
+    let bytes = std.bytes.Bytes.new()
+    let eof = false
+    loop {
+        let frame = acp_line(mut bytes, mut eof) ?? break
+        if receive_editor(mut e, move frame) is .Some(reply) && e.output.send(.Frame { line: reply }) is .Err(_) { break }
+    }
+    0
+}

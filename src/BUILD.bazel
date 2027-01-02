@@ -3,10 +3,12 @@ load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("//bazel:host_test.bzl", "host_test")
 load("//code_modes:providers.bzl", "BUNDLED_MODES_ENV")
 
+exports_files(["session/models.json", "peer/archive.hex"], visibility = ["//blood:__pkg__"])
+
 filegroup(
     name = "request_templates",
     srcs = glob(["agent/request/*.txt"]),
-    visibility = ["//tests:__pkg__"],
+    visibility = ["//blood:__pkg__", "//tests:__pkg__"],
 )
 
 [rust_library(
@@ -14,7 +16,7 @@ filegroup(
     crate_name = "freehands",
     rustc_env = BUNDLED_MODES_ENV,
     srcs = glob(["**/*.rs"]),
-    compile_data = [":request_templates", "session/models.json"],
+    compile_data = [":request_templates", "session/models.json", "peer/archive.hex"],
     crate_features = [] if headless else crate_data()["crate_features"],
     aliases = aliases(),
     deps = (["//code_modes/protocol"] + all_crate_deps(normal = True, cargo_only = True)) if headless else all_crate_deps(normal = True),
@@ -25,6 +27,7 @@ filegroup(
 
 host_test(
     name = "core_test",
+    visibility = ["//blood:__pkg__"],
     crate = ":core",
     deps = all_crate_deps(normal_dev = True),
 )

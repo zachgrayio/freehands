@@ -6,6 +6,7 @@ use std::time::{Instant, SystemTime};
 impl Group {
     pub(super) async fn packages(&self, model: &mut model::Model, agent: &mut Agent) -> Result<()> {
         let i = self.i;
+        let markers = marker::Markers::new(&self.dir)?;
         let mut view = agent.peer_view().context("no peer view")?;
         view.wait_for(|v| v.peers.len() == self.n - 1).await?;
         self.barrier("ready").await?;
@@ -34,7 +35,7 @@ impl Group {
             );
             self.barrier(&format!("ready-{round}")).await?;
             if !parallel && i > 0 {
-                self.markers
+                markers
                     .wait(&self.dir.join(format!("timing-{round}-{}", i - 1)))
                     .await?;
             }
