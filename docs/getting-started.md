@@ -161,6 +161,19 @@ ChatGPT login defaults to WebSockets and can fall back to HTTP/2 before submissi
 
 SELF uses `store: false`. On the same live WebSocket it can send just new input. Editing earlier history or reconnecting sends full history again. Use `--self-continuation=false` to always send full history without disabling steering. Non-loopback custom providers require `--self-continuation=true` to opt in.
 
+## Model connection retries
+
+By default, each model request can reconnect **100 times**, waiting **5 seconds** between attempts. Stop or cancel the turn to interrupt the wait. The limit counts retries after the first attempt, not tool calls; connection and response timeouts are additional.
+
+| `/settings` or `config.json` | Environment override | Default | Range |
+|---|---|---:|---:|
+| `model_retries` | `FREEHANDS_MODEL_RETRIES` | 100 | 0–10000 |
+| `model_retry_delay_ms` | `FREEHANDS_MODEL_RETRY_DELAY_MS` | 5000 | 1–3600000 ms |
+
+Restart to apply saved changes. Set `model_retries` to `0` to disable automatic connection retries. Provider throttling has a [separate budget](acp.md).
+
+If a SELF stream drops, Freehands discards the incomplete response and resends local history, including completed tool results. It does not rerun the tool to recover. Already streamed text may remain visible, and the provider may bill both generations. A stored API response or a live steer cannot safely be reconstructed after submission; review the session before resuming in those cases.
+
 ## Development
 
 Use [Bazel](../bazel/README.md#tests-and-benchmarks) from the repository root. The test targets build the workers they need.

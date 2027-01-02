@@ -443,6 +443,10 @@ async fn premature_http_end_distinguishes_done_eof_and_truncated_frame() -> Resu
             format!("HTTP stream ended without response.completed ({reason}; events received: 1)")
         );
         assert!(!transport.rejected);
+        assert_eq!(
+            matches!(transport.transient, Some(Transient::StreamInterrupted)),
+            path != "done"
+        );
     }
     server.abort();
     Ok(())

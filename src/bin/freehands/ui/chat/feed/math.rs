@@ -27,7 +27,7 @@ pub(super) fn delimiters(raw: &str, flags: Options) -> Cow<'_, str> {
             Event::End(TagEnd::CodeBlock) => code = false,
             Event::Text(_) if !code => {
                 let at = range.start;
-                if raw[..at].ends_with('\\') {
+                if escaped(raw, at) {
                     match raw.as_bytes().get(at) {
                         Some(b'(') => open = Some((at, b')', "$")),
                         Some(b'[') => open = Some((at, b']', "$$")),
@@ -36,11 +36,14 @@ pub(super) fn delimiters(raw: &str, flags: Options) -> Cow<'_, str> {
                                 && close == *ch
                             {
                                 open = None;
-                                let body = raw[start + 1..at - 1].trim();
+                                // Preserve line breaks for the math-enabled parser: it
+                                // strips blockquote/list prefixes on continuation lines.
+                                let source = &raw[start + 1..at - 1];
+                                let body = source.trim();
                                 if !body.is_empty() && !body.contains('$') {
                                     out.push_str(&raw[from..start - 1]);
                                     out.push_str(marker);
-                                    out.push_str(body);
+                                    out.push_str(if source.contains('\n') { source } else { body });
                                     out.push_str(marker);
                                     from = at + 1;
                                 }
@@ -54,7 +57,10 @@ pub(super) fn delimiters(raw: &str, flags: Options) -> Cow<'_, str> {
                 if open.is_none() {
                     for (i, _) in raw[range].match_indices('$') {
                         let pos = at + i;
-                        if !raw[..pos].ends_with(['\\', '$']) && price(&raw[pos + 1..]) {
+                        if !escaped(raw, pos)
+                            && !raw[..pos].ends_with('$')
+                            && price(&raw[pos + 1..])
+                        {
                             out.push_str(&raw[from..pos]);
                             out.push('\\');
                             from = pos;
@@ -75,6 +81,11 @@ pub(super) fn delimiters(raw: &str, flags: Options) -> Cow<'_, str> {
         out.push_str(&raw[from..]);
         Cow::Owned(out)
     }
+}
+
+fn escaped(raw: &str, at: usize) -> bool {
+    let before = &raw[..at];
+    (at - before.trim_end_matches('\\').len()) % 2 == 1
 }
 
 fn price(after: &str) -> bool {
@@ -153,6 +164,30 @@ pub(super) fn events<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latex_escape_parity_and_container_prefixes() {
+        let flags = Options::ENABLE_MATH;
+        for raw in [r"\\(x^2\)", r"\(x^2\\)", r"\\[x^2\]", r"\[x^2\\]"] {
+            assert_eq!(delimiters(raw, flags), raw);
+        }
+        assert_eq!(delimiters(r"\\\(x^2\)", flags), r"\\$x^2$");
+        for (raw, expected) in [
+            ("> \\[\n> x^2\n> \\]", "x^2"),
+            ("> > \\[\r\n> > x^2\r\n> > \\]", "x^2"),
+            ("> \\[\n> \\sqrt{x^2}\n> \\]", r"\sqrt{x^2}"),
+            ("> \\[\n> x > y\n> \\]", "x > y"),
+        ] {
+            let normalized = delimiters(raw, flags);
+            let body = Parser::new_ext(&normalized, flags)
+                .find_map(|event| match event {
+                    Event::DisplayMath(body) => Some(body),
+                    _ => None,
+                })
+                .expect("display math inside quote");
+            assert_eq!(body.trim(), expected, "{normalized:?}");
+        }
+    }
 
     #[test]
     fn latex_render_or_preserve_source() {

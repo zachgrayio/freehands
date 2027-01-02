@@ -24,6 +24,21 @@ pub fn check_wait(wait: u64) -> Result<()> {
     Ok(())
 }
 
+impl Launch {
+    pub fn check_retries(&self) -> Result<()> {
+        ensure!(
+            self.model_retries.is_none_or(|n| n <= 10000),
+            "model_retries must be 0..=10000"
+        );
+        ensure!(
+            self.model_retry_delay_ms
+                .is_none_or(|n| (1..=3600000).contains(&n)),
+            "model_retry_delay_ms must be 1..=3600000"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct Launch {
     /// Code mode for new sessions. Auto lets the agent choose per call.
@@ -45,6 +60,12 @@ pub struct Launch {
     /// Maximum peer reservation wait in milliseconds. Defaults to 5000.
     #[schemars(range(max = MAX_WAIT))]
     pub peer_claim_wait_ms: Option<u64>,
+    /// Connection retries per model request. Defaults to 100. Zero disables reconnects. Restart to apply.
+    #[schemars(range(max = 10000))]
+    pub model_retries: Option<u32>,
+    /// Delay between model connection attempts in milliseconds. Defaults to 5000. Restart to apply.
+    #[schemars(range(min = 1, max = 3600000))]
+    pub model_retry_delay_ms: Option<u64>,
 }
 
 /// Explicit launch flags always outrank file defaults. Keep these separate

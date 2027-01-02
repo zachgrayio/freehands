@@ -48,6 +48,10 @@ pub struct Settings {
     pub headless: bool,
     /// Model steps per submission. Interactive frontends remove the headless cap.
     pub max_turns: Option<std::num::NonZeroU64>,
+    /// Maximum connection retries per model request (zero disables reconnects).
+    pub model_retries: u32,
+    /// Fixed, cancellation-aware backoff between model connection attempts.
+    pub model_retry_delay: Duration,
     /// Use WebSockets for ChatGPT steering even without incremental history.
     pub chatgpt_websocket: bool,
     /// Allow connection-local SELF continuation on OpenAI and loopback proxy endpoints.
@@ -171,6 +175,8 @@ impl Settings {
             context_window: None,
             headless: false,
             max_turns: std::num::NonZeroU64::new(1_000),
+            model_retries: 100,
+            model_retry_delay: Duration::from_secs(5),
             chatgpt_websocket: true,
             self_continuation: true,
             custom_continuation: false,
