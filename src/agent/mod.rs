@@ -618,7 +618,7 @@ impl<R: shell::Runner> Agent<R> {
             let r = Box::pin(active.0.run(text, pastes, &turn, &mut solo)).await;
             let cleanup = active.0.runner.finish_turn().await;
             if let Some(activity) = &mut active.0.activity {
-                activity.flush(&active.0.session, c, true).await;
+                activity.flush(c, true).await;
             }
             (r, cleanup)
         };

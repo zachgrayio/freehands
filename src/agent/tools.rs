@@ -320,7 +320,7 @@ impl<R: shell::Runner> Agent<R> {
                 w.save(&self.session, c, diff, commands).await;
             }
             if let Some(activity) = &mut self.activity {
-                activity.flush(&self.session, c, false).await;
+                activity.flush(c, false).await;
             }
             released?;
             if let Some(p) = &mut self.peer {

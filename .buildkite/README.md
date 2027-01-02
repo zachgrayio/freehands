@@ -3,7 +3,7 @@
 CI pipelines are defined as code in Rust using [rust-buildkite](https://github.com/zachgrayio/rust-buildkite) (`bazel` macros) rather than hand-maintained YAML.
 
 - **[pipeline.yml](pipeline.yml)** is only a VCS mirror of the entrypoint, which is directly stored in the Buildkite backend. It runs the standalone generator crate ([tools/ci/Cargo.toml](../tools/ci/Cargo.toml)) and uploads its stdout into the current build. This is a standard approach to dynamic pipelines in Buildkite.
-- **[gen_ci_pipeline.rs](../tools/ci/src/bin/gen_ci_pipeline.rs)** defines all jobs: PR `Rust checks` (`fastbuild`), native Linux/macOS/Windows Bazel test and packaging steps (`fastbuild` on PRs, `opt` on `main` and tags), optional `[bench-modes]` Linux benchmarks, and tag-driven release jobs.
+- **[gen_ci_pipeline.rs](../tools/ci/src/bin/gen_ci_pipeline.rs)** defines all jobs: PR `Rust checks` (`fastbuild`), native Linux/macOS/Windows Bazel test and packaging steps (`fastbuild` on PRs, `opt` on `main` and tags), optional `[bench-modes]` Linux benchmarks and `[bench-audit]` [native PR measurements](../docs/filesystem-activity.md#measure-locally), and tag-driven release jobs.
 - **[hooks/pre-command](hooks/pre-command)** configures BuildBuddy auth (`BB_API_KEY`) and macOS Bazelisk before commands run. Secrets used by the pipeline: `BB_API_KEY`, `PACKAGES_TOKEN` (toolchain image), and `GITHUB_RELEASE_TOKEN` (protected release tags only).
 
 The generator returns a typed `Pipeline`. The executable prints the native `pipeline.inline_upload().render()` payload for `buildkite-agent pipeline upload`. Declare conditions in the DSL, not in a second pass over generated steps.

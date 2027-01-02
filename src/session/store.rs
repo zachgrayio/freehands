@@ -225,16 +225,20 @@ impl super::EventLog {
     }
 
     pub(crate) async fn background(self, data: Value) -> Result<()> {
+        self.record("notebook_job", data).await
+    }
+
+    pub(crate) async fn record<T: Serialize + Send + 'static>(
+        self,
+        kind: &'static str,
+        data: T,
+    ) -> Result<()> {
         #[derive(Serialize)]
-        struct Background {
+        struct Background<T> {
             kind: &'static str,
-            data: Value,
+            data: T,
         }
-        self.append(Background {
-            kind: "notebook_job",
-            data,
-        })
-        .await?;
+        self.append(Background { kind, data }).await?;
         Ok(())
     }
 }

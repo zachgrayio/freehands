@@ -2,23 +2,28 @@
 //! The watcher sees unrelated processes too. Never turn its output into tool
 //! results, edit claims or restore actions. Worker-supplied paths are data only.
 use super::{Control, Event};
-use crate::session::{Session, undo::resolved};
+use crate::session::{EventLog, Session, undo::resolved};
 use freehands_code_mode::WriteLog;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use std::{
+    collections::VecDeque,
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use tokio::sync::mpsc;
 
 const PATH_LIMIT: usize = 4096;
 const BATCH_LIMIT: usize = 128;
+const QUEUE_LIMIT: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Activity {
     watch: Option<RecommendedWatcher>,
     pending: Arc<Mutex<Inbox>>,
+    wake: Option<mpsc::Sender<()>>,
+    writer: Option<tokio::task::JoinHandle<()>>,
     started: bool,
     pub(super) root: PathBuf,
 }
@@ -26,28 +31,38 @@ pub(super) struct Activity {
 #[derive(Default)]
 struct Inbox {
     roots: Vec<PathBuf>,
+    ready: VecDeque<Batch>,
     batch: Batch,
+    summary: Summary,
 }
 
 #[derive(Default)]
+struct Summary {
+    names: Vec<String>,
+    gap: bool,
+}
+
+#[derive(Default, serde::Serialize)]
 struct Batch {
     paths: indexmap::IndexMap<String, &'static str>,
     incomplete: bool,
 }
 
-impl Batch {
+impl Inbox {
+    // Never block a native callback on disk I/O. Only the small sample lives
+    // until the next chat notice. Full batches drain even during a long tool.
     fn observe(
         &mut self,
         event: notify::Result<notify::Event>,
-        roots: &[PathBuf],
+        wake: &mpsc::Sender<()>,
         cwd: &Path,
         session: &Path,
     ) {
         let Ok(e) = event else {
-            self.incomplete = true;
+            self.batch.incomplete = true;
             return;
         };
-        self.incomplete |= e.need_rescan();
+        self.batch.incomplete |= e.need_rescan();
         let op = match e.kind {
             EventKind::Create(_) => "create",
             EventKind::Remove(_) => "delete",
@@ -55,33 +70,90 @@ impl Batch {
             EventKind::Modify(_) => "update",
             EventKind::Access(_) => return,
             _ => {
-                self.incomplete = true;
+                self.batch.incomplete = true;
                 return;
             }
         };
         for p in &e.paths {
-            if roots.contains(p) {
+            if self.roots.contains(p) {
                 // Directory mtime changes do not mean the watch was lost.
-                self.incomplete |= matches!(op, "delete" | "rename");
+                self.batch.incomplete |= matches!(op, "delete" | "rename");
                 continue;
             }
             if p.starts_with(cwd)
                 || p.starts_with(session)
-                || !roots.iter().any(|r| p.parent() == Some(r))
+                || !self.roots.iter().any(|r| p.parent() == Some(r))
             {
                 continue;
             }
             let Some(name) = p.to_str().filter(|s| s.len() <= PATH_LIMIT) else {
-                self.incomplete = true;
+                self.batch.incomplete = true;
                 continue;
             };
-            if self.paths.len() == BATCH_LIMIT && !self.paths.contains_key(name) {
-                self.incomplete = true;
-            } else {
-                self.paths.insert(name.into(), op);
+            if self.summary.names.len() < 4 && !self.summary.names.iter().any(|s| s == name) {
+                self.summary.names.push(name.to_owned());
+            }
+            self.batch.paths.insert(name.to_owned(), op);
+            if self.batch.paths.len() == BATCH_LIMIT {
+                if self.ready.len() < QUEUE_LIMIT {
+                    self.ready.push_back(std::mem::take(&mut self.batch));
+                } else {
+                    self.batch.paths.clear();
+                    self.batch.incomplete = true;
+                }
+                let _ = wake.try_send(());
             }
         }
     }
+
+    fn drain(&mut self) -> VecDeque<Batch> {
+        let mut batches = std::mem::take(&mut self.ready);
+        if self.batch.incomplete || !self.batch.paths.is_empty() {
+            batches.push_back(std::mem::take(&mut self.batch));
+        }
+        self.summary.gap |= batches.iter().any(|b| b.incomplete);
+        batches
+    }
+}
+
+async fn persist(log: EventLog, pending: Arc<Mutex<Inbox>>, mut wake: mpsc::Receiver<()>) {
+    // Coalesce wakeups, not records. Flush sparse notifications within 250ms
+    // even between calls. Closing the last sender requests a final drain.
+    let mut failed = false;
+    loop {
+        let closed = matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), wake.recv()).await,
+            Ok(None)
+        );
+        let batches = pending.lock().expect("filesystem activity").drain();
+        for mut batch in batches {
+            batch.incomplete |= failed;
+            failed = log
+                .clone()
+                .record(
+                    "filesystem_activity",
+                    Observed {
+                        source: "observed",
+                        batch,
+                    },
+                )
+                .await
+                .is_err();
+            if failed {
+                pending.lock().expect("filesystem activity").summary.gap = true;
+            }
+        }
+        if closed {
+            break;
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Observed {
+    source: &'static str,
+    #[serde(flatten)]
+    batch: Batch,
 }
 
 fn directories(cwd: &Path) -> (Vec<PathBuf>, bool) {
@@ -216,6 +288,16 @@ impl Activity {
         self.started = true;
         let cwd = s.meta.cwd.clone();
         let session = s.dir.clone();
+        let (wake, rx) = mpsc::channel(1);
+        self.writer = Some(tokio::spawn(persist(
+            s.event_log(),
+            self.pending.clone(),
+            rx,
+        )));
+        // Some backends release their handler on a different thread. Only
+        // in-flight callbacks, not the handler lifetime, may delay shutdown.
+        let weak = wake.downgrade();
+        self.wake = Some(wake);
         let pending = self.pending.clone();
         let result = tokio::task::spawn_blocking(move || {
             let cwd = resolved(&cwd).ok()?;
@@ -223,9 +305,9 @@ impl Activity {
             let (dirs, mut incomplete) = directories(&cwd);
             let root = cwd.clone();
             let mut w = notify::recommended_watcher(move |event| {
+                let Some(wake) = weak.upgrade() else { return };
                 let mut inbox = pending.lock().expect("filesystem activity");
-                let Inbox { roots, batch } = &mut *inbox;
-                batch.observe(event, roots, &cwd, &session);
+                inbox.observe(event, &wake, &cwd, &session);
             })
             .ok()?;
             let mut active = Vec::new();
@@ -271,28 +353,34 @@ impl Activity {
         }
     }
 
-    pub(super) async fn flush(&mut self, s: &Session, c: &Control, finish: bool) {
+    pub(super) async fn flush(&mut self, c: &Control, finish: bool) {
         if !self.started {
             return;
         }
+        let mut failed = false;
         if finish {
             self.started = false;
             if let Some(w) = self.watch.take() {
                 let _ = tokio::task::spawn_blocking(move || drop(w)).await;
             }
+            self.wake.take();
+            if let Some(writer) = self.writer.take() {
+                failed = writer.await.is_err();
+            }
+        } else if let Some(wake) = &self.wake {
+            let _ = wake.try_send(());
+            failed = wake.is_closed();
         }
-        let batch = std::mem::take(&mut self.pending.lock().expect("filesystem activity").batch);
-        if batch.paths.is_empty() && !batch.incomplete {
-            return;
-        }
-        let data = json!({"source":"observed", "paths":batch.paths, "incomplete":batch.incomplete});
+        let summary = {
+            let mut inbox = self.pending.lock().expect("filesystem activity");
+            inbox.summary.gap |= inbox.batch.incomplete;
+            std::mem::take(&mut inbox.summary)
+        };
         report(
-            s,
             c,
-            data,
             "Observed nearby (unattributed)",
-            batch.paths.keys(),
-            batch.incomplete,
+            summary.names.iter(),
+            summary.gap || failed,
         )
         .await;
     }
@@ -316,29 +404,20 @@ pub(super) async fn helper(
     });
     let data = json!({"source":"helper", "output_file":output, "provider":tool,
         "paths":writes.paths,"incomplete":writes.truncated});
+    let failed = s.log("filesystem_activity", data).await.is_err();
     report(
-        s,
         c,
-        data,
         "Helper wrote outside workspace",
         writes
             .paths
             .iter()
             .filter(|p| !Path::new(p).starts_with(root)),
-        writes.truncated,
+        writes.truncated || failed,
     )
     .await;
 }
 
-async fn report<'a>(
-    s: &Session,
-    c: &Control,
-    data: serde_json::Value,
-    label: &str,
-    paths: impl Iterator<Item = &'a String>,
-    mut gap: bool,
-) {
-    gap |= s.log("filesystem_activity", data).await.is_err();
+async fn report<'a>(c: &Control, label: &str, paths: impl Iterator<Item = &'a String>, gap: bool) {
     if !c.has_display() {
         return;
     }
@@ -380,31 +459,49 @@ mod tests {
         let roots = [PathBuf::from("parent")];
         let cwd = roots[0].join("repo");
         let session = roots[0].join("session");
-        let mut batch = Batch::default();
+        let (wake, _rx) = mpsc::channel(1);
+        let mut inbox = Inbox {
+            roots: roots.to_vec(),
+            ..Default::default()
+        };
         let create = || notify::Event::new(EventKind::Create(CreateKind::File));
         for path in [&cwd, &session, &roots[0].join("nested/hidden")] {
-            batch.observe(Ok(create().add_path(path.clone())), &roots, &cwd, &session);
+            inbox.observe(Ok(create().add_path(path.clone())), &wake, &cwd, &session);
         }
-        assert!(batch.paths.is_empty());
+        assert!(inbox.batch.paths.is_empty());
         let name = roots[0].join("visible");
-        batch.observe(Ok(create().add_path(name.clone())), &roots, &cwd, &session);
+        inbox.observe(Ok(create().add_path(name.clone())), &wake, &cwd, &session);
         let delete = notify::Event::new(EventKind::Remove(RemoveKind::File)).add_path(name);
-        batch.observe(Ok(delete), &roots, &cwd, &session);
-        assert_eq!(batch.paths.len(), 1);
-        assert_eq!(batch.paths[0], "delete");
-        assert!(!batch.incomplete);
-        batch.observe(Ok(create().set_flag(Flag::Rescan)), &roots, &cwd, &session);
-        assert!(batch.incomplete);
-        batch.incomplete = false;
+        inbox.observe(Ok(delete), &wake, &cwd, &session);
+        assert_eq!(inbox.batch.paths.len(), 1);
+        assert_eq!(inbox.batch.paths[0], "delete");
+        assert!(!inbox.batch.incomplete);
+        inbox.observe(Ok(create().set_flag(Flag::Rescan)), &wake, &cwd, &session);
+        assert!(inbox.batch.incomplete);
+        inbox.batch.incomplete = false;
         for i in 0..BATCH_LIMIT {
-            batch.observe(
+            inbox.observe(
                 Ok(create().add_path(roots[0].join(i.to_string()))),
-                &roots,
+                &wake,
                 &cwd,
                 &session,
             );
         }
-        assert_eq!(batch.paths.len(), BATCH_LIMIT);
-        assert!(batch.incomplete);
+        assert_eq!(inbox.ready.len(), 1);
+        assert_eq!(inbox.batch.paths.len(), 1);
+        assert!(!inbox.batch.incomplete);
+        assert_eq!(inbox.summary.names.len(), 4);
+        for i in 0..QUEUE_LIMIT * BATCH_LIMIT {
+            inbox.observe(
+                Ok(create().add_path(roots[0].join(format!("more{i}")))),
+                &wake,
+                &cwd,
+                &session,
+            );
+        }
+        assert_eq!(inbox.ready.len(), QUEUE_LIMIT);
+        let batches = inbox.drain();
+        assert!(batches.back().expect("gap marker").incomplete);
+        assert!(inbox.summary.gap);
     }
 }
