@@ -122,6 +122,8 @@ async fn invalid_text_and_external_changes_never_overwrite_disk() -> Result<()> 
         r#"{"compaction":{"threshold_tokens":0}}"#,
         r#"{"pricing_per_token":{"input":-1,"cached_input":0,"output":0}}"#,
         r#"{"peer_claim_wait_ms":60001}"#,
+        r#"{"model_retries":10001}"#,
+        r#"{"model_retry_delay_ms":0}"#,
     ] {
         ctrl(&mut menu, 'a');
         menu.input(Event::Paste(draft.into()));

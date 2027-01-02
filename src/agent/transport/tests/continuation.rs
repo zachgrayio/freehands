@@ -63,6 +63,7 @@ async fn setup_mode(
         Some("fake".into()),
     )?;
     settings.loopback(format!("http://{}", l.local_addr()?));
+    settings.model_retry_delay = Duration::from_millis(10);
     if !incremental {
         settings.self_continuation = false;
     }
@@ -194,6 +195,7 @@ async fn service_restart_does_not_replay_stored_history() -> Result<()> {
 #[tokio::test]
 async fn service_restart_exhausts_the_connection_budget() -> Result<()> {
     let (_dir, listener, mut agent) = setup(false).await?;
+    agent.settings.model_retries = 2;
     let (control, mut events) = Control::new();
     let server = async {
         for _ in 0..3 {
@@ -378,7 +380,6 @@ async fn ambiguous_failures_do_not_resubmit_or_keep_the_parent() -> Result<()> {
     let mut identified = miss();
     identified["response_id"] = json!("started");
     for events in [
-        vec![], // close after submission
         vec![wrong],
         vec![failed],
         vec![other_lane],

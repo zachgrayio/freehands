@@ -236,7 +236,7 @@ impl Transport {
         c: &Control,
     ) -> Result<Vec<Segment>> {
         let Submission {
-            replayable,
+            mut replayable,
             parent,
             body,
             start,
@@ -263,21 +263,36 @@ impl Transport {
                 observed.events,
             ))
         };
-        let socket_error = |observed, phase: &str, error| {
+        // No tools can dispatch until a correlated terminal response returns.
+        // A retry rebuilds the request from local history, not this socket's delta.
+        let disconnect = |transport: &mut Self, allowed: bool, observed, phase, source, code| {
+            if allowed && matches!(code, None | Some(1000 | 1001 | 1005 | 1006 | 1011..=1014)) {
+                transport.transient = Some(Transient::StreamInterrupted);
+            }
+            closed(observed, phase, source, code)
+        };
+        let socket_error = |transport: &mut Self, allowed, observed, phase: &'static str, error| {
             use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
             match error {
                 Error::ConnectionClosed
                 | Error::AlreadyClosed
                 | Error::Io(_)
                 | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => {
-                    anyhow::Error::new(error).context(closed(observed, phase, "transport", None))
+                    anyhow::Error::new(error).context(disconnect(
+                        transport,
+                        allowed,
+                        observed,
+                        phase,
+                        "transport",
+                        None,
+                    ))
                 }
                 _ => anyhow::Error::new(error),
             }
         };
         send_frame(ws, body, "submit", incremental, socket.opened, idle)
             .await?
-            .map_err(|e| socket_error(observed, "submit", e))?;
+            .map_err(|e| socket_error(self, replayable, observed, "submit", e))?;
         let mut deadline = Instant::now() + FIRST;
         let mut left = RESPONSE_BYTES;
         let mut active: Option<String> = None;
@@ -287,24 +302,28 @@ impl Transport {
         let mut first_event = true;
         let steering = c.steering_window();
         loop {
-            ensure!(Instant::now() < deadline, "No model progress");
             let phase = if first_event { "waiting" } else { "streaming" };
+            if Instant::now() >= deadline {
+                return Err(disconnect(self, replayable, observed, phase, "timeout", None).into());
+            }
             let can_steer = active.is_some() && !self.pending() && !rejected;
             steering.set(can_steer);
             let frame = tokio::select! {
                 r = timeout_at(deadline, ws.next()) => {
-                    r.context("No model progress")?
-                        .with_context(|| closed(observed, phase, "eof", None))?
-                        .map_err(|e| socket_error(observed, phase, e))?
+                    r.map_err(|_| disconnect(self, replayable, observed, phase, "timeout", None))?
+                        .ok_or_else(|| disconnect(self, replayable, observed, phase, "eof", None))?
+                        .map_err(|e| socket_error(self, replayable, observed, phase, e))?
                 }
                 text = c.next(), if can_steer => {
+                    // Even a rejected steer or a completed intermediate segment bars replay.
+                    replayable = false;
                     steering.set(false);
                     let parent: String = active.clone().context("Missing active response ID")?;
                     let data = self.prepare_steer(parent,text).await?;
                     ensure!(!c.cancel.is_cancelled(), "Interrupted");
                     send_frame(ws, data, "steer", incremental, socket.opened, idle)
                         .await?
-                        .map_err(|e| socket_error(observed, "steer", e))?;
+                        .map_err(|e| socket_error(self, false, observed, "steer", e))?;
                     c.emit(Event::Line("Steering…".into())).await;
                     continue;
                 }
@@ -317,26 +336,17 @@ impl Transport {
                 Message::Binary(b) => decode(b).await?,
                 Message::Close(frame) => {
                     let code = frame.map(|f| u16::from(f.code));
-                    // Only explicit service restart / try-again-later frames qualify.
-                    // No segment has reached tool dispatch. Never regenerate across
-                    // a steer, even one rejected earlier in this stream.
-                    if replayable
-                        && matches!(code, Some(1012 | 1013))
-                        && observed.last.is_some()
-                        && segments.is_empty()
-                        && !rejected
-                        && !self.pending()
-                        && !self.unrecorded()
-                    {
-                        self.transient = Some(Transient::StreamInterrupted);
-                    }
-                    return Err(closed(observed, phase, "close_frame", code).into());
+                    return Err(
+                        disconnect(self, replayable, observed, phase, "close_frame", code).into(),
+                    );
                 }
                 _ => {
                     timeout(WRITE, ws.flush())
                         .await
-                        .context("WebSocket flush timed out")?
-                        .map_err(|e| socket_error(observed, "flush", e))?;
+                        .map_err(|_| {
+                            disconnect(self, replayable, observed, "flush", "timeout", None)
+                        })?
+                        .map_err(|e| socket_error(self, replayable, observed, "flush", e))?;
                     continue;
                 }
             };
