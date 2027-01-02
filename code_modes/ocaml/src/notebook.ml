@@ -365,6 +365,20 @@ let serve () =
     let ok = Toploop.execute_phrase false fmt (parse source) in
     Format.pp_print_flush fmt ();
     ok in
+  let fingerprint text =
+    if String.length text > 256 * 1024 then "" else
+    let hash = String.fold_left (fun h c ->
+      Int64.mul (Int64.logxor h (Int64.of_int (Char.code c))) 0x100000001b3L)
+      0xcbf29ce484222325L text in
+    Printf.sprintf "%Lu" hash in
+  let writes = ref [] and truncated = ref false in
+  let written path text =
+    try
+      if List.length !writes >= 32 then truncated := true else
+      let path = Unix.realpath path in
+      if String.length path > 4096 || not (String.is_valid_utf_8 path) then truncated := true
+      else writes := (`String path, `String (fingerprint text)) :: !writes
+    with _ -> truncated := true in
   let startup () =
   initialize ();
   (* Publish a typed binding before compiling the prelude. Like pop, install
@@ -375,6 +389,9 @@ let serve () =
   if not (preload "let capture_output : (Unix.file_descr -> 'a) -> 'a * string = fun _ -> failwith \"No pipe\";;")
     then failwith "Cannot initialize bounded capture";
   Toploop.setvalue "capture_output" (Obj.repr capture_output);
+  if not (preload "let notebook_written : string -> string -> unit = fun _ _ -> ();;")
+    then failwith "Cannot initialize notebook writes";
+  Toploop.setvalue "notebook_written" (Obj.repr written);
   if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
   Env.summary !Toploop.toplevel_env in
   let hello = receive input in
@@ -438,8 +455,13 @@ let serve () =
        reap them on Drain. Exiting here would reparent them to launchd. *)
     if not Sys.win32 && children_alive () && Config.system <> "macosx" then
       drain_helpers ();
-    send reply ["type", `String "completed"; "status", `Int (if ok then 0 else 1);
-      "depth", `Int (List.length !stack); "bindings", snapshot]
+    let extra = if !writes = [] && not !truncated then [] else
+      let paths, fingerprints = List.split (List.rev !writes) in
+      ["writes", `Assoc ["paths", `List paths; "fingerprints", `List fingerprints;
+                          "truncated", `Bool !truncated]] in
+    writes := []; truncated := false;
+    send reply (["type", `String "completed"; "status", `Int (if ok then 0 else 1);
+      "depth", `Int (List.length !stack); "bindings", snapshot] @ extra)
   done with End_of_file -> ()
 
 let () = try serve ()

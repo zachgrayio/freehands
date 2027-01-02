@@ -74,6 +74,7 @@ pub struct Feed {
     // Relative directory of a Markdown file displayed instead of chat.
     document: Option<std::path::PathBuf>,
     active_tasks: Option<usize>,
+    ignored_loads: tokio::task::JoinSet<(usize, usize, fold::IgnoredDiffs)>,
     git_loads: tokio::task::JoinSet<(usize, usize, anyhow::Result<std::sync::Arc<String>>)>,
     running: Vec<(String, usize)>,
     pub(super) last_tool_description: Option<String>,

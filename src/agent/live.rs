@@ -145,7 +145,7 @@ impl Live {
     }
     #[cfg(test)]
     pub async fn finish(&mut self, s: &Session, c: &Control) {
-        if let Some((diff, _)) = self.verify(c, false, None).await {
+        if let Some((diff, _)) = self.verify(c, false, None, Default::default()).await {
             self.save(s, c, diff, 1).await;
         }
     }
@@ -154,11 +154,12 @@ impl Live {
         c: &Control,
         coordinated: bool,
         declared: Option<&[String]>,
+        writes: freehands_code_mode::WriteLog,
     ) -> Option<(Diff, Observation)> {
         let (from, commands, ignored) = self.before.take()?;
         match self
             .turn
-            .verify_targets(&from, coordinated, declared, ignored)
+            .verify_targets(&from, coordinated, declared, ignored.with_writes(writes))
             .await
         {
             Ok((mut diff, change)) => {

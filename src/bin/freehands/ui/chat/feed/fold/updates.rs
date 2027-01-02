@@ -264,6 +264,15 @@ impl Feed {
     pub async fn content_loaded(&mut self) {
         let git = tokio::select! {
             result = self.git_loads.join_next(), if !self.git_loads.is_empty() => result,
+            result = self.ignored_loads.join_next(), if !self.ignored_loads.is_empty() => {
+                if let Some(Ok((id, row, previews))) = result
+                    && let Some(Fold { content: Content::Diff(diff), .. }) = self.folds.get_mut(id)
+                {
+                    diff.ignored_previews(previews);
+                    self.viewport.invalidate(row);
+                }
+                return;
+            }
             row = self.images.loaded(&mut self.lines) => {
                 self.viewport.invalidate(row);
                 return;
@@ -281,12 +290,18 @@ impl Feed {
     }
     pub fn ignored_previews(&mut self, previews: freehands::session::undo::IgnoredPreviews) {
         if !previews.is_empty()
-            && let Some(Fold {
-                content: Content::Diff(diff),
+            && let Some(Row {
+                kind: Kind::Fold(id),
                 ..
-            }) = self.folds.last_mut()
+            }) = self.lines.last()
+            && let Content::Diff(diff) = &self.folds[*id].content
+            && let Some(original) = diff.ignored_patch()
         {
-            diff.ignored_previews(previews);
+            let id = *id;
+            let row = self.lines.len() - 1;
+            self.ignored_loads.spawn_blocking(move || {
+                (id, row, super::IgnoredDiffs::prepare(original, previews))
+            });
         }
     }
     pub fn checkpoints(&mut self, saved: freehands::session::undo::Checkpoints) {

@@ -10,6 +10,47 @@ pub use batch::{
     read_text, run,
 };
 
+static WRITES: std::sync::LazyLock<std::sync::Mutex<wire::WriteLog>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Note successful prelude writes, even when a later expression fails.
+/// Nothing in the diagnostic path should change a write's result.
+pub fn write_text(path: &str, text: &str) -> io::Result<()> {
+    std::fs::write(path, text)?;
+    // The host also needs the cell-local report when audit logging is off.
+    if let Ok(mut log) = WRITES.lock() {
+        if log.paths.len() == 32 {
+            log.truncated = true;
+        } else if let Some(p) = std::fs::canonicalize(path)
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .filter(|p| p.len() <= 4096)
+        {
+            #[cfg(windows)]
+            let p = if let Some(unc) = p.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc}")
+            } else if let Some(local) = p.strip_prefix(r"\\?\") {
+                local.to_owned()
+            } else {
+                p
+            };
+            log.paths.push(p);
+            log.fingerprints
+                .push(wire::WriteLog::fingerprint(text.as_bytes()));
+        } else {
+            log.truncated = true;
+        }
+    }
+    Ok(())
+}
+
+pub fn take_writes() -> wire::WriteLog {
+    WRITES
+        .lock()
+        .map(|mut log| std::mem::take(&mut *log))
+        .unwrap_or_default()
+}
+
 // Each worker serves one cell at a time. Parallel helpers share this bounded
 // list and the main loop drains it once when emitting the cell's completion.
 static LAUNCHES: std::sync::Mutex<Vec<wire::Launch>> = std::sync::Mutex::new(Vec::new());

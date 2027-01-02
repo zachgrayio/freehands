@@ -39,6 +39,7 @@ impl Views {
         let tab = match (Slash::from_str(name, false), arg.trim()) {
             (Ok(Slash::Processes), "") => Tab::Processes,
             (Ok(Slash::Peers), "" | "list") | (Ok(Slash::Outbox), "") => Tab::Outbox,
+            (Ok(Slash::Audit), "") => Tab::Audit,
             (Ok(Slash::Trace), "") => Tab::Trace,
             (Ok(Slash::Edits), "") => Tab::Edits,
             (Ok(Slash::Notebook), "") => {

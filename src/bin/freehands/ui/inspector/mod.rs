@@ -1,6 +1,7 @@
 //! Session tools paint into the existing grid. Input is exclusive: while a
 //! page is visible, no keystrokes or clicks reach the chat behind it.
 mod activity;
+mod audit;
 mod data;
 mod input;
 mod notebook;
@@ -49,10 +50,20 @@ struct Row {
 struct Page {
     title: String,
     rows: Vec<Row>,
+    matches: Option<Vec<usize>>,
     roots: Vec<Arc<processes::Node>>,
     processes: data::Cache,
 }
 impl Page {
+    fn len(&self) -> usize {
+        self.matches.as_ref().map_or(self.rows.len(), Vec::len)
+    }
+    fn row(&self, i: usize) -> Option<&Row> {
+        self.rows.get(match &self.matches {
+            Some(indices) => *indices.get(i)?,
+            None => i,
+        })
+    }
     fn new(title: String) -> Self {
         Self {
             title,
@@ -77,6 +88,7 @@ pub(super) enum Intent {
 #[derive(Default)]
 pub(super) struct Inspector {
     pub tab: Tab,
+    query: String,
     tree: processes::Tree,
     page: Page,
     feeds: activity::Feeds,
@@ -194,8 +206,11 @@ impl Inspector {
             return;
         }
         match job.map_err(anyhow::Error::from).and_then(|r| r) {
-            Ok(page) => {
-                let last = page.rows.len().saturating_sub(1);
+            Ok(mut page) => {
+                if self.tab == Tab::Audit {
+                    page.filter_audit(&self.query);
+                }
+                let last = page.len().saturating_sub(1);
                 if self.tail {
                     self.selected = last;
                     self.scroll = 0;
@@ -238,8 +253,7 @@ impl Inspector {
 impl Inspector {
     fn link(&self) -> Link {
         self.page
-            .rows
-            .get(self.selected)
+            .row(self.selected)
             .map(|r| r.link.clone())
             .unwrap_or_default()
     }

@@ -97,6 +97,13 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
         "--test_arg=capacity_rollover",
     ];
     let package_args = (!tagged).then_some("--check");
+    let audit = pre_merge && message.contains("[bench-audit]");
+    let audit_flags = [
+        "--test_arg=--ignored",
+        "--test_arg=--nocapture",
+        "--test_arg=audit_burst",
+        "--test_output=all",
+    ];
     let benchmark = message.contains("[bench-modes]");
     let benchmark_targets = [
         "//tools/worker_bench:protocol",
@@ -131,7 +138,7 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
         presets: {
             verification: {
                 if_changed: {
-                    when: pre_merge && !benchmark,
+                    when: pre_merge && !benchmark && !audit,
                     include: "**",
                     exclude: ["README.md", "docs/**"]
                 }
@@ -172,6 +179,13 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                         target_patterns: "//tools/distribution:package",
                         args: [..package_args]
                     },
+                    if audit {
+                        bazel_test! {
+                            flags: [..audit_flags, ..linux_flags],
+                            validate_targets: false,
+                            target_patterns: "//tests:protocol"
+                        }
+                    },
                     if benchmark {
                         bazel_build! { flags: [..linux_flags], target_patterns: "//src/bin:freehands" },
                         for target in benchmark_targets {
@@ -203,6 +217,13 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                         validate_targets: false,
                         target_patterns: "//tools/distribution:package",
                         args: [..package_args]
+                    },
+                    if audit {
+                        bazel_test! {
+                            flags: [..audit_flags, ..macos_flags],
+                            validate_targets: false,
+                            target_patterns: "//tests:protocol"
+                        }
                     }
                 ],
                 artifact_paths: [..archive("freehands-macos-arm64.tar.gz")]
@@ -220,6 +241,13 @@ fn generate(branch: &str, tag: &str, message: &str) -> Pipeline {
                         validate_targets: false,
                         target_patterns: "//tools/distribution:package",
                         args: [..package_args]
+                    },
+                    if audit {
+                        bazel_test! {
+                            flags: [..audit_flags, ..windows_flags],
+                            validate_targets: false,
+                            target_patterns: "//tests:protocol_windows"
+                        }
                     }
                 ],
                 artifact_paths: [..archive("freehands-windows-x64.zip")]
@@ -395,10 +423,30 @@ mod tests {
     }
 
     #[test]
+    fn audit_benchmark_uses_each_native_protocol_runner() {
+        let pipeline = generate("experiment", "", "[bench-audit]");
+        for os in ["linux", "macos", "windows"] {
+            let step = pipeline
+                .steps
+                .iter()
+                .find(|s| key(s) == os)
+                .expect("native step");
+            let cmd = scripts(step).last().expect("benchmark");
+            assert!(cmd.contains("--test_arg=audit_burst"));
+            assert!(cmd.ends_with(if os == "windows" {
+                "//tests:protocol_windows"
+            } else {
+                "//tests:protocol"
+            }));
+        }
+    }
+
+    #[test]
     fn only_pre_merge_jobs_filter_out_documentation() {
         for (branch, tag, message, filtered) in [
             ("feature", "", "", true),
             ("feature", "", "[bench-modes]", false),
+            ("feature", "", "[bench-audit]", false),
             ("main", "", "", false),
             ("release", "v1.2.3", "", false),
             ("release", "ocaml-sdk-v1", "", false),

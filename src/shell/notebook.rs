@@ -460,6 +460,7 @@ impl Worker {
                     self.send(&Host::JobResult { result }).await?;
                 }
                 Response::Completed {
+                    writes,
                     launches,
                     status,
                     depth,
@@ -483,6 +484,9 @@ impl Worker {
                             && detail.len() <= 4096),
                         "Invalid notebook binding"
                     );
+                    if !writes.empty() {
+                        monitor::history::writes(path, writes);
+                    }
                     if !launches.is_empty() {
                         #[cfg(unix)]
                         let pid = Some(self.leader);

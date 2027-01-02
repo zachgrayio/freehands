@@ -610,7 +610,9 @@ async fn bash_ripgrep_fallback_preserves_pipes_and_arguments() -> Result<()> {
 
 mod jobs;
 
+mod audit;
 mod plugins;
+
 async fn job_session(
     tool: &str,
 ) -> Result<(
@@ -674,7 +676,7 @@ async fn peered_exec_invalidates_only_observed_paths() -> Result<()> {
     let (dir, home, mut a, mut first) =
         start_exec("starlark", tempfile::tempdir()?, false, &["--peer"]).await?;
     let (dir, _home, mut b, mut second) =
-        start_exec_in("starlark", home, dir, false, &["--peer"]).await?;
+        start_exec_in("starlark", home, dir, false, &["--peer"], None).await?;
     let write = |path: &str, value: &str, editing: &[&str]| {
         let code = format!("write('{path}', '{value}')");
         let args = json!({"action":"eval", "code":code, "editing":editing});
@@ -794,7 +796,15 @@ async fn start_exec(
     tokio::process::Child,
     Socket,
 )> {
-    start_exec_in(tool, home, tempfile::tempdir()?, empty_path, exec_options).await
+    start_exec_in(
+        tool,
+        home,
+        tempfile::tempdir()?,
+        empty_path,
+        exec_options,
+        None,
+    )
+    .await
 }
 
 async fn start_exec_in(
@@ -803,6 +813,7 @@ async fn start_exec_in(
     dir: tempfile::TempDir,
     empty_path: bool,
     exec_options: &[&str],
+    activity: Option<bool>,
 ) -> Result<(
     tempfile::TempDir,
     tempfile::TempDir,
@@ -814,6 +825,19 @@ async fn start_exec_in(
     git2::Repository::init(dir.path())?;
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let mut command = tokio::process::Command::new(crate::host::executable());
+    if activity == Some(true) {
+        command.env("FREEHANDS_FS_ACTIVITY", "1");
+    } else {
+        command.env_remove("FREEHANDS_FS_ACTIVITY");
+    }
+    if activity.is_some() {
+        command.env("FREEHANDS_NO_SNAPSHOTS", "1");
+        command
+            .env("FREEHANDS_NOTEBOOK_LOGIN", "0")
+            .env_remove("FREEHANDS_WATCH_DIRS")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
+    }
     if empty_path {
         command
             .env("PATH", dir.path())

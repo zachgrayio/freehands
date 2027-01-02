@@ -149,6 +149,36 @@ pub struct Launch {
     pub command: String,
 }
 
+/// Optional, display-only helper reports. Never use these paths for I/O.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WriteLog {
+    pub paths: Vec<String>,
+    /// Per-path final-write hints for live previews only. Absent on older workers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fingerprints: Vec<String>,
+    pub truncated: bool,
+}
+
+impl WriteLog {
+    /// FNV-1a over the exact helper bytes. A cheap stale-output check, not an
+    /// authentication mechanism. Use strings to avoid JSON number rounding.
+    pub fn fingerprint(bytes: &[u8]) -> String {
+        if bytes.len() > 256 << 10 {
+            return String::new();
+        }
+        bytes
+            .iter()
+            .fold(0xcbf29ce484222325_u64, |hash, b| {
+                (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+            })
+            .to_string()
+    }
+
+    pub fn empty(&self) -> bool {
+        !self.truncated && self.paths.is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Worker {
@@ -170,6 +200,8 @@ pub enum Worker {
         errors: Vec<Diagnostic>,
     },
     Completed {
+        #[serde(default, skip_serializing_if = "WriteLog::empty")]
+        writes: WriteLog,
         status: i32,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         launches: Vec<Launch>,

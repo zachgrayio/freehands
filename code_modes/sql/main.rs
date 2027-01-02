@@ -458,6 +458,7 @@ fn main() -> Result<()> {
                     vec![]
                 };
                 Worker::Completed {
+                    writes: Default::default(),
                     launches: Vec::new(),
                     status,
                     depth,

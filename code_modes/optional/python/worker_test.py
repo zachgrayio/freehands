@@ -1,6 +1,7 @@
 """Drive the distributed worker over real v1 pipes. No user Python or mise."""
 
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -54,6 +55,7 @@ class Worker(unittest.TestCase):
         self.child = subprocess.Popen(
             [sys.executable, *args],
             cwd=self.root,
+            env={**os.environ, "FREEHANDS_FS_ACTIVITY": "1"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=errors,
@@ -62,6 +64,17 @@ class Worker(unittest.TestCase):
         self.sink = self.child.stdin
         self.source = self.child.stdout
         self.addCleanup(self.close)
+
+    def test_helper_paths_are_bounded_and_per_cell(self):
+        self.initialize()
+        result = self.execute("for i in range(33): write(f'item{i}', 'private content')")
+        self.assertEqual(result["status"], 0)
+        self.assertTrue(result["writes"]["truncated"])
+        self.assertEqual(len(result["writes"]["paths"]), 32)
+        self.assertEqual(result["writes"]["fingerprints"], ["11648191440146193265"] * 32)
+        self.assertEqual(Path(result["writes"]["paths"][0]), self.root.resolve() / "item0")
+        self.assertNotIn("private content", str(result["writes"]))
+        self.assertNotIn("writes", self.execute("write('missing/item', 'hidden')"))
 
     def close(self):
         self.sink.close()
