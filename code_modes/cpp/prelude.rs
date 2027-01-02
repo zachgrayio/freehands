@@ -18,11 +18,11 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 extern "C" fn fh_writes(
     out: *mut c_void,
-    add: extern "C" fn(*mut c_void, *const u8, usize),
+    add: extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize),
 ) -> bool {
     let log = worker::take_writes();
-    for path in log.paths {
-        add(out, path.as_ptr(), path.len());
+    for (path, hash) in log.paths.iter().zip(&log.fingerprints) {
+        add(out, path.as_ptr(), path.len(), hash.as_ptr(), hash.len());
     }
     log.truncated
 }

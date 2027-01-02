@@ -1,22 +1,49 @@
 /// Only explicitly declared, ignored regular files are eligible. The ordinary
-/// path records metadata without opening the file. Charge both images, including
-/// repeat edits, against a single turn's budget. No private bytes in Git or JSON.
+/// path is metadata-only. Live chat also checks the final text against the
+/// cell's write helper, never inferring a writer from a watcher or declaration.
 namespace freehands
 
 priv const IGNORED_TURN_BYTES: u64 = 4 << 20
 priv struct IgnoredImage { priv stamp: Stamp, priv text: Option<str> }
 priv struct IgnoredChange { priv before: IgnoredImage, priv after: IgnoredImage }
-priv struct IgnoredPreview { priv before: str, priv after: str }
+priv struct IgnoredPreview { priv name: str, priv status: str, priv before: str, priv after: str }
+
+priv fn private_name(path: str) -> bool {
+    let at = if (try path.rfind("/")) is .Ok(i) { i+1 } else { 0u64 }
+    let name = std.text.ascii_lower_str(path[at..path.len()].clone())
+    name == ".env" || name.starts_with(".env.") || name.ends_with(".pem") || name.ends_with(".key") ||
+        match name { "id_rsa" | "id_ed25519" | ".netrc" | ".npmrc" | "credentials" | "credentials.json" => true, _ => false }
+}
+
+// Treat the worker's report only as a hint for an already validated path.
+// Never open a file named by the worker. Earlier writes may be overwritten.
+priv fn last_write(log: WriteLog, root: str, name: str) -> Option<str> {
+    if log.truncated || log.paths.len() > 32 || log.paths.len() != log.fingerprints.len() { return .None }
+    let windows = std.os.target() is .Windows
+    let path = normalized_link(child_path(root, name), windows)
+    let i = log.paths.len()
+    while i > 0 {
+        i -= 1
+        if normalized_link(log.paths[i], windows) == path {
+            if log.fingerprints[i].is_empty() { return .None }
+            return .Some(log.fingerprints[i].clone())
+        }
+    }
+    .None
+}
 
 priv fn ignored_text(root: str, name: str, state: Stamp, mut budget: Option<u64>) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
     let remaining = budget ?? return .None
+    if private_name(name) { return .None }
     let size = match state { .Missing => return .Some(""), .File { bytes, .. } => bytes }
     if size > 256 << 10 || size > remaining { return .None }
     budget = .Some(remaining - size)
     let data = read_local(root, name, size) ?? return .None
     if data.len() != size || stamp(root, name) != .Some(state) { return .None }
     let text = data.into_str() ?? return .None
-    if text.contains("\0") { return .None }
+    for (_, c) in text.char_indices() {
+        if c < 32 && c != 9 && c != 10 && c != 13 || c == 127 { return .None }
+    }
     .Some(move text)
 }
 
@@ -45,7 +72,8 @@ priv fn ignored_notice(mut patch: InlineDiff, name: str, change: Option<IgnoredC
     if change is .Some(edit) {
         heading.push(" · ${ignored_summary(edit.before.stamp, edit.after.stamp)}")
         if edit.before.text is .Some(a) && edit.after.text is .Some(b) && a != b {
-            patch.previews.put(heading.clone(), IgnoredPreview { before: a.clone(), after: b.clone() })
+            let status = if edit.before.stamp is .Missing { "A" } else { "M" }
+            patch.previews.put(heading.clone(), IgnoredPreview { name: name.clone(), status, before: a.clone(), after: b.clone() })
         }
     }
     patch.text.push("$heading\n")

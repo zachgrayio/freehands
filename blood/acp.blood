@@ -28,7 +28,6 @@ priv linear struct Dispatcher {
     priv branch: Option<ChatTask> = .None
     priv discovery: Option<ChatTask> = .None
     priv discovery_id: u64 = 0
-    priv ignored_diff: Option<std.sys.Thread<()>> = .None
     priv pages: Vec<PageReader> = Vec.new_linear<PageReader>()
     priv page_id: u64 = 0
     priv initialized: bool = false
@@ -40,11 +39,10 @@ priv linear struct Dispatcher {
 }
 
 priv fn shutdown_editor(move e: Dispatcher) needs { rustls.Native, std.sys.Process, std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock } {
-    let Dispatcher { http_pool, permits, ready, busy, setup, output, priority, drafts, pages, branch, discovery, ignored_diff, files, checking, deletion, .. } = move e
+    let Dispatcher { http_pool, permits, ready, busy, setup, output, priority, drafts, pages, branch, discovery, files, checking, deletion, .. } = move e
     close_plan_pool(move http_pool)
     std.sync.Shared.release(move permits)
     close_pin(move deletion)
-    if move ignored_diff is .Some(worker) { std.sys.Thread.join(move worker) }
     if move checking is .Some(job) { stop_check(move job) }
     if move files is .Some(idx) { close_index(move idx) }
     if move discovery is .Some(job) { stop_task(move job) }

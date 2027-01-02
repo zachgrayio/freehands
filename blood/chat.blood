@@ -631,7 +631,6 @@ priv fn chat_keys(mut e: Dispatcher, mut s: Chat, ev: terminal.Event, rx: [u8]) 
         }
         if select_undo(mut s, action) { return .Redraw }
         if feed_input(mut s.feed, action) {
-            expand_ignored(mut s.feed, mut e.ignored_diff)
             return .Redraw
         }
     }

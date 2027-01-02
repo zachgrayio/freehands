@@ -3,7 +3,6 @@
 namespace freehands
 
 priv struct FileFold {
-    priv preview: Option<IgnoredPreview> = .None
     priv heading: str
     priv path: str = ""
     priv notice: str = ""
@@ -76,12 +75,16 @@ priv fn parse_diff(title: str, text: str, peer: bool, inline: bool, actions: Map
     diff
 }
 
-priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore> = Map.new(), previews: Map<str, IgnoredPreview> = Map.new()) {
+priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline: bool, actions: Map<str, Restore> = Map.new(), previews: Map<str, FileFold> = Map.new()) {
     let diff = parse_diff(title, text, peer, inline, actions)
     if !peer && !previews.is_empty() {
         for i in 0..diff.files.len() {
             let key = diff.files[i].heading
-            if key.starts_with("Ignored: ") { diff.files[i].preview = previews.get_cloned_str(key) }
+            if key.starts_with("Ignored: ") && previews.get_cloned_str(key) is .Some(file) && diff_stats(file.heading) is .Some((plus,minus)) {
+                diff.files[i] = file.clone()
+                diff.plus += plus
+                diff.minus += minus
+            }
         }
     }
     if diff.files.is_empty() { return }
@@ -91,44 +94,49 @@ priv fn feed_diff(mut feed: ChatFeed, title: str, text: str, peer: bool, inline:
 }
 
 priv linear struct DiffRequest {
-    priv images: IgnoredPreview
-    priv result: std.sync.Sink<str>
+    priv images: Map<str, IgnoredPreview>
+    priv result: std.sync.Sink<Map<str, FileFold>>
 }
 
+// Construct display-only rows, never parse private contents as file headings.
 priv fn private_hunks(move request: DiffRequest) {
     let DiffRequest { images, result } = move request
     defer std.sync.Sink.release(move result)
-    let patch = diff.format_unified(images.before, images.after, "before", "after", 3).into_str_lossy()
-    let start = patch.find("@@ ") ?? 0
-    let body = terminal.sanitize(patch[start..patch.len()].clone()).replace("\t", "    ")
-    let _ = result.try_send(move body)
+    let rows = Map.new<str, FileFold>()
+    for (key, image) in images.entries() {
+        let patch = diff.format_unified(image.before, image.after, "before", "after", 3).into_str_lossy()
+        let start = patch.find("@@ ") ?? continue
+        let body = terminal.sanitize(patch[start..patch.len()].clone())
+        let plus = 0u64
+        let minus = 0u64
+        for line in body.split("\n") {
+            if line.starts_with("+") { plus += 1 }
+            if line.starts_with("-") { minus += 1 }
+        }
+        let heading = "${image.status} ${image.name} · Ignored +$plus -$minus"
+        rows.put(key.clone(), FileFold { heading, path: image.name.clone(), tabs: body.contains("\t"), body: body.replace("\t", "    ") })
+    }
+    let _ = result.try_send(move rows)
 }
 
-/// Bound the first disclosure to 100 ms. A late result has no route to a
-/// different fold or session. Retain at most one worker until it can be joined.
-priv fn expand_ignored(mut f: ChatFeed, mut slot: Option<std.sys.Thread<()>>) needs { std.sys.Threads } {
-    let (i,k) = f.reveal_patch ?? return
-    if i >= f.diffs.len() || k >= f.diffs[i].files.len() { return }
-    let file = f.diffs[i].files[k]
-    if !file.expanded || !file.body.is_empty() { return }
-    let images = file.preview ?? return
+// One bounded wait per patch on the turn thread, never the UI. Late or
+// unavailable results leave the ordinary metadata rows intact.
+priv fn prepare_ignored(mut patch: InlineDiff, mut slot: Option<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    if patch.previews.is_empty() { return }
+    let images = std.mem.replace(mut patch.previews, Map.new())
     if slot is .Some(old) && !old.is_finished() { return }
-    let reply = std.sync.Channel.new<str>(1)
+    let reply = std.sync.Channel.new<Map<str, FileFold>>(1)
     defer std.sync.Channel.release(move reply)
-    let task = DiffRequest { images: images.clone(), result: reply.sink() }
+    let task = DiffRequest { images: move images, result: reply.sink() }
     match std.sys.Thread.spawn(move task, std.sys.Thread.Options {}, private_hunks) {
         .Ok(worker) => {
             if move std.mem.replace(mut slot, .Some(move worker)) is .Some(old) { std.sys.Thread.join(move old) }
-            f.diffs[i].files[k].body = match reply.recv_timeout(100_000_000) {
-                .Ok(body) => move body
-                .Err(_) => "Preview timed out"
-            }
+            if reply.recv_timeout(100_000_000) is .Ok(rows) { patch.private_rows = move rows }
         }
         .Err(error) => {
             let std.sys.Thread.SpawnError { arg, .. } = move error
             let DiffRequest { result, .. } = move arg
             std.sync.Sink.release(move result)
-            f.diffs[i].files[k].body = "Preview unavailable"
         }
     }
 }
@@ -321,7 +329,7 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
     let reserve = 0u64
     let any_open = false
     for file in diff.files {
-        if file.path.is_empty() && (file.body.is_empty() || file.preview is .Some(_)) { notices += 1 }
+        if file.path.is_empty() && file.body.is_empty() { notices += 1 }
         if file.rejected { rejected += 1 }
         reserve = std.num.max(reserve,patch_label(file).len())
         any_open = any_open || file.expanded
@@ -387,26 +395,13 @@ priv fn diff_lines(diff: FeedDiff, index: u64, width: u64, mut rows: Vec<str>, m
         let file = diff.files[i]
         let edge = patch_edge(diff.peer,file.rejected)
         let b = patch_rail(edge,diff.inline)
-        let notice = file.path.is_empty() && (file.body.is_empty() || file.preview is .Some(_))
+        let notice = file.path.is_empty() && file.body.is_empty()
         if !notice || files == 0 { seen += 1 }
         if !diff.expanded && seen > 3 { break }
         let hit = FeedHit { row: rows.len(),index,action: .File { file: i } }
         if notice {
-            let room = inner
-            if file.preview is .Some(_) {
-                hits.push(hit.clone())
-                ink_text(mut b,if file.expanded { " ▾ " } else { " ▸ " },accent)
-                room -= 3
-            }
-            ink_text(mut b,ui.tokens.fit(file.heading,room,.Right),edge)
+            ink_text(mut b,ui.tokens.fit(file.heading,inner,.Right),edge)
             patch_row(move b,width,edge,diff.inline,mut rows,mut styles)
-            if file.expanded && file.preview is .Some(_) && file.body.is_empty() {
-                let busy = patch_rail(edge,diff.inline)
-                ink_text(mut busy,"  Preview busy · collapse and reopen to retry",edge)
-                patch_row(move busy,width,edge,diff.inline,mut rows,mut styles)
-            } else if file.expanded {
-                patch_body(file,false,hit,width,edge,diff.inline,mut rows,mut styles,mut hits,mut window)
-            }
             continue
         }
         if !file.body.is_empty() { hits.push(hit.clone()) }

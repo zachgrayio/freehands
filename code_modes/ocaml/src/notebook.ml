@@ -365,15 +365,20 @@ let serve () =
     let ok = Toploop.execute_phrase false fmt (parse source) in
     Format.pp_print_flush fmt ();
     ok in
-  let activity = Sys.getenv_opt "FREEHANDS_FS_ACTIVITY" = Some "1" in
+  let fingerprint text =
+    if String.length text > 256 * 1024 then "" else
+    let hash = String.fold_left (fun h c ->
+      Int64.mul (Int64.logxor h (Int64.of_int (Char.code c))) 0x100000001b3L)
+      0xcbf29ce484222325L text in
+    Printf.sprintf "%Lu" hash in
   let writes = ref [] and truncated = ref false in
-  let written path = if activity then (
+  let written path text =
     try
       if List.length !writes >= 32 then truncated := true else
       let path = Unix.realpath path in
       if String.length path > 4096 || not (String.is_valid_utf_8 path) then truncated := true
-      else writes := `String path :: !writes
-    with _ -> truncated := true) in
+      else writes := (`String path, `String (fingerprint text)) :: !writes
+    with _ -> truncated := true in
   let startup () =
   initialize ();
   (* Publish a typed binding before compiling the prelude. Like pop, install
@@ -384,7 +389,7 @@ let serve () =
   if not (preload "let capture_output : (Unix.file_descr -> 'a) -> 'a * string = fun _ -> failwith \"No pipe\";;")
     then failwith "Cannot initialize bounded capture";
   Toploop.setvalue "capture_output" (Obj.repr capture_output);
-  if not (preload "let notebook_written : string -> unit = fun _ -> ();;")
+  if not (preload "let notebook_written : string -> string -> unit = fun _ _ -> ();;")
     then failwith "Cannot initialize notebook writes";
   Toploop.setvalue "notebook_written" (Obj.repr written);
   if not (preload (Interfaces.prelude ^ ";;")) then failwith "Cannot load notebook prelude";
@@ -451,7 +456,9 @@ let serve () =
     if not Sys.win32 && children_alive () && Config.system <> "macosx" then
       drain_helpers ();
     let extra = if !writes = [] && not !truncated then [] else
-      ["writes", `Assoc ["paths", `List (List.rev !writes); "truncated", `Bool !truncated]] in
+      let paths, fingerprints = List.split (List.rev !writes) in
+      ["writes", `Assoc ["paths", `List paths; "fingerprints", `List fingerprints;
+                          "truncated", `Bool !truncated]] in
     writes := []; truncated := false;
     send reply (["type", `String "completed"; "status", `Int (if ok then 0 else 1);
       "depth", `Int (List.length !stack); "bindings", snapshot] @ extra)

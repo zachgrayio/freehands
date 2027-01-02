@@ -37,7 +37,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
         .ResponseTiming { duration, ttft, bytes } => s.timing = .Some(ResponseTiming { duration, ttft, bytes })
         .Frame { .. } => return .None
         .Workspace { id, text } => feed_workspace_preview(mut s.feed, id, text)
-        .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions, patch.previews)
+        .Inline { title, patch } => feed_diff(mut s.feed, title, patch.text, false, true, patch.actions, patch.private_rows)
         .Installing { stage, progress } => {
             if !(e.checking is .Some(job) && job.stage == stage) { return .None }
             if s.install.take() is .Some(d) { d.progress = progress; s.install = .Some(move d) }
@@ -145,7 +145,7 @@ priv fn chat_update(mut e: Dispatcher, mut s: Chat, move msg: TurnEvent) -> tui.
             feed_finish(mut s.feed)
             if !final_text.is_empty() { feed_answer(mut s.feed, final_text) }
             for update in updates { feed_git(mut s.feed, update) }
-            if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions, patch.previews) }
+            if !patch.text.is_empty() { feed_diff(mut s.feed, "Turn edits", patch.text, false, false, patch.actions, patch.private_rows) }
             if !stopped && !error.is_empty() { std.sys.Stdio.eprintln(error) }
             let failed = stopped || !error.is_empty()
             s.outcome = if stopped || direct is .Some(_) { .Idle } else if failed { .Error } else { .Done }

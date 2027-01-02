@@ -110,7 +110,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
         let _ = output.send(.Finished { error, stopped, final_text: "", updates: [], patch: InlineDiff {} })
         return lane
     }
-    jobs.preview_ignored = console && defaults.cfg.get_view("preview_ignored_edits") is .Some(value) && value.as_bool() == .Some(true)
+    jobs.preview_ignored = console
     arm_snapshot(mut jobs, lane.record, prompt.text, console)
     if !console && defaults.notices && jobs.checkpoint is .None {
         notice(output, lane.record.meta.id, "Snapshots unavailable", "File changes cannot be verified for this turn.")
@@ -135,6 +135,8 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
     await_snapshot(mut jobs)
     lane.record.snapshot_timeouts = jobs.snapshot_timeouts
     let checkpoint = jobs.checkpoint.take()
+    let ignored_diff = std.mem.replace(mut jobs.ignored_diff, .None)
+    defer { if move ignored_diff is .Some(worker) { std.sys.Thread.join(move worker) } }
     return_peer(mut lane, mut jobs)
     close_jobs(move jobs)
     let patch = InlineDiff {}
@@ -159,6 +161,7 @@ priv fn run_editor_task(move task: TurnTask) -> Lane needs { rustls.Native, std.
             .Err(err) => { if console { let _ = output.send(.Diagnostic { text: "Snapshots: ${err.path}" }) } }
         }
     }
+    prepare_ignored(mut patch, mut ignored_diff)
     if lane.socket is .None { lane.socket_state = SocketState {} }
     if stopped || reply is .Err(_) {
         let reason = match reply { .Err(e) => e.reason.clone(), _ => "cancelled" }

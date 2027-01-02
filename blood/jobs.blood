@@ -58,6 +58,7 @@ priv linear struct Jobs {
     priv monitor: Option<WatchFeed> = .None
     priv starting: Option<std.sys.Thread<Result<SnapshotTurn, std.sys.IoError>>> = .None
     priv preview_ignored: bool = false
+    priv ignored_diff: Option<std.sys.Thread<()>> = .None
     priv snapshot_timeouts: u64 = 0
     priv checkpoint: Option<SnapshotTurn> = .None
     priv next: u64 = 1
@@ -231,8 +232,9 @@ priv fn release_updates(move editor: Option<Updates>) {
 }
 
 priv fn close_jobs(move jobs: Jobs) needs { std.sys.Process } {
-    let Jobs { inspectors, pending, watch, stop, editor, slots, peering, starting, monitor, .. } = move jobs
+    let Jobs { inspectors, pending, watch, stop, editor, slots, peering, starting, monitor, ignored_diff, .. } = move jobs
     release_feed(move monitor)
+    if move ignored_diff is .Some(worker) { std.sys.Thread.join(move worker) }
     close_inspectors(move inspectors)
     if move starting is .Some(t) { let _ = std.sys.Thread.join(move t) }
     close_peer(move peering)

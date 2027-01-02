@@ -17,9 +17,8 @@ static WRITES: std::sync::LazyLock<std::sync::Mutex<wire::WriteLog>> =
 /// Nothing in the diagnostic path should change a write's result.
 pub fn write_text(path: &str, text: &str) -> io::Result<()> {
     std::fs::write(path, text)?;
-    if std::env::var_os("FREEHANDS_FS_ACTIVITY").is_some_and(|s| s == "1")
-        && let Ok(mut log) = WRITES.lock()
-    {
+    // The host also needs the cell-local report when audit logging is off.
+    if let Ok(mut log) = WRITES.lock() {
         if log.paths.len() == 32 {
             log.truncated = true;
         } else if let Some(p) = std::fs::canonicalize(path)
@@ -36,6 +35,8 @@ pub fn write_text(path: &str, text: &str) -> io::Result<()> {
                 p
             };
             log.paths.push(p);
+            log.fingerprints
+                .push(wire::WriteLog::fingerprint(text.as_bytes()));
         } else {
             log.truncated = true;
         }

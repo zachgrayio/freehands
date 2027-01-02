@@ -27,7 +27,7 @@ pub(super) struct Diff {
 #[derive(Default)]
 struct File {
     patch: Arc<String>,
-    private: Option<Box<PrivateBody>>,
+    private: bool,
     name: Range<usize>,
     body: Range<usize>,
     counts: Option<Counts>,
@@ -40,10 +40,29 @@ struct File {
     action: Option<Action>,
 }
 
-// These never enter the shared patch, even after expansion.
-enum PrivateBody {
-    Pending(Arc<str>, Arc<str>),
-    Expanded(String),
+// A worker builds new, display-only file rows. Never splice private bytes
+// into the saved patch, or parse their contents as file headers.
+pub(in crate::ui::chat::feed) struct IgnoredDiffs {
+    original: Arc<String>,
+    files: std::collections::BTreeMap<String, File>,
+}
+
+impl IgnoredDiffs {
+    pub(super) fn prepare(
+        original: Arc<String>,
+        previews: freehands::session::undo::IgnoredPreviews,
+    ) -> Self {
+        let files = previews
+            .into_files()
+            .map(|(heading, file)| {
+                (
+                    heading,
+                    File::ignored(&file.label, &file.before, &file.after),
+                )
+            })
+            .collect();
+        Self { original, files }
+    }
 }
 
 pub(in crate::ui::chat::feed) enum Action {
@@ -230,20 +249,30 @@ impl Diff {
             _ => Self::git_message("Saved Git changes unavailable"),
         };
     }
-    pub(super) fn ignored_previews(
-        &mut self,
-        mut previews: freehands::session::undo::IgnoredPreviews,
-    ) {
+    pub(super) fn ignored_patch(&self) -> Option<Arc<String>> {
+        if self.peer {
+            return None;
+        }
+        self.files
+            .iter()
+            .find(|f| f.notice == Some(Notice::Caution) && f.name().starts_with("Ignored: "))
+            .map(|f| f.patch.clone())
+    }
+    pub(super) fn ignored_previews(&mut self, mut previews: IgnoredDiffs) {
         if self.peer {
             return;
         }
         for file in &mut self.files {
+            // A live patch may have replaced the fold while the job ran.
             if file.notice == Some(Notice::Caution)
-                && let Some((a, b)) = previews.take(file.name())
+                && Arc::ptr_eq(&file.patch, &previews.original)
+                && let Some(preview) = previews.files.remove(file.name())
             {
-                file.private = Some(Box::new(PrivateBody::Pending(a, b)));
+                *file = preview;
+                self.notices -= 1;
             }
         }
+        self.total = Counts::sum(&self.files);
     }
     pub(super) fn checkpoints(&mut self, mut saved: Checkpoints) {
         if self.peer {
@@ -251,7 +280,7 @@ impl Diff {
         }
         self.turn = saved.values().next().map(|r| r.turn().to_owned());
         for file in &mut self.files {
-            if file.notice.is_some() {
+            if file.notice.is_some() || file.private {
                 continue;
             }
             let name = file.name();
@@ -278,7 +307,7 @@ impl Diff {
             if let Some(file) = self
                 .files
                 .iter_mut()
-                .find(|f| f.name().get(2..) == next.name().get(2..))
+                .find(|f| !f.private && f.name().get(2..) == next.name().get(2..))
             {
                 next.open = file.open;
                 *file = next;
@@ -375,22 +404,33 @@ impl File {
     fn name(&self) -> &str {
         &self.patch[self.name.clone()]
     }
-    fn body(&self) -> &str {
-        match self.private.as_deref() {
-            Some(PrivateBody::Expanded(text)) => text,
-            _ => &self.patch[self.body.clone()],
+    fn ignored(label: &str, before: &str, after: &str) -> Self {
+        let diff = similar::TextDiff::configure()
+            .timeout(std::time::Duration::from_millis(100))
+            .diff_lines(before, after);
+        let mut counts = Counts::default();
+        for change in diff.iter_all_changes() {
+            match change.tag() {
+                similar::ChangeTag::Insert => counts.plus += 1,
+                similar::ChangeTag::Delete => counts.minus += 1,
+                similar::ChangeTag::Equal => (),
+            }
         }
-        .trim_end_matches('\n')
+        let mut text = format!("{} · Ignored", super::super::clean(label));
+        let name = 0..text.len();
+        text.push('\n');
+        text.push_str(&super::super::clean(&diff.unified_diff().to_string()));
+        Self {
+            body: name.end + 1..text.len(),
+            name,
+            patch: Arc::new(text),
+            counts: Some(counts),
+            private: true,
+            ..Default::default()
+        }
     }
-    fn expand_private(&mut self) {
-        if let Some(PrivateBody::Pending(a, b)) = self.private.as_deref() {
-            let patch = similar::TextDiff::configure()
-                .timeout(std::time::Duration::from_millis(100))
-                .diff_lines(a.as_ref(), b.as_ref())
-                .unified_diff()
-                .to_string();
-            self.private = Some(Box::new(PrivateBody::Expanded(super::super::clean(&patch))));
-        }
+    fn body(&self) -> &str {
+        self.patch[self.body.clone()].trim_end_matches('\n')
     }
     fn height(&self) -> usize {
         1 + self.starts.len() + usize::from(self.open || self.more)
@@ -402,21 +442,51 @@ impl File {
 }
 
 #[test]
-fn ignored_disclosure_is_lazy_and_never_modifies_the_patch() {
-    let patch = Arc::new("Ignored: local.tmp · Modified · +0 B\n".to_owned());
+fn private_rows_share_workspace_layout_but_not_patch_or_undo() {
+    let heading = "Ignored: target/report.txt · Modified · +0 B";
+    let patch = Arc::new(format!("{heading}\n"));
+    let preview = || IgnoredDiffs {
+        original: patch.clone(),
+        files: [(
+            heading.to_owned(),
+            File::ignored(
+                "M target/report.txt",
+                "context\nprivate old\n",
+                "context\nprivate new\n",
+            ),
+        )]
+        .into(),
+    };
     let mut diff = Diff::new(patch.clone(), true, false);
-    diff.files[0].private = Some(Box::new(PrivateBody::Pending(
-        "private old\n".into(),
-        "private new\n".into(),
-    )));
+    diff.ignored_previews(preview());
     let height = diff.layout(72);
-    assert!(diff.files[0].body().is_empty());
-    assert_eq!(diff.toggle(1, 9, 72), Some(1));
+    assert_eq!(diff.header_row(), Some(1));
+    assert_eq!(diff.file_count(), 1);
+    assert_eq!((diff.total.plus, diff.total.minus), (1, 1));
+    assert_eq!(diff.files[0].name(), "M target/report.txt · Ignored");
+    assert_eq!(diff.files[0].starts.len(), 2);
+    assert_eq!(diff.toggle(2, 9, 72), Some(2));
     assert!(diff.layout(72) > height);
     assert!(diff.files[0].body().contains("-private old\n+private new"));
-    assert_eq!(diff.file_count(), 0);
     assert!(diff.files[0].action.is_none());
-    assert_eq!(diff.toggle(1, 9, 72), Some(1));
+    assert_eq!(diff.toggle(2, 9, 72), Some(2));
     assert_eq!(diff.layout(72), height);
     assert!(!patch.contains("private"));
+
+    let mut peer = Diff::peer(patch.clone());
+    peer.ignored_previews(preview());
+    assert_eq!(peer.file_count(), 0);
+    // The replacement fold has the same heading but is not the same edit.
+    diff.update(Arc::new((*patch).clone()));
+    diff.ignored_previews(preview());
+    assert_eq!(diff.file_count(), 0);
+    assert!(diff.files[0].body().is_empty());
+
+    let mut turn = Diff::new(patch.clone(), false, false);
+    turn.ignored_previews(preview());
+    turn.layout(72);
+    assert!(turn.files[0].starts.is_empty());
+    assert_eq!(turn.toggle(2, 9, 72), Some(2));
+    turn.layout(72);
+    assert!(turn.files[0].starts.len() > 2);
 }

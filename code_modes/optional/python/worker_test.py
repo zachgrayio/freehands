@@ -76,6 +76,7 @@ class Worker(unittest.TestCase):
         self.assertEqual(result["status"], 0)
         self.assertTrue(result["writes"]["truncated"])
         self.assertEqual(len(result["writes"]["paths"]), 32)
+        self.assertEqual(result["writes"]["fingerprints"], ["11648191440146193265"] * 32)
         self.assertEqual(Path(result["writes"]["paths"][0]), self.root.resolve() / "item0")
         self.assertNotIn("private content", str(result["writes"]))
         self.assertNotIn("writes", self.execute("write('missing/item', 'hidden')"))

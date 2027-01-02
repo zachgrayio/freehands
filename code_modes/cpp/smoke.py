@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         bindings = {}
 
-        def cell(code, expected, status=0, env=None, jobs=()):
+        def cell(code, expected, status=0, env=None, jobs=(), writes=None):
             reply = send(type='execute', action='eval', code=code, description='',
                          output=str(output), env=env or [])
             for request, result in jobs:
@@ -212,6 +212,8 @@ with tempfile.TemporaryDirectory() as tmp:
             output.unlink()
             bindings.clear()
             bindings.update((name, (group, detail)) for group, name, detail in reply.pop('bindings'))
+            if writes is not None:
+                assert reply.pop('writes') == writes, code
             assert reply == {'type': 'completed', 'status': status}, (code, reply, text[:500])
             assert expected in text, (code, text[:500])
             return text
@@ -269,7 +271,9 @@ for (auto &s : entries) puts(s.c_str());''', 'folder/')
         cell('#include <iostream>', '')
         cell('std::cout << "hello from C++" << std::endl;', 'hello from C++')
         path = json.dumps((pathlib.Path(tmp) / 'text.txt').as_posix())
-        cell(f'fh::write({path}, "one\\ntwo\\n");', '')
+        cell(f'fh::write({path}, "one\\ntwo\\n");', '', writes={
+            'paths': [str((pathlib.Path(tmp) / 'text.txt').resolve())],
+            'fingerprints': ['8907130258221289207'], 'truncated': False})
         cell(f'puts(fh::read_lines({path}, 2, 1).c_str());', 'two')
         cell(f'fh::count_matches(fh::read({path}), "o")', '2')
         cell(f'fh::write({path}, fh::replace_once("aaa", "aa", "b"));', 'multiple matches', 1)

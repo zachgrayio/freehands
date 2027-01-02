@@ -118,7 +118,8 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
             """
             event_row(r.dir, "tool_call", data.trim())?
             if !batch {
-                let capture = verify_interval(mut jobs, before, cell.editing, unrestricted)
+                let writes = if !user && outcome.completed is .Some(done) { done.writes ?? WriteLog {} } else { WriteLog {} }
+                let capture = verify_interval(mut jobs, before, cell.editing, unrestricted, writes)
                 finish_cell(mut jobs, capture, user)?
                 row.edits = capture.edits
                 patch = capture.patch
@@ -140,7 +141,7 @@ priv fn dispatch(mut jobs: Jobs, mut books: Notebooks, r: Recording, modes: Rout
     }
     row.ts = now_ms() / 1000
     append_row(r, row)?
-    if !patch.text.is_empty() { save_inline(r, jobs, patch)? }
+    if !patch.text.is_empty() { save_inline(r, mut jobs, move patch)? }
     calls += 1
     (row.output, row.exit)
 }
@@ -353,7 +354,7 @@ priv fn run_model(pool: PlanPool, o: ExecOptions, endpoint: ApiEndpoint, policy:
                 if (modes.interactive || modes.peered) && !stored { chars += output.char_count() }
                 prefix.items.push(tool_output(call.id, output))
             }
-            if !patch.text.is_empty() { save_inline(r, jobs, patch, "Workspace during parallel reads")? }
+            if !patch.text.is_empty() { save_inline(r, mut jobs, move patch, "Workspace during parallel reads")? }
             if nearby.started { flush_nearby(mut nearby, r, jobs) }
             first = std.num.max(first + 1, end)
         }

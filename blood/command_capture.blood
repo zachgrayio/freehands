@@ -166,6 +166,7 @@ priv struct Restore {
 priv struct InlineDiff {
     // Sidecar for interactive chat. save_diff writes only text and actions.
     priv previews: Map<str, IgnoredPreview> = Map.new()
+    priv private_rows: Map<str, FileFold> = Map.new()
     priv text: str = ""
     priv actions: Map<str, Restore> = Map.new()
 }
@@ -281,7 +282,7 @@ priv fn snapshot_parts(s: Snapshots, before: str, after: str, only: str = "") ->
     parts
 }
 
-priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, unrestricted: bool = false) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, unrestricted: bool = false, writes: WriteLog = WriteLog {}) -> CommandDiff needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let s = turn.repo
     let lock = snapshot_lock(s)?
     defer release(move lock)
@@ -319,11 +320,15 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, 
     }
     let targets = b.targets.entries()
     targets.sort_by(|a, b| a.0.cmp(b.0))
-    for (name, old) in targets {
+    for (name, old) in mut targets {
         if interval.paths.contains_str(name) || movement.affected.contains_str(name) { continue }
         let new = stamp(s.root, name) ?? continue
         let text: Option<str> = .None
-        if old.text is .Some(_) { text = ignored_text(s.root, name, new, mut turn.ignored_budget) }
+        if old.text is .Some(_) && new is .File { .. } && last_write(writes, s.root, name) is .Some(expected) &&
+            ignored_text(s.root, name, new, mut turn.ignored_budget) is .Some(value) && "${std.hash.fnv1a(value)}" == expected {
+            text = .Some(value.clone())
+        }
+        if text is .None { old.text = .None }
         if old.stamp == new && (text is .None || text == old.text) { continue }
         claimed.push(name.clone())
         add_edit(mut edits, name, .Some(new is .Missing))
@@ -342,12 +347,12 @@ priv fn verify_command(mut turn: SnapshotTurn, b: Boundary, declared: Vec<str>, 
     result
 }
 
-priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>, unrestricted: bool = false) -> CommandDiff needs {
+priv fn verify_interval(mut jobs: Jobs, before: Option<Boundary>, declared: Vec<str>, unrestricted: bool = false, writes: WriteLog = WriteLog {}) -> CommandDiff needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.os.Libc,
 } {
     let capture = CommandDiff {}
     if before is .Some(b) && jobs.checkpoint.take() is .Some(turn) {
-        capture = verify_command(mut turn, b, declared, unrestricted) ?? CommandDiff {}
+        capture = verify_command(mut turn, b, declared, unrestricted, writes) ?? CommandDiff {}
         jobs.checkpoint = .Some(turn)
     }
     capture
@@ -364,9 +369,10 @@ priv fn save_diff(r: Recording, patch: InlineDiff, title: str, peer: bool, kind:
     append_row(r, DisplayRow { role, text: id.text(), ts: now_ms() / 1000 })?
 }
 
-priv fn save_inline(r: Recording, jobs: Jobs, patch: InlineDiff, title: str = "Workspace") needs {
-    std.sys.Random, std.sys.Fs, std.sys.Clock,
+priv fn save_inline(r: Recording, mut jobs: Jobs, move patch: InlineDiff, title: str = "Workspace") needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Threads,
 } fails { std.sys.IoError, ModelError } {
     save_diff(r, patch, title, false)?
-    if jobs.editor is .Some(u) && u.console { emit_live(u, .Inline { title: title.clone(), patch: patch.clone() })? }
+    prepare_ignored(mut patch, mut jobs.ignored_diff)
+    if jobs.editor is .Some(u) && u.console { emit_live(u, .Inline { title: title.clone(), patch: move patch })? }
 }

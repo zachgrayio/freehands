@@ -12,17 +12,16 @@ test "settings: Rust schema, project keys and selectable auto tabs share the JSO
     let theme = false
     let retries = false
     let delay = false
-    let preview = false
     for i in 0..p.tree.rows.len() {
         let row = p.tree.rows[i]
         if row.path == ["theme"] { theme = row.choices.contains("phosphor-red") }
         if row.path == ["model_retries"] { retries = row.kind == "integer" && scalar_value(row,"0") is .Some(_) }
         if row.path == ["model_retry_delay_ms"] { delay = row.kind == "integer" && scalar_value(row,"0") is .None }
-        if row.path == ["preview_ignored_edits"] { preview = row.kind == "boolean" && row.current is .None }
+        assert row.path != ["preview_ignored_edits"]
         if row.path == ["projects", "/a.b"] { p.tree.selected = i }
     }
     assert theme && retries && delay
-    assert preview && p.tree.rows[p.tree.selected].choices == ["trusted","untrusted"]
+    assert p.tree.rows[p.tree.selected].choices == ["trusted","untrusted"]
     begin_field(mut p)
     advance_field(mut p,terminal.KEY_DOWN,0,terminal.KEY_PRESS)
     advance_field(mut p,terminal.KEY_ENTER,0,terminal.KEY_PRESS)

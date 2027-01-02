@@ -5,6 +5,7 @@ priv struct Host {
     priv launches: Vec<HelperLaunch> = []
     priv printed: str = ""
     priv writes: Vec<str> = []
+    priv fingerprints: Vec<str> = []
     priv truncated: bool = false
 }
 
@@ -255,9 +256,10 @@ priv fn serve() needs { std.sim.Disk, DrainSys, std.sys.ProcSys, std.sys.Clock, 
         let launches = std.json.encode(host.launches)
         host.launches = []
         let extra = if host.writes.is_empty() && !host.truncated { "" } else {
-            ",\"writes\":{\"paths\":${std.json.encode(host.writes)},\"truncated\":${std.json.encode(host.truncated)}}"
+            ",\"writes\":{\"paths\":${std.json.encode(host.writes)},\"fingerprints\":${std.json.encode(host.fingerprints)},\"truncated\":${std.json.encode(host.truncated)}}"
         }
         host.writes = []
+        host.fingerprints = []
         host.truncated = false
         send_frame("{\"type\":\"completed\",\"status\":$status,\"depth\":0,\"bindings\":${std.json.encode(bindings)},\"launches\":${launches}$extra}")?
     }
