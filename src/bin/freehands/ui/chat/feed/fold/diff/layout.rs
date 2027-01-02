@@ -170,16 +170,13 @@ impl Diff {
         }
         let i = self.file_at(row)?;
         let file = &mut self.files[i];
-        if file.notice.is_some() && file.private.is_none() {
+        if file.notice.is_some() {
             return None;
         }
         if row != file.row && !((file.open || file.more) && row == file.row + file.height() - 1) {
             return None;
         }
         file.open = !file.open;
-        if file.open {
-            file.expand_private();
-        }
         Some(file.row)
     }
 }

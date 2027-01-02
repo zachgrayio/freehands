@@ -61,7 +61,18 @@ impl Change {
 
 /// In-memory images keyed by the corresponding local notice. Not serializable.
 #[derive(Default)]
-pub struct IgnoredPreviews(BTreeMap<String, (Arc<str>, Arc<str>)>);
+pub struct IgnoredPreviews(BTreeMap<String, IgnoredFile>);
+
+/// Local display data only. No serialization, Debug output or restore capability.
+#[non_exhaustive]
+pub struct IgnoredFile {
+    /// Workspace status and relative path, e.g. `A target/report.txt`.
+    pub label: String,
+    /// Text before this edit (empty for new files).
+    pub before: Arc<str>,
+    /// Text after this edit (empty for deletions).
+    pub after: Arc<str>,
+}
 
 impl std::fmt::Debug for IgnoredPreviews {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -74,7 +85,11 @@ impl std::fmt::Debug for IgnoredPreviews {
 impl IgnoredPreviews {
     /// Consume the images for one disclosure, never a path from a saved journal.
     pub fn take(&mut self, heading: &str) -> Option<(Arc<str>, Arc<str>)> {
-        self.0.remove(heading)
+        self.0.remove(heading).map(|f| (f.before, f.after))
+    }
+    /// Consume the local previews keyed by the exact corresponding notice.
+    pub fn into_files(self) -> impl Iterator<Item = (String, IgnoredFile)> {
+        self.0.into_iter()
     }
     /// Whether there are no local disclosures to attach.
     pub fn is_empty(&self) -> bool {
@@ -223,9 +238,21 @@ impl super::Diff {
             if let (Some(a), Some(b)) = (&change.before.text, &change.after.text)
                 && a != b
             {
-                self.ignored_previews
-                    .0
-                    .insert(heading.clone(), (a.clone(), b.clone()));
+                let status = if change.before.stamp == Stamp::Missing {
+                    'A'
+                } else if change.deleted() {
+                    'D'
+                } else {
+                    'M'
+                };
+                self.ignored_previews.0.insert(
+                    heading.clone(),
+                    IgnoredFile {
+                        label: format!("{status} {name}"),
+                        before: a.clone(),
+                        after: b.clone(),
+                    },
+                );
             }
         }
         let text = Arc::make_mut(&mut self.text);

@@ -199,9 +199,6 @@ impl File {
             };
             // Path-only notices lack both the disclosure and the Git status (" ▸ M ").
             let mut line = Line::raw(if self.other { "     " } else { "" });
-            if self.private.is_some() {
-                line.push_span(if self.open { " ▾ " } else { " ▸ " }.fg(p.accent));
-            }
             preview_line(&mut line, self.name(), row.width, color);
             frame.render_widget(line, row);
             return;

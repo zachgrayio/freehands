@@ -17,7 +17,7 @@ struct Global {
     /// Show the estimated session cost beside the chat context meter.
     #[serde(default)]
     show_cost: bool,
-    /// Allow local, in-memory previews of explicitly edited ignored text files. May reveal secrets.
+    /// Show explicitly edited ignored files as local text diffs. Inline previews may reveal secrets.
     #[serde(default, rename = "preview_ignored_edits")]
     _preview_ignored_edits: bool,
     /// Workspace trust by absolute root path.

@@ -663,3 +663,47 @@ async fn mixed_undo_rechecks_peers_and_reverses_multiple_local_intervals() -> Re
     assert_eq!(p.read("file"), "base\n2\n3\n4\n5\n6\nother\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn ignored_build_outputs_carry_private_file_status_only_for_declared_edits() -> Result<()> {
+    let p = Project::new()?;
+    p.write(".gitignore", "/target/\n");
+    fs::create_dir(p.path("target"))?;
+    p.write("target/deleted", "private old\n");
+    p.write("target/modified", "");
+    let t = p
+        .repo
+        .clone()
+        .with_ignored_previews(true)
+        .checkpoint("report")
+        .await?;
+    let declared = [
+        "target/report".into(),
+        "target/deleted".into(),
+        "target/modified".into(),
+    ];
+    let before = t.boundary().await?;
+    let watch = t.ignored_targets(&declared);
+    p.write("target/report", "private report\n");
+    p.write("target/modified", "private new\n");
+    p.write("target/incidental", "unrelated\n");
+    fs::remove_file(p.path("target/deleted"))?;
+    let (inline, _) = t
+        .verify_targets(&before, false, Some(&declared), watch)
+        .await?;
+    for diff in [inline, t.finish().await?] {
+        assert!(!diff.text.contains("incidental"));
+        assert!(!format!("{diff:?}").contains("private"));
+        assert!(diff.actions.is_empty());
+        let files: Vec<_> = diff
+            .ignored_previews
+            .into_files()
+            .map(|(_, f)| f.label)
+            .collect();
+        assert_eq!(
+            files,
+            ["D target/deleted", "M target/modified", "A target/report"]
+        );
+    }
+    Ok(())
+}
